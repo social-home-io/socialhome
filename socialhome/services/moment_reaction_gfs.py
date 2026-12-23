@@ -43,11 +43,13 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Protocol
 
-import aiohttp
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..domain.moment import Moment, MomentGfsReactionTarget
 from ..domain.moment_public import is_path_safe_id
 from ..federation.keywrap_seal import SUPPORTED_KEM_SUITES
+from ..http_client import total_timeout
 from ..moment_public_seal import sign_wire
 from .gfs_publish_retry import PublishOutcome, parse_retry_after_s
 from .moment_delete_cert_retry import DeleteCertRetryQueue
@@ -103,7 +105,7 @@ class MomentReactionGfs:
         gfs_repo: AbstractGfsConnectionRepo,
         follow_repo: AbstractMomentPublicFollowRepo,
         capabilities: ReactionCapabilities,
-        http_client: aiohttp.ClientSession | None = None,
+        http_client: AsyncClient | None = None,
     ) -> None:
         self._gfs_repo = gfs_repo
         self._follows = follow_repo
@@ -116,7 +118,7 @@ class MomentReactionGfs:
 
     # ── Wiring ─────────────────────────────────────────────────────────
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_session(self, session: AsyncClient) -> None:
         if self._http_client is None:
             self._http_client = session
 
@@ -212,24 +214,24 @@ class MomentReactionGfs:
             return PublishOutcome.permanent()
         path = REACT_PATH.format(author=item["author"])
         try:
-            async with self._http_client.post(
+            resp = await self._http_client.post(
                 f"{conn.inbox_url}{path}",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=item["body"],
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                outcome = classify_react_status(
-                    resp.status, resp.headers.get("Retry-After")
+                timeout=total_timeout(10),
+            )
+            outcome = classify_react_status(
+                resp.status_code, resp.headers.get("Retry-After")
+            )
+            if outcome.kind != "delivered":
+                log.warning(
+                    "moment reaction: GFS %s refused a reaction — HTTP %d (%s)",
+                    gfs_id,
+                    resp.status_code,
+                    "will retry" if outcome.kind == "transient" else "final",
                 )
-                if outcome.kind != "delivered":
-                    log.warning(
-                        "moment reaction: GFS %s refused a reaction — HTTP %d (%s)",
-                        gfs_id,
-                        resp.status,
-                        "will retry" if outcome.kind == "transient" else "final",
-                    )
-                return outcome
-        except (aiohttp.ClientError, TimeoutError) as exc:
+            return outcome
+        except (WirehawkError, TimeoutError) as exc:
             log.warning("moment reaction: post to GFS %s failed: %s", gfs_id, exc)
             return PublishOutcome.transient()
 

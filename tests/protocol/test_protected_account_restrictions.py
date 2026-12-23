@@ -51,8 +51,8 @@ def _keys(obj: Any) -> set[str]:
 
 
 async def _assert_protected(resp, capability: str) -> None:
-    assert resp.status == 403, await resp.text()
-    err = (await resp.json())["error"]
+    assert resp.status_code == 403, resp.text
+    err = resp.json()["error"]
     assert err["code"] == "ACCOUNT_PROTECTED"
     assert err["capability"] == capability
     # The refusal explains what, never why.
@@ -61,13 +61,13 @@ async def _assert_protected(resp, capability: str) -> None:
 
 
 async def _assert_not_protected(resp) -> None:
-    if resp.status == 403:
-        err = (await resp.json()).get("error") or {}
+    if resp.status_code == 403:
+        err = resp.json().get("error") or {}
         assert err.get("code") != "ACCOUNT_PROTECTED", err
 
 
 @pytest.fixture
-async def hh(aiohttp_client, tmp_dir):
+async def hh(app_client, tmp_dir):
     """Household with an admin, an adult (bob) and a protected kid, plus a
     private space all three belong to."""
     cfg = Config(
@@ -87,7 +87,7 @@ async def hh(aiohttp_client, tmp_dir):
         ),
     )
     app = create_app(cfg)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[db_key]
     row = await db.fetchone(
         "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -116,15 +116,15 @@ async def hh(aiohttp_client, tmp_dir):
             (f"t-{name}", name, sha256_token_hash(f"{name}-tok")),
         )
     r = await tc.post("/api/spaces", json={"name": "Home"}, headers=_h("admin-tok"))
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     # A new space starts without the Bazaar (owner decision 3): turn it on.
     r = await tc.patch(
         f"/api/spaces/{sid}",
         json={"features": {"bazaar": True}},
         headers=_h("admin-tok"),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     for name in ("bob", "kid"):
         await db.enqueue(
             "INSERT INTO space_members(space_id, user_id, role) VALUES(?, ?, 'member')",
@@ -160,8 +160,8 @@ async def _listing(hh, **extra) -> str:
         },
         headers=_h("admin-tok"),
     )
-    assert r.status == 201, await r.text()
-    return (await r.json())["post_id"]
+    assert r.status_code == 201, r.text
+    return r.json()["post_id"]
 
 
 # ─── /api/me ────────────────────────────────────────────────────────────
@@ -169,23 +169,23 @@ async def _listing(hh, **extra) -> str:
 
 async def test_me_reports_protection_without_sensitive_fields(hh):
     r = await hh.get("/api/me", headers=_h("kid-tok"))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["protected"] is True
     assert body["restrictions"] == ALL_RESTRICTIONS
     assert not (_keys(body) & SENSITIVE_FIELDS)
 
 
 async def test_me_for_an_adult_is_unrestricted(hh):
-    body = await (await hh.get("/api/me", headers=_h("bob-tok"))).json()
+    body = (await hh.get("/api/me", headers=_h("bob-tok"))).json()
     assert body["protected"] is False
     assert body["restrictions"] == []
 
 
 async def test_my_protection_names_the_guardians(hh):
     r = await hh.get("/api/me/protection", headers=_h("kid-tok"))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["protected"] is True
     assert body["restrictions"] == ALL_RESTRICTIONS
     assert [g["user_id"] for g in body["guardians"]] == [hh._ids["admin"]]
@@ -193,14 +193,14 @@ async def test_my_protection_names_the_guardians(hh):
 
 
 async def test_my_protection_for_an_adult(hh):
-    body = await (await hh.get("/api/me/protection", headers=_h("bob-tok"))).json()
+    body = (await hh.get("/api/me/protection", headers=_h("bob-tok"))).json()
     assert body == {"protected": False, "restrictions": [], "guardians": []}
 
 
 async def test_other_users_never_learn_who_is_protected(hh):
     r = await hh.get("/api/users", headers=_h("bob-tok"))
-    assert r.status == 200
-    keys = _keys(await r.json())
+    assert r.status_code == 200
+    keys = _keys(r.json())
     assert "protected" not in keys
     assert "restrictions" not in keys
     assert not (keys & SENSITIVE_FIELDS)
@@ -221,7 +221,7 @@ async def test_create_listing(hh):
         await hh.post("/api/bazaar", json=body, headers=_h("kid-tok")), "bazaar"
     )
     r = await hh.post("/api/bazaar", json=body, headers=_h("bob-tok"))
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 async def test_place_bid(hh):
@@ -231,7 +231,7 @@ async def test_place_bid(hh):
         await hh.post(url, json={"amount": 200}, headers=_h("kid-tok")), "bazaar"
     )
     r = await hh.post(url, json={"amount": 200}, headers=_h("bob-tok"))
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 async def test_make_offer(hh):
@@ -241,12 +241,12 @@ async def test_make_offer(hh):
         await hh.post(url, json={"amount": 400}, headers=_h("kid-tok")), "bazaar"
     )
     r = await hh.post(url, json={"amount": 400}, headers=_h("bob-tok"))
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 async def test_browsing_the_bazaar_stays_open(hh):
     r = await hh.get("/api/bazaar", headers=_h("kid-tok"))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 # ─── public spaces ──────────────────────────────────────────────────────
@@ -261,7 +261,7 @@ async def test_create_public_space(hh, space_type):
     )
     r = await hh.post("/api/spaces", json=body, headers=_h("bob-tok"))
     await _assert_not_protected(r)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 @pytest.mark.parametrize("space_type", ["private", "household"])
@@ -271,12 +271,12 @@ async def test_create_private_space_stays_open(hh, space_type):
         json={"name": "Den", "space_type": space_type},
         headers=_h("kid-tok"),
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 async def test_propose_public_tier(hh):
     r = await hh.post("/api/spaces", json={"name": "Den"}, headers=_h("kid-tok"))
-    kid_sid = (await r.json())["id"]
+    kid_sid = r.json()["id"]
     await _assert_protected(
         await hh.post(
             f"/api/spaces/{kid_sid}/proposals",
@@ -298,7 +298,7 @@ async def test_propose_public_tier(hh):
         headers=_h("admin-tok"),
     )
     await _assert_not_protected(r)
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 # ─── public moments / public links ──────────────────────────────────────
@@ -343,19 +343,19 @@ async def test_mint_api_token(hh):
         "api_tokens",
     )
     r = await hh.post("/api/me/tokens", json=body, headers=_h("bob-tok"))
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 async def test_protected_account_can_still_list_and_revoke_tokens(hh):
     r = await hh.get("/api/me/tokens", headers=_h("kid-tok"))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_protected_account_can_still_sign_in(hh):
     """Signing in mints a browser session through the platform adapter, not
     the personal-token path, so protection never locks an account out."""
     r = await hh.get("/api/me", headers=_h("kid-tok"))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 # ─── Home Assistant automations (D14) ───────────────────────────────────
@@ -369,15 +369,15 @@ async def test_opt_into_ha_automations(hh):
         await hh.patch("/api/me", json=on, headers=_h("kid-tok")),
         "ha_automations",
     )
-    kid = await (await hh.get("/api/me", headers=_h("kid-tok"))).json()
+    kid = (await hh.get("/api/me", headers=_h("kid-tok"))).json()
     assert "ha_automation_events" not in (kid.get("preferences_json") or "")
     # Turning it off is always allowed.
     off = {"preferences": {"ha_automation_events": False}}
     r = await hh.patch("/api/me", json=off, headers=_h("kid-tok"))
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await hh.patch("/api/me", json=on, headers=_h("bob-tok"))
-    assert r.status == 200, await r.text()
-    assert '"ha_automation_events":true' in (await r.json())["preferences_json"]
+    assert r.status_code == 200, r.text
+    assert '"ha_automation_events":true' in r.json()["preferences_json"]
 
 
 # ─── calendar feeds ─────────────────────────────────────────────────────
@@ -387,21 +387,21 @@ async def test_mint_calendar_feed_token(hh):
     url = f"/api/spaces/{hh._sid}/calendar/feed-token"
     await _assert_protected(await hh.post(url, headers=_h("kid-tok")), "calendar_feeds")
     r = await hh.post(url, headers=_h("bob-tok"))
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 async def test_feed_minted_before_protection_stops_serving(hh):
     url = f"/api/spaces/{hh._sid}/calendar/export.ics?token={hh._kid_feed}"
     r = await hh.get(url)
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_lifting_protection_restores_everything(hh):
     cp = hh.app[child_protection_service_key]
     await cp.disable_protection(minor_username="kid", actor_user_id=hh._ids["admin"])
-    body = await (await hh.get("/api/me", headers=_h("kid-tok"))).json()
+    body = (await hh.get("/api/me", headers=_h("kid-tok"))).json()
     assert body["protected"] is False
     r = await hh.post("/api/me/tokens", json={"label": "x"}, headers=_h("kid-tok"))
-    assert r.status == 201
+    assert r.status_code == 201
     url = f"/api/spaces/{hh._sid}/calendar/export.ics?token={hh._kid_feed}"
-    assert (await hh.get(url)).status == 200
+    assert (await hh.get(url)).status_code == 200

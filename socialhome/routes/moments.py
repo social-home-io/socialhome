@@ -36,7 +36,7 @@ Routes:
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     media_signer_key,
@@ -68,7 +68,7 @@ from .base import BaseView
 from .media_status import READY, media_filename, video_poster_path
 
 
-def _sign_payload(request: web.Request, payload):
+def _sign_payload(request: web.AsyncRequest, payload):
     """Sign every ``media_url`` field nested in ``payload`` so the SPA
     can drop them straight into ``<img src>`` / ``<video src>`` without
     a Bearer token attached. The browser doesn't propagate the
@@ -77,7 +77,7 @@ def _sign_payload(request: web.Request, payload):
     carries its own ``?exp=&sig=`` query that the media route
     accepts in lieu of auth.
     """
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload
@@ -402,8 +402,7 @@ class MomentArchiveUsageView(BaseView):
 class MomentArchiveCapView(BaseView):
     """``PUT /api/admin/moments/archive-cap`` — body ``{cap_bytes: int}``
     (≥ 0; ``0`` = no limit). Admins only (403 otherwise); 422 for a value
-    that isn't a whole number ≥ 0, or a body that isn't a JSON object.
-    Returns ``{cap_bytes}``."""
+    that isn't a whole number ≥ 0. Returns ``{cap_bytes}``."""
 
     async def put(self) -> web.Response:
         ctx = self.user
@@ -411,7 +410,7 @@ class MomentArchiveCapView(BaseView):
             return error_response(401, "UNAUTHENTICATED", "Login required.")
         body = await self.body()
         cap = await self.svc(moment_archive_service_key).set_cap_bytes(
-            body.get("cap_bytes") if isinstance(body, dict) else None,
+            body.get("cap_bytes"),
             actor_is_admin=ctx.is_admin,
         )
         return self._json({"cap_bytes": cap})
@@ -420,8 +419,8 @@ class MomentArchiveCapView(BaseView):
 class MomentReachMaxView(BaseView):
     """``PUT /api/admin/moments/reach-max`` — body ``{reach_max: int}``
     (1–5; 5 = no limit): the household's maximum reach (v_96). Admins only
-    (403 otherwise); 422 for anything but a whole number 1–5 (a body that
-    isn't a JSON object included). Returns ``{reach_max}``."""
+    (403 otherwise); 422 for anything but a whole number 1–5. Returns
+    ``{reach_max}``."""
 
     async def put(self) -> web.Response:
         ctx = self.user
@@ -429,7 +428,7 @@ class MomentReachMaxView(BaseView):
             return error_response(401, "UNAUTHENTICATED", "Login required.")
         body = await self.body()
         value = await self.svc(moment_service_key).set_reach_max(
-            body.get("reach_max") if isinstance(body, dict) else None,
+            body.get("reach_max"),
             actor_is_admin=ctx.is_admin,
         )
         return self._json({"reach_max": value})
@@ -656,7 +655,7 @@ class MomentShareLinkView(BaseView):
         if ctx is None:
             return error_response(401, "UNAUTHENTICATED", "Login required.")
         body = await self.body() if self.request.can_read_body else {}
-        gfs_id = body.get("gfs_id") if isinstance(body, dict) else None
+        gfs_id = body.get("gfs_id")
         if gfs_id is not None and not isinstance(gfs_id, str):
             return error_response(400, "BAD_REQUEST", "gfs_id must be a string.")
         url = await self.svc(moment_public_share_service_key).link(
@@ -685,7 +684,7 @@ class MomentFollowsCollectionView(BaseView):
         rows = await svc.list_following(ctx.username)
         people = self.svc(person_summary_service_key)
         payload = {"follows": await people.enrich(ctx.user_id, rows)}
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer)
         return self._json(payload)

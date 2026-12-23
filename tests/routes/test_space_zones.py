@@ -2,11 +2,13 @@
 ``/api/spaces/{id}/members/me/location-sharing`` (§23.8.8).
 
 These exercise the full HTTP route → service → repo path through
-``aiohttp_client`` so the central exception map, auth, and JSON
+``app_client`` so the central exception map, auth, and JSON
 shape all stay covered.
 """
 
 from __future__ import annotations
+
+import json
 
 import pytest
 
@@ -22,8 +24,8 @@ async def _create_space(client, *, name: str = "Family") -> str:
         json={"name": name, "space_type": "household", "join_mode": "open"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    return (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
 
 
 async def _enable_location(client, space_id: str) -> None:
@@ -42,8 +44,8 @@ async def test_list_zones_empty(client):
         f"/api/spaces/{space_id}/zones",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"zones": []}
 
 
@@ -60,8 +62,8 @@ async def test_create_zone_returns_201(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     assert body["name"] == "Office"
     assert body["latitude"] == 47.3769
     assert body["longitude"] == 8.5417
@@ -82,7 +84,7 @@ async def test_create_zone_invalid_radius_422(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -108,24 +110,27 @@ async def test_create_zone_hostile_name_or_color_422(client, over):
         json=body,
         headers=_auth(client._tok),
     )
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
     r = await client.get(f"/api/spaces/{space_id}/zones", headers=_auth(client._tok))
-    assert (await r.json()) == {"zones": []}
+    assert r.json() == {"zones": []}
 
 
 @pytest.mark.parametrize(
-    "over",
+    ("over", "status"),
     [
-        {"latitude": True},
-        {"latitude": 10**400},
-        {"longitude": float("inf")},
-        {"radius_m": float("inf")},
-        {"radius_m": 10**400},
+        ({"latitude": True}, 422),
+        ({"longitude": 1e300}, 422),
+        ({"radius_m": 1e300}, 422),
+        # No number the JSON parser takes.
+        ({"latitude": 10**400}, 400),
+        ({"longitude": float("inf")}, 400),
+        ({"radius_m": float("inf")}, 400),
+        ({"radius_m": 10**400}, 400),
     ],
 )
-async def test_create_zone_bad_number_422_not_500(client, over):
+async def test_create_zone_bad_number_is_refused(client, over, status):
     """The route hands raw values to the domain validators: a bool is not a
-    coordinate, and a huge or infinite number is a 422, never a 500."""
+    coordinate, and a huge or infinite number is a 4xx, never a 500."""
     space_id = await _create_space(client)
     body = {
         "name": "Office",
@@ -134,28 +139,38 @@ async def test_create_zone_bad_number_422_not_500(client, over):
         "radius_m": 150,
         **over,
     }
+    # Raw JSON: big integers and infinities aren't JSON the client encodes.
     r = await client.post(
-        f"/api/spaces/{space_id}/zones", json=body, headers=_auth(client._tok)
+        f"/api/spaces/{space_id}/zones",
+        content=json.dumps(body),
+        headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 422, await r.text()
+    assert r.status_code == status, r.text
 
 
 @pytest.mark.parametrize(
-    "over",
-    [{"latitude": True}, {"latitude": 10**400}, {"radius_m": float("inf")}],
+    ("over", "status"),
+    [
+        ({"latitude": True}, 422),
+        ({"radius_m": 1e300}, 422),
+        ({"latitude": 10**400}, 400),
+        ({"radius_m": float("inf")}, 400),
+    ],
 )
-async def test_patch_zone_bad_number_422_not_500(client, over):
+async def test_patch_zone_bad_number_is_refused(client, over, status):
     space_id = await _create_space(client)
     r = await client.post(
         f"/api/spaces/{space_id}/zones",
         json={"name": "Office", "latitude": 47.0, "longitude": 8.0, "radius_m": 150},
         headers=_auth(client._tok),
     )
-    zone_id = (await r.json())["id"]
+    zone_id = r.json()["id"]
     r = await client.patch(
-        f"/api/spaces/{space_id}/zones/{zone_id}", json=over, headers=_auth(client._tok)
+        f"/api/spaces/{space_id}/zones/{zone_id}",
+        content=json.dumps(over),
+        headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 422, await r.text()
+    assert r.status_code == status, r.text
 
 
 async def test_create_zone_duplicate_name_409(client):
@@ -171,13 +186,13 @@ async def test_create_zone_duplicate_name_409(client):
         json=body,
         headers=_auth(client._tok),
     )
-    assert r1.status == 201
+    assert r1.status_code == 201
     r2 = await client.post(
         f"/api/spaces/{space_id}/zones",
         json=body,
         headers=_auth(client._tok),
     )
-    assert r2.status == 409
+    assert r2.status_code == 409
 
 
 async def test_create_zone_non_admin_403(client):
@@ -197,7 +212,7 @@ async def test_create_zone_non_admin_403(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── PATCH / DELETE detail ──────────────────────────────────────────────
@@ -215,8 +230,8 @@ async def _seed_zone(client, space_id: str, **over) -> str:
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    return (await r.json())["id"]
+    assert r.status_code == 201
+    return r.json()["id"]
 
 
 async def test_patch_zone_partial_update(client):
@@ -227,8 +242,8 @@ async def test_patch_zone_partial_update(client):
         json={"radius_m": 400},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["radius_m"] == 400
     assert body["name"] == "Office"  # untouched
     assert body["color"] == "#3b82f6"  # untouched
@@ -242,8 +257,8 @@ async def test_patch_zone_clear_color(client):
         json={"color": None},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["color"] is None
+    assert r.status_code == 200
+    assert r.json()["color"] is None
 
 
 # ─── Icon ───────────────────────────────────────────────────────────────
@@ -262,10 +277,10 @@ async def test_create_zone_with_icon_round_trips(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    assert (await r.json())["icon"] == "🏫"
+    assert r.status_code == 201, r.text
+    assert r.json()["icon"] == "🏫"
     r = await client.get(f"/api/spaces/{space_id}/zones", headers=_auth(client._tok))
-    [zone] = (await r.json())["zones"]
+    [zone] = r.json()["zones"]
     assert zone["icon"] == "🏫"
 
 
@@ -273,7 +288,7 @@ async def test_create_zone_without_icon_returns_null(client):
     space_id = await _create_space(client)
     zid = await _seed_zone(client, space_id)
     r = await client.get(f"/api/spaces/{space_id}/zones", headers=_auth(client._tok))
-    [zone] = (await r.json())["zones"]
+    [zone] = r.json()["zones"]
     assert zone["id"] == zid and zone["icon"] is None
 
 
@@ -282,13 +297,13 @@ async def test_patch_zone_sets_keeps_and_clears_icon(client):
     zid = await _seed_zone(client, space_id)
     url = f"/api/spaces/{space_id}/zones/{zid}"
     r = await client.patch(url, json={"icon": "⚽"}, headers=_auth(client._tok))
-    assert r.status == 200, await r.text()
-    assert (await r.json())["icon"] == "⚽"
+    assert r.status_code == 200, r.text
+    assert r.json()["icon"] == "⚽"
     r = await client.patch(url, json={"radius_m": 300}, headers=_auth(client._tok))
-    assert (await r.json())["icon"] == "⚽"  # omitted → untouched
+    assert r.json()["icon"] == "⚽"  # omitted → untouched
     r = await client.patch(url, json={"icon": None}, headers=_auth(client._tok))
-    assert r.status == 200
-    assert (await r.json())["icon"] is None
+    assert r.status_code == 200
+    assert r.json()["icon"] is None
 
 
 @pytest.mark.parametrize("icon", ["school", "🏫🏠", "", "<b>", 5])
@@ -305,14 +320,14 @@ async def test_zone_invalid_icon_422(client, icon):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
     zid = await _seed_zone(client, space_id)
     r = await client.patch(
         f"/api/spaces/{space_id}/zones/{zid}",
         json={"icon": icon},
         headers=_auth(client._tok),
     )
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
 
 
 async def test_patch_zone_unknown_id_404(client):
@@ -322,7 +337,7 @@ async def test_patch_zone_unknown_id_404(client):
         json={"radius_m": 400},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_delete_zone_returns_204(client):
@@ -332,7 +347,7 @@ async def test_delete_zone_returns_204(client):
         f"/api/spaces/{space_id}/zones/{zid}",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_delete_zone_unknown_id_404(client):
@@ -341,7 +356,7 @@ async def test_delete_zone_unknown_id_404(client):
         f"/api/spaces/{space_id}/zones/z_nope",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_delete_zone_non_admin_403(client):
@@ -355,7 +370,7 @@ async def test_delete_zone_non_admin_403(client):
         f"/api/spaces/{space_id}/zones/{zid}",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── Member self-service location-sharing toggle (§23.8.8) ──────────────
@@ -369,8 +384,8 @@ async def test_member_location_sharing_patch_enabled(client):
         json={"enabled": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["location_share_enabled"] is True
+    assert r.status_code == 200
+    assert r.json()["location_share_enabled"] is True
     # And the row is actually flipped.
     row = await client._db.fetchone(
         "SELECT location_share_enabled FROM space_members"
@@ -400,8 +415,8 @@ async def test_member_location_sharing_patch_disable(client):
         json={"enabled": False},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["location_share_enabled"] is False
+    assert r.status_code == 200
+    assert r.json()["location_share_enabled"] is False
     # #1117 residual: stopping takes the pin off the member households' maps.
     assert [(e.space_id, e.user_id) for e in stopped] == [(space_id, client._uid)]
 
@@ -413,13 +428,13 @@ async def test_member_location_sharing_invalid_body_422(client):
         json={"enabled": "yes"},  # not a bool
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_zones_unauthenticated_get_401(client):
     space_id = await _create_space(client)
     r = await client.get(f"/api/spaces/{space_id}/zones")  # no auth header
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_zones_unauthenticated_post_401(client):
@@ -428,7 +443,7 @@ async def test_zones_unauthenticated_post_401(client):
         f"/api/spaces/{space_id}/zones",
         json={"name": "X", "latitude": 0, "longitude": 0, "radius_m": 200},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_zones_unauthenticated_patch_401(client):
@@ -437,13 +452,13 @@ async def test_zones_unauthenticated_patch_401(client):
         f"/api/spaces/{space_id}/zones/z_x",
         json={"radius_m": 400},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_zones_unauthenticated_delete_401(client):
     space_id = await _create_space(client)
     r = await client.delete(f"/api/spaces/{space_id}/zones/z_x")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_patch_zone_full_field_set(client):
@@ -462,8 +477,8 @@ async def test_patch_zone_full_field_set(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["name"] == "Renamed"
     assert body["latitude"] == 48.0
     assert body["longitude"] == 9.0
@@ -485,5 +500,5 @@ async def test_member_location_sharing_non_member_403(client):
         json={"enabled": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
-    assert (await r.json())["error"]["detail"] == "Not a space member."
+    assert r.status_code == 403
+    assert r.json()["error"]["detail"] == "Not a space member."

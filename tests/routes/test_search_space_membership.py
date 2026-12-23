@@ -51,8 +51,8 @@ async def _search(client, headers, **params) -> dict:
     r = await client.get(
         "/api/search", params={"q": "zebra", **params}, headers=headers
     )
-    assert r.status == 200, await r.text()
-    return await r.json()
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 async def test_counts_hide_a_space_the_caller_has_no_seat_in(seeded):

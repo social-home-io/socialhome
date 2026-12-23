@@ -42,6 +42,8 @@ from typing import Any, Final
 
 import nbjson
 
+from ..http_client import read_capped
+
 log = logging.getLogger(__name__)
 
 #: The ``code`` of the inbox's answer to an envelope it already holds.
@@ -60,10 +62,11 @@ async def inbox_holds_envelope(resp: Any) -> bool:
     we just POSTed: a 410 whose JSON body is an object with
     ``"code": "REPLAY"``. Never raises — an unreadable or foreign body is
     simply not that answer."""
-    if resp.status != INBOX_REPLAY_STATUS:
+    if resp.status_code != INBOX_REPLAY_STATUS:
         return False
     try:
-        body = nbjson.loads(await resp.content.read(_MAX_BODY_BYTES))
+        head, _cut = await read_capped(resp.iter_bytes(), _MAX_BODY_BYTES)
+        body = nbjson.loads(head)
     except Exception:
         log.debug("inbox answer: unreadable 410 body", exc_info=True)
         return False

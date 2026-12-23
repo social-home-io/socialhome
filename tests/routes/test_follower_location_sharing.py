@@ -50,8 +50,8 @@ async def _patch(client, hdr, enabled: bool):
 async def test_a_follower_cannot_turn_sharing_on(seeded):
     client, hdr = seeded
     r = await _patch(client, hdr["fern"], True)
-    assert r.status == 403, await r.text()
-    body = await r.json()
+    assert r.status_code == 403, r.text
+    body = r.json()
     assert body["error"]["code"] == "SUBSCRIBER_READ_ONLY"
     assert await _flag(client, "uid-fern") == 0
 
@@ -59,31 +59,31 @@ async def test_a_follower_cannot_turn_sharing_on(seeded):
 async def test_a_follower_may_still_turn_it_off(seeded):
     client, hdr = seeded
     r = await _patch(client, hdr["fern"], False)
-    assert r.status == 200, await r.text()
-    assert await r.json() == {"location_share_enabled": False}
+    assert r.status_code == 200, r.text
+    assert r.json() == {"location_share_enabled": False}
 
 
 async def test_a_member_still_shares(seeded):
     client, hdr = seeded
     r = await _patch(client, hdr["bob"], True)
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert await _flag(client, "uid-bob") == 1
 
 
 async def test_the_follower_sees_no_sharing_setting_for_the_space(seeded):
     client, hdr = seeded
     r = await client.get("/api/me/space-location-sharing", headers=hdr["fern"])
-    assert r.status == 200
-    assert (await r.json())["spaces"] == []
+    assert r.status_code == 200
+    assert r.json()["spaces"] == []
     r = await client.get("/api/me/space-location-sharing", headers=hdr["bob"])
-    assert [s["space_id"] for s in (await r.json())["spaces"]] == [_SID]
+    assert [s["space_id"] for s in r.json()["spaces"]] == [_SID]
 
 
 async def test_notif_prefs_tell_the_spa_whether_sharing_is_offered(seeded):
     client, hdr = seeded
     r = await client.get(f"/api/spaces/{_SID}/notif-prefs", headers=hdr["fern"])
-    body = await r.json()
+    body = r.json()
     assert body["location_share_allowed"] is False
     r = await client.get(f"/api/spaces/{_SID}/notif-prefs", headers=hdr["bob"])
-    body = await r.json()
+    body = r.json()
     assert body["location_share_allowed"] is True

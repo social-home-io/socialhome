@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from datetime import UTC
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -22,6 +23,15 @@ from socialhome.domain.federation import (
     RemoteInstance,
 )
 from socialhome.federation.inbox_reply import inbox_holds_envelope
+from tests.http_fakes import FakeResponse
+
+
+async def _buffered(resp: Any) -> FakeResponse:
+    """The test-client answer as the wirehawk-shaped response the
+    production reader takes."""
+    return FakeResponse(
+        resp.status_code, content=resp.content, headers=dict(resp.headers)
+    )
 
 
 def _build_envelope(
@@ -113,9 +123,9 @@ async def test_inbound_valid_envelope_returns_ok(client, env):
         session_key=env["session_key"],
         payload={"user_id": "alice", "state": "home"},
     )
-    r = await client.post("/federation/inbox/wh-test", data=body)
-    assert r.status == 200
-    assert (await r.json())["status"] == "ok"
+    r = await client.post("/federation/inbox/wh-test", content=body)
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
 
 
 # ─── Validation rejections ──────────────────────────────────────────────
@@ -128,26 +138,26 @@ async def test_inbound_unknown_inbox_404(client, env):
         session_key=env["session_key"],
         payload={},
     )
-    r = await client.post("/federation/inbox/nonexistent", data=body)
-    assert r.status == 404
+    r = await client.post("/federation/inbox/nonexistent", content=body)
+    assert r.status_code == 404
 
 
 async def test_inbound_invalid_json_400(client):
-    r = await client.post("/federation/inbox/wh-test", data=b"not json")
-    assert r.status == 400
+    r = await client.post("/federation/inbox/wh-test", content=b"not json")
+    assert r.status_code == 400
 
 
 async def test_inbound_missing_fields_400(client):
-    r = await client.post("/federation/inbox/wh-test", data=b'{"msg_id":"x"}')
-    assert r.status == 400
+    r = await client.post("/federation/inbox/wh-test", content=b'{"msg_id":"x"}')
+    assert r.status_code == 400
 
 
 async def test_inbound_oversized_envelope_rejected(client):
-    """aiohttp may return 400 (its own client-max-size guard) or 413
+    """The server may return 400 (its own body cap) or 413
     (our route's explicit 1 MiB check) — both indicate proper rejection."""
     big = b"x" * (2 * 1024 * 1024)
-    r = await client.post("/federation/inbox/wh-test", data=big)
-    assert r.status in (400, 413)
+    r = await client.post("/federation/inbox/wh-test", content=big)
+    assert r.status_code in (400, 413)
 
 
 async def test_inbound_unknown_event_type_400(client, env):
@@ -163,9 +173,9 @@ async def test_inbound_unknown_event_type_400(client, env):
     }
     r = await client.post(
         "/federation/inbox/wh-test",
-        data=json.dumps(body_dict).encode(),
+        content=json.dumps(body_dict).encode(),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_inbound_old_timestamp_410(client, env):
@@ -177,13 +187,13 @@ async def test_inbound_old_timestamp_410(client, env):
         payload={},
         timestamp="2020-01-01T00:00:00+00:00",
     )
-    r = await client.post("/federation/inbox/wh-test", data=body)
-    assert r.status == 410
+    r = await client.post("/federation/inbox/wh-test", content=body)
+    assert r.status_code == 410
     # Not a duplicate: nothing here tells a sender "you may stop".
-    assert await r.json() == {"error": "gone"}
-    again = await client.post("/federation/inbox/wh-test", data=body)
-    assert again.status == 410
-    assert not await inbox_holds_envelope(again)
+    assert r.json() == {"error": "gone"}
+    again = await client.post("/federation/inbox/wh-test", content=body)
+    assert again.status_code == 410
+    assert not await inbox_holds_envelope(await _buffered(again))
 
 
 async def test_inbound_bad_signature_403(client, env):
@@ -199,9 +209,9 @@ async def test_inbound_bad_signature_403(client, env):
     obj["encrypted_payload"] = "AA" + obj["encrypted_payload"][2:]
     r = await client.post(
         "/federation/inbox/wh-test",
-        data=json.dumps(obj).encode(),
+        content=json.dumps(obj).encode(),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_inbound_replay_410(client, env):
@@ -213,18 +223,18 @@ async def test_inbound_replay_410(client, env):
         payload={"x": 1},
         msg_id="dup-msg-1",
     )
-    r1 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r1.status == 200
-    r2 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r2.status == 410
+    r1 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r1.status_code == 200
+    r2 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r2.status_code == 410
     # The sender reads the code: this household already holds the
     # envelope, so the sender's outbox counts it as delivered.
-    assert await r2.json() == {"error": "gone", "code": "REPLAY"}
+    assert r2.json() == {"error": "gone", "code": "REPLAY"}
     # Both ends of the wire shape: the sender's own reading of this answer
     # (a fresh response — it reads the body off the socket itself).
-    r3 = await client.post("/federation/inbox/wh-test", data=body)
-    assert await inbox_holds_envelope(r3)
-    assert not await inbox_holds_envelope(r1)
+    r3 = await client.post("/federation/inbox/wh-test", content=body)
+    assert await inbox_holds_envelope(await _buffered(r3))
+    assert not await inbox_holds_envelope(await _buffered(r1))
 
 
 async def test_a_seen_msg_id_without_a_valid_signature_gets_no_duplicate_code(
@@ -240,13 +250,15 @@ async def test_a_seen_msg_id_without_a_valid_signature_gets_no_duplicate_code(
         payload={"x": 1},
         msg_id="dup-forged-1",
     )
-    r1 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r1.status == 200
+    r1 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r1.status_code == 200
     obj = json.loads(body)
     obj["encrypted_payload"] = "AA" + obj["encrypted_payload"][2:]
-    r2 = await client.post("/federation/inbox/wh-test", data=json.dumps(obj).encode())
-    assert r2.status == 403
-    assert await r2.json() == {"error": "forbidden"}
+    r2 = await client.post(
+        "/federation/inbox/wh-test", content=json.dumps(obj).encode()
+    )
+    assert r2.status_code == 403
+    assert r2.json() == {"error": "forbidden"}
 
 
 async def test_a_retry_after_an_internal_error_is_taken_not_called_a_duplicate(
@@ -274,13 +286,13 @@ async def test_a_retry_after_an_internal_error_is_taken_not_called_a_duplicate(
         payload={"x": 1},
         msg_id="retry-after-500",
     )
-    r1 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r1.status == 500
-    r2 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r2.status == 200
+    r1 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r1.status_code == 500
+    r2 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r2.status_code == 200
     # …and from then on it is held.
-    r3 = await client.post("/federation/inbox/wh-test", data=body)
-    assert await inbox_holds_envelope(r3)
+    r3 = await client.post("/federation/inbox/wh-test", content=body)
+    assert await inbox_holds_envelope(await _buffered(r3))
 
 
 async def test_inbound_replay_logs_info_for_ephemeral_event(client, env, caplog):
@@ -298,13 +310,13 @@ async def test_inbound_replay_logs_info_for_ephemeral_event(client, env, caplog)
         msg_id="dup-ephemeral-1",
         event_type=FederationEventType.PRESENCE_UPDATED,
     )
-    r1 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r1.status == 200
+    r1 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r1.status_code == 200
 
     caplog.clear()
     with caplog.at_level(_logging.INFO, logger="socialhome.routes.federation"):
-        r2 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r2.status == 410
+        r2 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r2.status_code == 410
 
     # No WARNING — the replay is expected noise on this event type.
     warnings = [
@@ -350,9 +362,9 @@ async def test_inbound_unpair_tombstone_404_logs_no_warning(client, env, caplog)
     )
     caplog.clear()
     with caplog.at_level(_logging.DEBUG, logger="socialhome.routes.federation"):
-        r = await client.post("/federation/inbox/wh-test", data=body)
-    assert r.status == 404
-    assert (await r.json()) == {"error": "unknown_inbox"}
+        r = await client.post("/federation/inbox/wh-test", content=body)
+    assert r.status_code == 404
+    assert r.json() == {"error": "unknown_inbox"}
     route = [
         rec for rec in caplog.records if rec.name == "socialhome.routes.federation"
     ]
@@ -375,8 +387,8 @@ async def test_inbound_unknown_inbox_still_logs_warning(client, env, caplog):
     )
     caplog.clear()
     with caplog.at_level(_logging.INFO, logger="socialhome.routes.federation"):
-        r = await client.post("/federation/inbox/nonexistent", data=body)
-    assert r.status == 404
+        r = await client.post("/federation/inbox/nonexistent", content=body)
+    assert r.status_code == 404
     assert any(
         rec.levelno == _logging.WARNING and "rejected" in rec.getMessage()
         for rec in caplog.records
@@ -400,14 +412,14 @@ async def test_inbound_replay_of_a_content_event_is_not_a_warning(client, env, c
         msg_id="dup-content-1",
         event_type=FederationEventType.DM_MESSAGE,
     )
-    r1 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r1.status == 200
+    r1 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r1.status_code == 200
 
     caplog.clear()
     with caplog.at_level(_logging.INFO, logger="socialhome.routes.federation"):
-        r2 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r2.status == 410
-    assert await r2.json() == {"error": "gone", "code": "REPLAY"}
+        r2 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r2.status_code == 410
+    assert r2.json() == {"error": "gone", "code": "REPLAY"}
 
     records = [r for r in caplog.records if r.name == "socialhome.routes.federation"]
     assert not [r for r in records if r.levelno >= _logging.WARNING], [
@@ -429,8 +441,8 @@ async def test_inbound_does_not_require_bearer_token(client, env):
         msg_id="no-auth-msg",
     )
     # No headers — auth middleware must let this through.
-    r = await client.post("/federation/inbox/wh-test", data=body)
-    assert r.status == 200
+    r = await client.post("/federation/inbox/wh-test", content=body)
+    assert r.status_code == 200
 
 
 async def test_inbound_rate_limit_per_ip(client, env):
@@ -463,9 +475,9 @@ async def test_inbound_rate_limit_per_ip(client, env):
         payload={"user_id": "alice"},
         msg_id="rate-msg",
     )
-    r = await client.post("/federation/inbox/wh-test", data=body)
-    assert r.status == 429
-    body_json = await r.json()
+    r = await client.post("/federation/inbox/wh-test", content=body)
+    assert r.status_code == 429
+    body_json = r.json()
     assert body_json["error"] == "rate_limited"
     # The sender's outbox reads this to wait the window out instead of
     # dropping the envelope (a 429 is back-pressure, not a refusal).
@@ -519,18 +531,18 @@ async def test_a_household_over_its_budget_gets_429_with_retry_after(client, env
         payload={"user_id": "alice", "state": "home"},
         msg_id="over-budget",
     )
-    r = await client.post("/federation/inbox/wh-test", data=body)
-    assert r.status == 429
-    assert (await r.json())["error"] == "rate_limited"
+    r = await client.post("/federation/inbox/wh-test", content=body)
+    assert r.status_code == 429
+    assert r.json()["error"] == "rate_limited"
     assert 1 <= int(r.headers["Retry-After"]) <= INSTANCE_INBOUND_WINDOW_S
 
     # Nothing about the refused envelope was kept: once the window frees,
     # the sender's outbox redelivers the SAME msg_id and it is taken — not
     # answered as a replay of an envelope that was never applied.
     env["fed_svc"].inbound_limiter.reset(bucket)
-    r = await client.post("/federation/inbox/wh-test", data=body)
-    assert r.status == 200
-    assert (await r.json())["status"] == "ok"
+    r = await client.post("/federation/inbox/wh-test", content=body)
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
 
 
 async def test_a_replayed_envelope_never_spends_a_households_budget(client, env):
@@ -548,10 +560,12 @@ async def test_a_replayed_envelope_never_spends_a_households_budget(client, env)
         payload={"user_id": "alice", "state": "home"},
         msg_id="captured",
     )
-    assert (await client.post("/federation/inbox/wh-test", data=body)).status == 200
+    assert (
+        await client.post("/federation/inbox/wh-test", content=body)
+    ).status_code == 200
     for _ in range(5):
-        r = await client.post("/federation/inbox/wh-test", data=body)
-        assert r.status == 410
+        r = await client.post("/federation/inbox/wh-test", content=body)
+        assert r.status_code == 410
     limiter = env["fed_svc"].inbound_limiter
     bucket = instance_bucket(env["peer"].id, media=False)
     assert len(limiter._windows[bucket]) == 1
@@ -577,9 +591,9 @@ async def test_a_forged_envelope_never_spends_a_households_budget(client, env):
         )
         body["from_instance"] = env["peer"].id
         r = await client.post(
-            "/federation/inbox/wh-test", data=json.dumps(body).encode()
+            "/federation/inbox/wh-test", content=json.dumps(body).encode()
         )
-        assert r.status == 403
+        assert r.status_code == 403
     limiter = env["fed_svc"].inbound_limiter
     assert (
         limiter.retry_after_s(instance_bucket(env["peer"].id, media=False), window_s=60)
@@ -600,11 +614,11 @@ async def test_inbound_error_does_not_leak_exception_text(client, env):
         payload={"x": 1},
         msg_id="leak-test-1",
     )
-    r1 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r1.status == 200
-    r2 = await client.post("/federation/inbox/wh-test", data=body)
-    assert r2.status == 410
-    body_json = await r2.json()
+    r1 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r1.status_code == 200
+    r2 = await client.post("/federation/inbox/wh-test", content=body)
+    assert r2.status_code == 410
+    body_json = r2.json()
     # The fixed code only — and only to a sender whose signature verified
     # (the replay step runs after it), never to somebody probing inbox ids.
     assert body_json == {"error": "gone", "code": "REPLAY"}
@@ -661,8 +675,8 @@ async def _post_write(client, env, space_id: str, msg_id: str) -> tuple[int, byt
         json.dumps(raw, separators=(",", ":")).encode("utf-8"),
     )
     raw["signatures"] = {"ed25519": b64url_encode(sig)}
-    r = await client.post("/federation/inbox/wh-test", data=json.dumps(raw))
-    return r.status, await r.read()
+    r = await client.post("/federation/inbox/wh-test", content=json.dumps(raw))
+    return r.status_code, r.content
 
 
 @pytest.mark.security
@@ -683,7 +697,7 @@ async def test_a_dropped_write_is_indistinguishable_across_space_states(client, 
 
     accepted = await client.post(
         "/federation/inbox/wh-test",
-        data=_build_envelope(
+        content=_build_envelope(
             own_iid=env["own_iid"],
             peer_kp=env["peer_kp"],
             session_key=env["session_key"],
@@ -691,7 +705,7 @@ async def test_a_dropped_write_is_indistinguishable_across_space_states(client, 
             msg_id="baseline",
         ),
     )
-    baseline = (accepted.status, await accepted.read())
+    baseline = (accepted.status_code, accepted.content)
 
     answers = {
         label: await _post_write(client, env, sid, msg_id=label)
@@ -733,16 +747,24 @@ async def test_refusals_before_the_signature_spend_a_tight_per_address_budget(
         payload={"user_id": "alice"},
         msg_id="good-1",
     )
-    assert (await client.post("/federation/inbox/wh-test", data=good)).status == 200
-    assert (await client.post("/federation/inbox/nope", data=good)).status == 404
-    assert (await client.post("/federation/inbox/wh-test", data=b"junk")).status == 400
+    assert (
+        await client.post("/federation/inbox/wh-test", content=good)
+    ).status_code == 200
+    assert (
+        await client.post("/federation/inbox/nope", content=good)
+    ).status_code == 404
+    assert (
+        await client.post("/federation/inbox/wh-test", content=b"junk")
+    ).status_code == 400
     # Only the two refusals were charged; the accepted envelope and its
     # replay (a genuine household's retry) were not.
-    assert (await client.post("/federation/inbox/wh-test", data=good)).status == 410
+    assert (
+        await client.post("/federation/inbox/wh-test", content=good)
+    ).status_code == 410
     assert len(limiter._windows[bucket]) == 2
 
     for _ in range(INBOX_JUNK_RATE_LIMIT - 2):
         limiter.is_allowed(bucket, limit=INBOX_JUNK_RATE_LIMIT, window_s=60)
-    r = await client.post("/federation/inbox/wh-test", data=good)
-    assert r.status == 429
+    r = await client.post("/federation/inbox/wh-test", content=good)
+    assert r.status_code == 429
     assert 1 <= int(r.headers["Retry-After"]) <= INBOX_RATE_WINDOW_S

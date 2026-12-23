@@ -46,6 +46,7 @@ from socialhome.repositories import (
     SqliteFederationRepo,
     SqliteOutboxRepo,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 pytestmark = pytest.mark.security
 
@@ -346,17 +347,11 @@ async def test_outbound_envelope_has_no_plaintext_payload(fed):
 
     sent_bodies: list[dict] = []
 
-    class _Resp:
-        def __init__(self):
-            self.status = 200
+    class _Resp(FakeResponse):
+        def __init__(self) -> None:
+            super().__init__(200)
 
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-    class _Capture:
+    class _Capture(StreamFromVerbs):
         def post(self, url, *, json=None, **kw):
             sent_bodies.append(json)
             return _Resp()

@@ -32,6 +32,7 @@ from socialhome.repositories import (
     SqliteFederationRepo,
     SqliteOutboxRepo,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 pytestmark = pytest.mark.security
 
@@ -39,8 +40,8 @@ pytestmark = pytest.mark.security
 # ─── Test environment ────────────────────────────────────────────────────
 
 
-class _CapturingClient:
-    """aiohttp-style fake that records POST bodies instead of sending."""
+class _CapturingClient(StreamFromVerbs):
+    """Client fake that records POST bodies instead of sending."""
 
     def __init__(self):
         self.bodies: list[dict] = []
@@ -50,15 +51,9 @@ class _CapturingClient:
         return _Resp()
 
 
-class _Resp:
-    def __init__(self):
-        self.status = 200
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
+class _Resp(FakeResponse):
+    def __init__(self) -> None:
+        super().__init__(200)
 
 
 @pytest.fixture

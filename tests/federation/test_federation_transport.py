@@ -16,11 +16,9 @@ import logging
 import time
 from unittest.mock import MagicMock
 
-import aiohttp
 import aiolibdatachannel as rtc
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
+from wirehawk import ConnectError, TotalTimeout, web
 
 from socialhome.domain.events import PeerTransportChanged
 from socialhome.domain.federation import (
@@ -47,8 +45,14 @@ from socialhome.federation.transport import (
     _ice_fingerprint,
     _RtcPeer,
 )
-from socialhome.federation.web_address import PublicOnlyResolver
+from socialhome.federation.web_address import (
+    PublicOnlyResolver,
+    public_address_filter,
+)
+from socialhome.http_client import new_client
 from socialhome.infrastructure.event_bus import EventBus
+from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import AsyncTestServer
 
 # ─── Fakes ────────────────────────────────────────────────────────────────
 
@@ -1166,7 +1170,7 @@ async def test_https_inbox_transport_2xx_is_ok():
 
     class _FakeResp:
         def __init__(self, status):
-            self.status = status
+            self.status_code = status
 
         async def __aenter__(self):
             return self
@@ -1174,7 +1178,7 @@ async def test_https_inbox_transport_2xx_is_ok():
         async def __aexit__(self, *a):
             return False
 
-    class _FakeClient:
+    class _FakeClient(StreamFromVerbs):
         def post(self, url, **kw):
             return _FakeResp(204)
 
@@ -1192,7 +1196,7 @@ async def test_https_inbox_transport_2xx_is_ok():
 async def test_https_inbox_transport_non_2xx_is_failure():
     class _FakeResp:
         def __init__(self, status):
-            self.status = status
+            self.status_code = status
 
         async def __aenter__(self):
             return self
@@ -1200,7 +1204,7 @@ async def test_https_inbox_transport_non_2xx_is_failure():
         async def __aexit__(self, *a):
             return False
 
-    class _FakeClient:
+    class _FakeClient(StreamFromVerbs):
         def post(self, url, **kw):
             return _FakeResp(503)
 
@@ -1215,31 +1219,10 @@ async def test_https_inbox_transport_non_2xx_is_failure():
     assert ok is False and status == 503
 
 
-class _GoneBody:
-    def __init__(self, body: str) -> None:
-        self._body = body.encode()
-
-    async def read(self, n: int = -1) -> bytes:
-        return self._body if n < 0 else self._body[:n]
-
-
-class _GoneResp:
-    status = 410
-
-    def __init__(self, body: str) -> None:
-        self.content = _GoneBody(body)
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-
 def _gone_transport(body: str) -> HttpsInboxTransport:
-    class _Client:
+    class _Client(StreamFromVerbs):
         def post(self, url, **kw):
-            return _GoneResp(body)
+            return FakeResponse(410, text=body)
 
     async def _factory():
         return _Client()
@@ -1278,7 +1261,7 @@ async def test_https_inbox_a_media_body_is_never_delivered_by_the_duplicate_code
 
 async def test_https_inbox_transport_network_error_is_failure():
     class _RaisingClient:
-        def post(self, *a, **kw):
+        def stream(self, *a, **kw):
             raise RuntimeError("boom")
 
     async def _factory():
@@ -1296,18 +1279,18 @@ async def test_https_inbox_transport_network_error_is_failure():
     "exc",
     [
         ConnectionRefusedError(111, "Connect call failed ('127.0.0.1', 18003)"),
-        aiohttp.ClientConnectionError(),
-        aiohttp.ServerTimeoutError(),
+        ConnectError(),
+        TotalTimeout(),
         TimeoutError(),
     ],
 )
 async def test_https_inbox_unreachable_peer_logs_one_line_no_traceback(exc, caplog):
     """An offline peer is ordinary operation: one WARNING naming the peer
     and the cause, and no traceback (it used to be two chained ~25-frame
-    aiohttp stacks per attempt, for as long as the peer stayed away)."""
+    HTTP client stacks per attempt, for as long as the peer stayed away)."""
 
     class _RaisingClient:
-        def post(self, *a, **kw):
+        def stream(self, *a, **kw):
             raise exc
 
     async def _factory():
@@ -1331,7 +1314,7 @@ async def test_https_inbox_unexpected_error_keeps_traceback(caplog):
     """A fault on our side (not the peer being away) still logs its stack."""
 
     class _RaisingClient:
-        def post(self, *a, **kw):
+        def stream(self, *a, **kw):
             raise RuntimeError("boom")
 
     async def _factory():
@@ -3623,12 +3606,12 @@ async def redirect_server():
         raise web.HTTPPermanentRedirect("/inbox")
 
     app = web.Application()
-    app.router.add_post("/inbox", inbox)
-    app.router.add_post("/elsewhere", elsewhere)
-    app.router.add_post("/slash", slash)
-    srv = TestServer(app, host="127.0.0.1")
-    await srv.start_server()
-    async with aiohttp.ClientSession() as session:
+    app.add_route("POST", "/inbox", inbox)
+    app.add_route("POST", "/elsewhere", elsewhere)
+    app.add_route("POST", "/slash", slash)
+    srv = AsyncTestServer(app, host="127.0.0.1")
+    await srv.start()
+    async with new_client() as session:
 
         async def _factory():
             return session
@@ -4041,13 +4024,11 @@ async def test_the_guarded_client_resolves_public_addresses_only():
     )
     session = await t._web_session.get()  # type: ignore[attr-defined]
     try:
-        assert isinstance(
-            session.connector._resolver,  # type: ignore[union-attr]
-            PublicOnlyResolver,
-        )
+        assert isinstance(session.config.resolver, PublicOnlyResolver)
+        assert session.config.address_filter is public_address_filter
     finally:
         await t.close_all()
-    assert session.closed
+    assert session.is_closed
 
 
 # ── v_98: a link to a member household we hold no row for ──────────

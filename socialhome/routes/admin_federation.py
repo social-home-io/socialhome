@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     federation_repo_key,

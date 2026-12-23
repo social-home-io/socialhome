@@ -54,7 +54,7 @@ async def _create_calendar(client):
         json={"name": "X"},
         headers=_auth(client._tok),
     )
-    return (await r.json())["id"]
+    return r.json()["id"]
 
 
 # ─── /import_ics — always available (no AI needed) ──────────────────────
@@ -64,11 +64,11 @@ async def test_import_ics_raw_body_creates_event(client):
     cid = await _create_calendar(client)
     r = await client.post(
         f"/api/calendars/{cid}/import_ics",
-        data=_ICS_BYTES,
+        content=_ICS_BYTES,
         headers={**_auth(client._tok), "Content-Type": "text/calendar"},
     )
-    assert r.status == 201, await r.text()
-    data = await r.json()
+    assert r.status_code == 201, r.text
+    data = r.json()
     assert len(data["events"]) == 1
     assert data["events"][0]["summary"] == "Dentist"
 
@@ -80,8 +80,8 @@ async def test_import_ics_json_body_creates_event(client):
         json={"ics": _ICS_BYTES.decode()},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    assert len((await r.json())["events"]) == 1
+    assert r.status_code == 201
+    assert len(r.json()["events"]) == 1
 
 
 async def test_import_ics_json_missing_field_422(client):
@@ -91,17 +91,17 @@ async def test_import_ics_json_missing_field_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_import_ics_malformed_422(client):
     cid = await _create_calendar(client)
     r = await client.post(
         f"/api/calendars/{cid}/import_ics",
-        data=b"not an ics",
+        content=b"not an ics",
         headers={**_auth(client._tok), "Content-Type": "text/calendar"},
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── /import_ics — re-import updates by UID instead of duplicating ──────
@@ -129,11 +129,11 @@ _TWO_EVENTS = (
 async def _import(client, cid, ics: bytes):
     r = await client.post(
         f"/api/calendars/{cid}/import_ics",
-        data=ics,
+        content=ics,
         headers={**_auth(client._tok), "Content-Type": "text/calendar"},
     )
-    assert r.status == 201, await r.text()
-    return await r.json()
+    assert r.status_code == 201, r.text
+    return r.json()
 
 
 async def _list(client, cid):
@@ -142,8 +142,8 @@ async def _list(client, cid):
         params={"start": "2026-05-01T00:00:00Z", "end": "2026-08-01T00:00:00Z"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200, await r.text()
-    return await r.json()
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 async def test_import_ics_twice_updates_instead_of_duplicating(client):
@@ -219,7 +219,7 @@ async def test_import_image_503_without_ai_adapter(client):
         json={"image_data_url": f"data:image/png;base64,{body}"},
         headers=_auth(client._tok),
     )
-    assert r.status == 503
+    assert r.status_code == 503
 
 
 async def test_import_image_happy_path_with_ai(make_client):
@@ -231,8 +231,8 @@ async def test_import_image_happy_path_with_ai(make_client):
         json={"image_data_url": f"data:image/png;base64,{body}", "caption": "c"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    assert len((await r.json())["events"]) == 1
+    assert r.status_code == 201, r.text
+    assert len(r.json()["events"]) == 1
 
 
 async def test_import_image_bad_data_url_422(make_client):
@@ -243,7 +243,7 @@ async def test_import_image_bad_data_url_422(make_client):
         json={"image_data_url": "not-a-data-url"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_import_image_ai_returns_no_vcalendar_422(make_client):
@@ -255,7 +255,7 @@ async def test_import_image_ai_returns_no_vcalendar_422(make_client):
         json={"image_data_url": f"data:image/png;base64,{body}"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── /import_prompt — requires AI ───────────────────────────────────────
@@ -268,7 +268,7 @@ async def test_import_prompt_503_without_ai_adapter(client):
         json={"prompt": "dentist tomorrow 10am"},
         headers=_auth(client._tok),
     )
-    assert r.status == 503
+    assert r.status_code == 503
 
 
 async def test_import_prompt_happy_path_with_ai(make_client):
@@ -279,8 +279,8 @@ async def test_import_prompt_happy_path_with_ai(make_client):
         json={"prompt": "dentist tomorrow 10am"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    assert len((await r.json())["events"]) == 1
+    assert r.status_code == 201, r.text
+    assert len(r.json()["events"]) == 1
 
 
 async def test_import_prompt_missing_field_422(make_client):
@@ -291,7 +291,7 @@ async def test_import_prompt_missing_field_422(make_client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_import_prompt_unauth_401(client):
@@ -299,7 +299,7 @@ async def test_import_prompt_unauth_401(client):
         "/api/calendars/X/import_prompt",
         json={"prompt": "hi"},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ─── all-day tz convention (bare ICS DATE is floating) ─────────────────
@@ -332,11 +332,11 @@ async def test_import_ics_all_day_event_is_anchored_to_utc(client):
     cid = await _create_calendar(client)
     r = await client.post(
         f"/api/calendars/{cid}/import_ics",
-        data=_ICS_ALL_DAY_AND_TIMED,
+        content=_ICS_ALL_DAY_AND_TIMED,
         headers={**_auth(client._tok), "Content-Type": "text/calendar"},
     )
-    assert r.status == 201, await r.text()
-    events = {e["summary"]: e for e in (await r.json())["events"]}
+    assert r.status_code == 201, r.text
+    events = {e["summary"]: e for e in r.json()["events"]}
     assert set(events) == {"Trip", "Call"}
 
     trip = events["Trip"]

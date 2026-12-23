@@ -16,7 +16,6 @@ import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import (
     b64url_encode,
@@ -58,6 +57,8 @@ from socialhome.services.moment_public_media_outbound import (
 )
 from socialhome.services.moment_public_outbound import MomentPublicOutbound
 from socialhome.services.moment_public_service import MomentPublicService
+from tests.http_fakes import StreamFromVerbs, via_test_client
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 
 #: Words that must never reach the GFS: the moment's text, its media name
 #: and the author's display name (the directory carries the handle only).
@@ -90,11 +91,11 @@ class _Household:
         )
 
 
-class _Wire:
+class _Wire(StreamFromVerbs):
     """The household's HTTP session, routed into the GFS app — and a record
     of every body the GFS was sent."""
 
-    def __init__(self, tc: TestClient, seen: list) -> None:
+    def __init__(self, tc: AsyncTestClient, seen: list) -> None:
         self._tc = tc
         self._seen = seen
         #: Every media blob uploaded (ciphertext).
@@ -102,17 +103,21 @@ class _Wire:
 
     def post(self, url, *, json=None, **_kw):
         self._seen.append(json)
-        return self._tc.post(url.removeprefix("https://gfs.test"), json=json)
+        return via_test_client(
+            self._tc.post(url.removeprefix("https://gfs.test"), json=json)
+        )
 
-    def put(self, url, *, data=None, headers=None, **_kw):
-        self._seen.append({"put": url, "bytes": len(data or b"")})
-        self.blobs.append(data)
-        return self._tc.put(
-            url.removeprefix("https://gfs.test"), data=data, headers=headers
+    def put(self, url, *, content=None, headers=None, **_kw):
+        self._seen.append({"put": url, "bytes": len(content or b"")})
+        self.blobs.append(content)
+        return via_test_client(
+            self._tc.put(
+                url.removeprefix("https://gfs.test"), content=content, headers=headers
+            )
         )
 
     def get(self, url, **_kw):
-        return self._tc.get(url.removeprefix("https://gfs.test"))
+        return via_test_client(self._tc.get(url.removeprefix("https://gfs.test")))
 
 
 class _Proven:
@@ -160,7 +165,7 @@ async def world(tmp_path, monkeypatch):
     monkeypatch.setattr(GfsWebSocketRegistry, "send", _send)
     a_db = await _db(tmp_path / "author.db")
     f_db = await _db(tmp_path / "follower.db")
-    async with TestClient(TestServer(gfs_app)) as gfs:
+    async with AsyncTestClient(AsyncTestServer(gfs_app)) as gfs:
         author, follower = _Household(), _Household()
         for h in (author, follower):
             await gfs_app[gfs_fed_repo_key].upsert_instance(h.client_instance())
@@ -190,7 +195,7 @@ async def world(tmp_path, monkeypatch):
                 },
             ),
         )
-        assert r.status == 201
+        assert r.status_code == 201
         keys_out = MomentPublicKeyOutbound(
             key_repo=SqliteMomentPublicKeyRepo(a_db),
             registration_repo=a_regs,

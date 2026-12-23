@@ -41,8 +41,8 @@ async def seeded(client):
         json={"name": "Neighbourhood Garden", "space_type": "public"},
         headers=hdr["owner"],
     )
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     # A new space starts with feed + chat + calendar (owner decision 3);
     # the summary reads every section, so turn the rest on.
     r = await client.patch(
@@ -58,7 +58,7 @@ async def seeded(client):
         },
         headers=hdr["owner"],
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _seat(client, sid, _ADMIN[1], "admin")
     await _seat(client, sid, _MODERATOR[1], "moderator")
     await _seat(client, sid, _MEMBER[1], "member")
@@ -80,14 +80,14 @@ async def seeded(client):
         json={"action": "set_public_tier", "space_type": "private"},
         headers=hdr["owner"],
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     return client, hdr, sid
 
 
 async def _attention(client, headers, sid):
     r = await client.get(f"/api/spaces/{sid}", headers=headers)
-    assert r.status == 200, await r.text()
-    body = await r.json()
+    assert r.status_code == 200, r.text
+    body = r.json()
     assert "attention" in body
     return body["attention"]
 
@@ -135,8 +135,8 @@ async def test_the_seatless_landing_page_has_no_attention(seeded):
     only — no ``attention`` key at all."""
     client, hdr, sid = seeded
     r = await client.get(f"/api/spaces/{sid}", headers=hdr["guest"])
-    assert r.status == 200, await r.text()
-    assert "attention" not in await r.json()
+    assert r.status_code == 200, r.text
+    assert "attention" not in r.json()
 
 
 # ── /summary ────────────────────────────────────────────────────────────
@@ -146,8 +146,8 @@ async def test_the_seatless_landing_page_has_no_attention(seeded):
 async def test_every_seat_reads_the_summary(seeded, who):
     client, hdr, sid = seeded
     r = await client.get(f"/api/spaces/{sid}/summary", headers=hdr[who])
-    assert r.status == 200, await r.text()
-    body = await r.json()
+    assert r.status_code == 200, r.text
+    body = r.json()
     assert set(body) == {"tasks", "pages", "gallery", "stickies", "bazaar", "calendar"}
     assert body["tasks"] == {"open": 0, "mine": 0}
     assert body["calendar"]["upcoming"] == 0
@@ -162,9 +162,9 @@ async def test_the_summary_counts_and_skips_sections_that_are_off(seeded):
     r = await client.patch(
         f"/api/spaces/{sid}", json={"features": {"bazaar": False}}, headers=hdr["owner"]
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.get(f"/api/spaces/{sid}/summary", headers=hdr["member"])
-    body = await r.json()
+    body = r.json()
     assert body["stickies"] == {"count": 1}
     assert body["bazaar"] is None
 

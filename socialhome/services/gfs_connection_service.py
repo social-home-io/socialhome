@@ -65,7 +65,8 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcon
 from datetime import UTC, datetime
 from typing import Literal
 
-import aiohttp
+from wirehawk import ConnectError, WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..canonical_json import canonical_bytes
 from ..capabilities_sig import UnsupportedCapsSigSuite, verify_capabilities
@@ -73,6 +74,7 @@ from ..crypto import b64url_encode, ed25519_public_key, sign_ed25519
 from ..domain.errors import (
     GfsKeyRotationUnsupportedError,
     SpaceNotPublishableError,
+    TextTooLongError,
     TierChangeRequiredError,
 )
 from ..domain.federation import GfsConnection, GfsSpacePublication
@@ -129,6 +131,12 @@ from ..gfs_proof import (
     normalize_gfs_base_url,
     verify_possession_proof,
 )
+from ..http_client import (
+    UnexpectedContentType,
+    read_capped,
+    response_json,
+    total_timeout,
+)
 from ..infrastructure.gfs_reconcile_retry import GfsReconcileRetry
 from ..moment_public_media import is_blob_id
 from ..outbound_fetch import OutboundFetchRefused, open_pinned_session
@@ -138,10 +146,13 @@ from ..repositories.space_repo import AbstractSpaceRepo
 from ..space_join_contact import sign_join_contact
 from .gfs_http import gfs_server_address
 from .gfs_server_targets import resolve_server_targets
-from .inbound_media_store import read_bounded
 from .space_authority_pin import owner_authority_cert
 
 log = logging.getLogger(__name__)
+
+#: The longest appeal text. The GFS takes a signed body of 16 KiB: this
+#: fits it even when every character is escaped to six bytes.
+APPEAL_MESSAGE_MAX_CHARS: int = 2000
 
 #: How long one space media upload may take (an 8 MiB blob on a home uplink).
 SPACE_MEDIA_PUT_TIMEOUT_S: float = 120.0
@@ -253,7 +264,7 @@ async def _remote_detail(resp, *, context: str) -> str:
     a local user reads.
     """
     try:
-        raw = await resp.content.read(_REMOTE_DETAIL_READ_BYTES)
+        raw = resp.content[:_REMOTE_DETAIL_READ_BYTES]
     except Exception as exc:  # pragma: no cover - transport-level failure
         log.debug(
             "GFS %s: could not read the error body: %s", context, exc, exc_info=True
@@ -595,16 +606,16 @@ class GfsConnectionService:
         self,
         repo: AbstractGfsConnectionRepo,
         *,
-        http_client: aiohttp.ClientSession | None = None,
-        publish_client: aiohttp.ClientSession | None = None,
-        listing_sessions: Callable[[str], Awaitable[aiohttp.ClientSession]] = (
+        http_client: AsyncClient | None = None,
+        publish_client: AsyncClient | None = None,
+        listing_sessions: Callable[[str], Awaitable[AsyncClient]] = (
             open_pinned_session
         ),
     ) -> None:
         self._repo = repo
         self._http_client = http_client
         # The session the anonymous publishes (and their retries) ride — a
-        # SEPARATE, cookie-less one (``aiohttp.DummyCookieJar``), so a sticky
+        # SEPARATE, cookie-less one (``cookie_jar=False``), so a sticky
         # load-balancer cookie the GFS set on this household's authenticated
         # calls (pairing, WS, signed queries) can never be replayed on an
         # anonymous publish and link it back. No fallback to the shared
@@ -997,7 +1008,7 @@ class GfsConnectionService:
     @asynccontextmanager
     async def anon_session(
         self, conn: GfsConnection
-    ) -> AsyncIterator[aiohttp.ClientSession | None]:
+    ) -> AsyncIterator[AsyncClient | None]:
         """The session an ANONYMOUS request to *conn* rides: the shared
         cookie-less publish session for a server we are registered on; for a
         listing target a fresh cookie-less session pinned to the vetted public
@@ -1154,26 +1165,26 @@ class GfsConnectionService:
         self._cover_repo = cover_repo
         self._icon_repo = icon_repo
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
-        """Provide the shared aiohttp session after construction.
+    def attach_session(self, session: AsyncClient) -> None:
+        """Provide the shared HTTP client after construction.
 
         Called from ``app._on_startup`` once the app-wide
-        :class:`aiohttp.ClientSession` is available. Tests can inject a
+        :class:`AsyncClient` is available. Tests can inject a
         session at construction time via the ``http_client`` kwarg.
         """
         if self._http_client is None:
             self._http_client = session
 
-    def attach_publish_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_publish_session(self, session: AsyncClient) -> None:
         """Provide the cookie-less publish session (``app._on_startup``)."""
         if self._publish_client is None:
             self._publish_client = session
 
-    def publish_client(self) -> aiohttp.ClientSession | None:
+    def publish_client(self) -> AsyncClient | None:
         """The cookie-less session anonymous publishes ride (app cleanup closes it)."""
         return self._publish_client
 
-    def client(self) -> aiohttp.ClientSession:
+    def client(self) -> AsyncClient:
         """The shared session, for the sibling services that relay through a
         GFS (:mod:`socialhome.services.gfs_envelope_sender`).
 
@@ -1183,11 +1194,11 @@ class GfsConnectionService:
         """
         return self._client()
 
-    def _client(self) -> aiohttp.ClientSession:
+    def _client(self) -> AsyncClient:
         if self._http_client is None:
             raise RuntimeError(
                 "GfsConnectionService used before attach_session — "
-                "no aiohttp client wired",
+                "no HTTP client wired",
             )
         return self._http_client
 
@@ -1573,7 +1584,7 @@ class GfsConnectionService:
 
     @staticmethod
     async def _post_proof(
-        client: aiohttp.ClientSession, gfs_url: str, payload: dict
+        client: AsyncClient, gfs_url: str, payload: dict
     ) -> tuple[Literal["ok", "busy", "unreachable"], object]:
         """``POST {gfs_url}/gfs/proof`` with *payload*. Never raises.
 
@@ -1583,32 +1594,32 @@ class GfsConnectionService:
         (yet) — a rolling deploy behind a balancer — a redirect, a WAF's 403,
         a 400: unexpected, retryable, never a verdict about the key."""
         try:
-            async with client.post(
+            resp = await client.post(
                 f"{gfs_url}{PROOF_ROUTE}",
                 json=payload,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status == 429:
-                    log.warning("GFS %s rate-limited %s", gfs_url, PROOF_ROUTE)
-                    return "busy", None
-                if resp.status != 200:
-                    log.warning(
-                        "GFS %s %s answered HTTP %d — retryable, not a verdict "
-                        "about its key%s",
-                        gfs_url,
-                        PROOF_ROUTE,
-                        resp.status,
-                        " (an approval question refused: check this household's clock)"
-                        if resp.status == 400 and "client" in payload
-                        else "",
-                    )
-                    return "unreachable", None
-                try:
-                    return "ok", await resp.json()
-                except aiohttp.ContentTypeError, ValueError:
-                    return "ok", None
-        except (TimeoutError, aiohttp.ClientError) as exc:
+                follow_redirects=False,
+                timeout=total_timeout(10),
+            )
+            if resp.status_code == 429:
+                log.warning("GFS %s rate-limited %s", gfs_url, PROOF_ROUTE)
+                return "busy", None
+            if resp.status_code != 200:
+                log.warning(
+                    "GFS %s %s answered HTTP %d — retryable, not a verdict "
+                    "about its key%s",
+                    gfs_url,
+                    PROOF_ROUTE,
+                    resp.status_code,
+                    " (an approval question refused: check this household's clock)"
+                    if resp.status_code == 400 and "client" in payload
+                    else "",
+                )
+                return "unreachable", None
+            try:
+                return "ok", response_json(resp)
+            except UnexpectedContentType, ValueError:
+                return "ok", None
+        except (TimeoutError, WirehawkError) as exc:
             log.warning("GFS %s unreachable during %s: %s", gfs_url, PROOF_ROUTE, exc)
             return "unreachable", None
 
@@ -1617,7 +1628,7 @@ class GfsConnectionService:
         gfs_url: str,
         public_key_hex: str,
         *,
-        client: aiohttp.ClientSession | None = None,
+        client: AsyncClient | None = None,
     ) -> ProofOutcome:
         """One ``POST {gfs_url}/gfs/proof`` challenge. Never raises.
 
@@ -1810,36 +1821,36 @@ class GfsConnectionService:
         """One ``POST /gfs/signup-token``. Raises :class:`_SignupRetryAfter`
         for a 429 worth one retry, :class:`GfsSignupError` otherwise."""
         try:
-            async with self._client().post(
+            resp = await self._client().post(
                 f"{gfs_url}/gfs/signup-token",
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status in (403, 404):
-                    raise GfsSignupError(
-                        "The GFS has closed open sign-up",
-                        reason="closed",
-                        status=resp.status,
-                    )
-                if resp.status == 429:
-                    busy = GfsSignupError(
-                        "The GFS is handing out too many sign-ups right now",
-                        reason="busy",
-                        status=429,
-                    )
-                    wait = _short_retry_after(resp.headers.get("Retry-After"))
-                    if wait is None:
-                        raise busy
-                    raise _SignupRetryAfter(wait, busy)
-                if resp.status != 200:
-                    detail = await _remote_detail(resp, context="/gfs/signup-token")
-                    raise GfsSignupError(
-                        f"GFS /gfs/signup-token failed (HTTP {resp.status}): {detail}",
-                        reason="unreachable" if resp.status >= 500 else "refused",
-                        status=resp.status,
-                    )
-                body = await resp.json()
-        except (TimeoutError, aiohttp.ClientError) as exc:
+                follow_redirects=False,
+                timeout=total_timeout(10),
+            )
+            if resp.status_code in (403, 404):
+                raise GfsSignupError(
+                    "The GFS has closed open sign-up",
+                    reason="closed",
+                    status=resp.status_code,
+                )
+            if resp.status_code == 429:
+                busy = GfsSignupError(
+                    "The GFS is handing out too many sign-ups right now",
+                    reason="busy",
+                    status=429,
+                )
+                wait = _short_retry_after(resp.headers.get("Retry-After"))
+                if wait is None:
+                    raise busy
+                raise _SignupRetryAfter(wait, busy)
+            if resp.status_code != 200:
+                detail = await _remote_detail(resp, context="/gfs/signup-token")
+                raise GfsSignupError(
+                    f"GFS /gfs/signup-token failed (HTTP {resp.status_code}): {detail}",
+                    reason="unreachable" if resp.status_code >= 500 else "refused",
+                    status=resp.status_code,
+                )
+            body = response_json(resp)
+        except (TimeoutError, WirehawkError) as exc:
             raise GfsSignupError(
                 f"GFS unreachable while requesting a sign-up token: {exc}",
                 reason="unreachable",
@@ -1863,27 +1874,27 @@ class GfsConnectionService:
         client = self._client()
         info_url = f"{gfs_url}/gfs/info"
         try:
-            async with client.get(
+            resp = await client.get(
                 info_url,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status != 200:
-                    detail = await _remote_detail(resp, context="/gfs/info")
-                    raise GfsConnectionError(
-                        f"GFS /gfs/info failed (HTTP {resp.status}): {detail}",
-                        status=resp.status,
-                    )
-                try:
-                    info = await resp.json()
-                except (aiohttp.ContentTypeError, ValueError) as exc:
-                    # A web page (or garbage) where the descriptor should be:
-                    # the address answered, it just isn't a GFS.
-                    raise GfsConnectionError(
-                        f"GFS /gfs/info did not return JSON: {exc}",
-                        status=resp.status,
-                    ) from exc
-        except (TimeoutError, aiohttp.ClientError) as exc:
+                follow_redirects=False,
+                timeout=total_timeout(10),
+            )
+            if resp.status_code != 200:
+                detail = await _remote_detail(resp, context="/gfs/info")
+                raise GfsConnectionError(
+                    f"GFS /gfs/info failed (HTTP {resp.status_code}): {detail}",
+                    status=resp.status_code,
+                )
+            try:
+                info = response_json(resp)
+            except (UnexpectedContentType, ValueError) as exc:
+                # A web page (or garbage) where the descriptor should be:
+                # the address answered, it just isn't a GFS.
+                raise GfsConnectionError(
+                    f"GFS /gfs/info did not return JSON: {exc}",
+                    status=resp.status_code,
+                ) from exc
+        except (TimeoutError, WirehawkError) as exc:
             raise GfsConnectionError(
                 f"GFS unreachable while fetching /gfs/info: {exc}",
             ) from exc
@@ -1953,20 +1964,20 @@ class GfsConnectionService:
                 register_body["keywrap_sig"] = own_keywrap_sig
         register_url = f"{gfs_url}/gfs/register"
         try:
-            async with client.post(
+            resp = await client.post(
                 register_url,
-                allow_redirects=False,
+                follow_redirects=False,
                 json=register_body,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status != 200:
-                    detail = await _remote_detail(resp, context="/gfs/register")
-                    raise GfsConnectionError(
-                        f"GFS registration failed (HTTP {resp.status}): {detail}",
-                        status=resp.status,
-                    )
-                body = await resp.json()
-        except (TimeoutError, aiohttp.ClientError) as exc:
+                timeout=total_timeout(15),
+            )
+            if resp.status_code != 200:
+                detail = await _remote_detail(resp, context="/gfs/register")
+                raise GfsConnectionError(
+                    f"GFS registration failed (HTTP {resp.status_code}): {detail}",
+                    status=resp.status_code,
+                )
+            body = response_json(resp)
+        except (TimeoutError, WirehawkError) as exc:
             raise GfsConnectionError(
                 f"GFS unreachable: {exc}",
             ) from exc
@@ -2103,28 +2114,28 @@ class GfsConnectionService:
         self._listing_failed_at[conn.id] = time.monotonic()
 
     async def _get_info(
-        self, client: aiohttp.ClientSession | None, conn: GfsConnection
+        self, client: AsyncClient | None, conn: GfsConnection
     ) -> dict | None:
         """One ``GET {conn}/gfs/info`` over *client*; ``None`` (and the
         negative TTL) on any failure."""
         if client is None:
             return None
         try:
-            async with client.get(
+            resp = await client.get(
                 f"{conn.inbox_url}/gfs/info",
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status != 200:
-                    log.debug(
-                        "GFS %s /gfs/info returned HTTP %d — skipping",
-                        conn.id,
-                        resp.status,
-                    )
-                    self._info_failed_at[conn.id] = time.monotonic()
-                    return None
-                info = await resp.json()
-        except (TimeoutError, aiohttp.ClientError, ValueError) as exc:
+                follow_redirects=False,
+                timeout=total_timeout(10),
+            )
+            if resp.status_code != 200:
+                log.debug(
+                    "GFS %s /gfs/info returned HTTP %d — skipping",
+                    conn.id,
+                    resp.status_code,
+                )
+                self._info_failed_at[conn.id] = time.monotonic()
+                return None
+            info = response_json(resp)
+        except (TimeoutError, WirehawkError, ValueError) as exc:
             log.debug(
                 "GFS %s unreachable during /gfs/info fetch: %s",
                 conn.id,
@@ -2989,24 +3000,24 @@ class GfsConnectionService:
         client = self._client()
         publish_url = f"{conn.inbox_url}/gfs/spaces/{space_id}/publish"
         try:
-            async with client.post(
+            resp = await client.post(
                 publish_url,
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status not in (200, 201):
-                    detail = await _remote_detail(resp, context="publish")
-                    raise GfsConnectionError(
-                        f"GFS rejected publish (HTTP {resp.status}): {detail}",
-                    )
-                try:
-                    data = await resp.json()
-                except aiohttp.ClientError, ValueError:
-                    data = {}
-                if not isinstance(data, dict):
-                    data = {}
-        except (TimeoutError, aiohttp.ClientError) as exc:
+                timeout=total_timeout(15),
+            )
+            if resp.status_code not in (200, 201):
+                detail = await _remote_detail(resp, context="publish")
+                raise GfsConnectionError(
+                    f"GFS rejected publish (HTTP {resp.status_code}): {detail}",
+                )
+            try:
+                data = response_json(resp)
+            except WirehawkError, ValueError:
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+        except (TimeoutError, WirehawkError) as exc:
             raise GfsConnectionError(f"Could not reach GFS: {exc}") from exc
 
         status = data.get("status") or "active"
@@ -3352,18 +3363,18 @@ class GfsConnectionService:
             # POST, not DELETE: the GFS route accepts both identically, and
             # some proxies strip a DELETE request body — which would turn the
             # signed unpublish into a permanent 400.
-            async with client.post(
+            resp = await client.post(
                 unpublish_url,
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status not in (200, 204, 404):
-                    detail = await _remote_detail(resp, context="unpublish")
-                    raise GfsConnectionError(
-                        f"GFS rejected unpublish (HTTP {resp.status}): {detail}",
-                    )
-        except (TimeoutError, aiohttp.ClientError) as exc:
+                timeout=total_timeout(15),
+            )
+            if resp.status_code not in (200, 204, 404):
+                detail = await _remote_detail(resp, context="unpublish")
+                raise GfsConnectionError(
+                    f"GFS rejected unpublish (HTTP {resp.status_code}): {detail}",
+                )
+        except (TimeoutError, WirehawkError) as exc:
             raise GfsConnectionError(f"Could not reach GFS: {exc}") from exc
 
         # A withdrawal hides the listing only: the GFS keeps its row, the
@@ -3437,25 +3448,25 @@ class GfsConnectionService:
         client = self._client()
         url = f"{conn.inbox_url}/gfs/spaces/{space_id}/invite"
         try:
-            async with client.post(
+            resp = await client.post(
                 url,
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status not in (200, 201):
-                    detail = await _remote_detail(resp, context="invite")
-                    raise GfsConnectionError(
-                        f"GFS rejected invite (HTTP {resp.status}): {detail}",
-                        status=resp.status,
-                    )
-                try:
-                    data = await resp.json()
-                except aiohttp.ClientError, ValueError:
-                    data = {}
-                if not isinstance(data, dict):
-                    data = {}
-        except (TimeoutError, aiohttp.ClientError) as exc:
+                timeout=total_timeout(15),
+            )
+            if resp.status_code not in (200, 201):
+                detail = await _remote_detail(resp, context="invite")
+                raise GfsConnectionError(
+                    f"GFS rejected invite (HTTP {resp.status_code}): {detail}",
+                    status=resp.status_code,
+                )
+            try:
+                data = response_json(resp)
+            except WirehawkError, ValueError:
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+        except (TimeoutError, WirehawkError) as exc:
             raise GfsConnectionError(f"Could not reach GFS: {exc}") from exc
 
         gfs_token = str(data.get("gfs_token") or "")
@@ -3511,19 +3522,19 @@ class GfsConnectionService:
             # POST, not DELETE: the GFS route accepts both identically, and
             # some proxies strip a DELETE request body — which would turn the
             # signed revoke into a permanent 400.
-            async with client.post(
+            resp = await client.post(
                 url,
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status not in (200, 204, 404):
-                    detail = await _remote_detail(resp, context="invite revoke")
-                    raise GfsConnectionError(
-                        f"GFS rejected invite revoke (HTTP {resp.status}): {detail}",
-                        status=resp.status,
-                    )
-        except (TimeoutError, aiohttp.ClientError) as exc:
+                timeout=total_timeout(15),
+            )
+            if resp.status_code not in (200, 204, 404):
+                detail = await _remote_detail(resp, context="invite revoke")
+                raise GfsConnectionError(
+                    f"GFS rejected invite revoke (HTTP {resp.status_code}): {detail}",
+                    status=resp.status_code,
+                )
+        except (TimeoutError, WirehawkError) as exc:
             raise GfsConnectionError(f"Could not reach GFS: {exc}") from exc
 
     def _sign_invite_action(
@@ -3950,36 +3961,36 @@ class GfsConnectionService:
             sign_ed25519(self._own_signing_key, canonical_bytes(body))
         )
         try:
-            async with self._client().post(
+            resp = await self._client().post(
                 f"{conn.inbox_url}/gfs/spaces/{space.id}/publish",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status == 404:
-                    # Only the server's own "not listed" (sent after it
-                    # verified our signature) forgets the row; any other
-                    # 404 (a proxy, a wrong path) leaves it owed.
-                    try:
-                        gone = await resp.json() == {"error": "not listed"}
-                    except aiohttp.ClientError, ValueError:
-                        gone = False
-                    if gone:
-                        return "gone"
-                if resp.status not in (200, 201):
-                    log.warning(
-                        "gfs: GFS %s answered HTTP %d to the pin-only publish "
-                        "of withdrawn space %s",
-                        conn.id,
-                        resp.status,
-                        space.id,
-                    )
-                    return "owed"
+                timeout=total_timeout(15),
+            )
+            if resp.status_code == 404:
+                # Only the server's own "not listed" (sent after it
+                # verified our signature) forgets the row; any other
+                # 404 (a proxy, a wrong path) leaves it owed.
                 try:
-                    data = await resp.json()
-                except aiohttp.ClientError, ValueError:
-                    data = {}
-        except (TimeoutError, aiohttp.ClientError) as exc:
+                    gone = response_json(resp) == {"error": "not listed"}
+                except WirehawkError, ValueError:
+                    gone = False
+                if gone:
+                    return "gone"
+            if resp.status_code not in (200, 201):
+                log.warning(
+                    "gfs: GFS %s answered HTTP %d to the pin-only publish "
+                    "of withdrawn space %s",
+                    conn.id,
+                    resp.status_code,
+                    space.id,
+                )
+                return "owed"
+            try:
+                data = response_json(resp)
+            except WirehawkError, ValueError:
+                data = {}
+        except (TimeoutError, WirehawkError) as exc:
             log.warning(
                 "gfs: could not reach GFS %s for the pin-only publish of "
                 "withdrawn space %s: %s",
@@ -4135,19 +4146,21 @@ class GfsConnectionService:
             async with self.anon_session(conn) as client:
                 if client is None:
                     return None
-                async with client.post(
+                async with client.stream(
+                    "POST",
                     url,
                     json=body,
-                    allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=timeout_s),
+                    follow_redirects=False,
+                    timeout=total_timeout(timeout_s),
                 ) as resp:
-                    if resp.status != 200:
+                    if resp.status_code != 200:
                         return None
-                    return await read_bounded(resp.content, max_bytes)
+                    blob, over = await read_capped(resp.iter_bytes(), max_bytes)
+                    return None if over else blob
         except OutboundFetchRefused as exc:
             log.warning("space media wanted to %s refused: %s", conn.inbox_url, exc)
             return None
-        except (aiohttp.ClientError, TimeoutError) as exc:
+        except (WirehawkError, TimeoutError) as exc:
             log.info("space media wanted from %s failed: %s", conn.inbox_url, exc)
             return None
 
@@ -4191,34 +4204,34 @@ class GfsConnectionService:
         client = self._http_client
         try:
             if blob is None:
-                async with client.post(
+                resp = await client.post(
                     f"{base}/decline",
                     json={"reason": decline_reason},
                     headers=headers,
-                    allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=15),
-                ) as resp:
-                    return int(resp.status)
+                    follow_redirects=False,
+                    timeout=total_timeout(15),
+                )
+                return int(resp.status_code)
             headers["Content-Type"] = "application/octet-stream"
             if upload_auth:
                 headers[SPACE_MEDIA_AUTH_HEADER] = upload_auth
             if piece_proof:
                 # v_97 — a piece (sm1p): the GFS checks it by its proof.
                 headers[PIECE_PROOF_HEADER] = piece_proof
-            async with client.put(
+            resp = await client.put(
                 base,
-                data=blob,
+                content=blob,
                 headers=headers,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=SPACE_MEDIA_PUT_TIMEOUT_S),
-            ) as resp:
-                return int(resp.status)
-        except aiohttp.ClientConnectorError as exc:
+                follow_redirects=False,
+                timeout=total_timeout(SPACE_MEDIA_PUT_TIMEOUT_S),
+            )
+            return int(resp.status_code)
+        except ConnectError as exc:
             log.warning(
                 "space media serve to %s: no connection: %s", conn.inbox_url, exc
             )
             return None
-        except (aiohttp.ClientError, TimeoutError) as exc:
+        except (WirehawkError, TimeoutError) as exc:
             log.warning("space media serve to %s failed: %s", conn.inbox_url, exc)
             return 0
 
@@ -4270,18 +4283,18 @@ class GfsConnectionService:
             async with self.anon_session(conn) as client:
                 if client is None:
                     return None
-                async with client.put(
+                resp = await client.put(
                     url,
-                    data=blob,
+                    content=blob,
                     headers=headers,
-                    allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=SPACE_MEDIA_PUT_TIMEOUT_S),
-                ) as resp:
-                    return int(resp.status)
+                    follow_redirects=False,
+                    timeout=total_timeout(SPACE_MEDIA_PUT_TIMEOUT_S),
+                )
+                return int(resp.status_code)
         except OutboundFetchRefused as exc:
             log.warning("space media upload to %s refused: %s", conn.inbox_url, exc)
             return None
-        except (aiohttp.ClientError, TimeoutError) as exc:
+        except (WirehawkError, TimeoutError) as exc:
             log.warning("space media upload to %s failed: %s", conn.inbox_url, exc)
             return None
 
@@ -4308,18 +4321,20 @@ class GfsConnectionService:
             async with self.anon_session(conn) as client:
                 if client is None:
                     return None
-                async with client.get(
+                async with client.stream(
+                    "GET",
                     url,
-                    allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=timeout_s),
+                    follow_redirects=False,
+                    timeout=total_timeout(timeout_s),
                 ) as resp:
-                    if resp.status != 200:
+                    if resp.status_code != 200:
                         return None
-                    data = await read_bounded(resp.content, max_bytes)
+                    body, over = await read_capped(resp.iter_bytes(), max_bytes)
+                    data = None if over else body
         except OutboundFetchRefused as exc:
             log.warning("space media fetch from %s refused: %s", conn.inbox_url, exc)
             return None
-        except (aiohttp.ClientError, TimeoutError) as exc:
+        except (WirehawkError, TimeoutError) as exc:
             log.warning("space media fetch from %s failed: %s", conn.inbox_url, exc)
             return None
         if data is None:
@@ -4603,28 +4618,27 @@ class GfsConnectionService:
         """
         url = f"{conn.inbox_url}/gfs/instance"
         try:
-            async with self._client().post(
+            resp = await self._client().post(
                 url,
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status == 200:
-                    return True
-                if resp.status == 404:
-                    log.debug(
-                        "GFS %s has no /gfs/instance (older server) —"
-                        " skipping name sync",
-                        conn.id,
-                    )
-                else:
-                    log.warning(
-                        "GFS %s rejected name sync (HTTP %d): %s",
-                        conn.id,
-                        resp.status,
-                        await _remote_detail(resp, context="name sync"),
-                    )
-        except (TimeoutError, aiohttp.ClientError) as exc:
+                timeout=total_timeout(15),
+            )
+            if resp.status_code == 200:
+                return True
+            if resp.status_code == 404:
+                log.debug(
+                    "GFS %s has no /gfs/instance (older server) — skipping name sync",
+                    conn.id,
+                )
+            else:
+                log.warning(
+                    "GFS %s rejected name sync (HTTP %d): %s",
+                    conn.id,
+                    resp.status_code,
+                    await _remote_detail(resp, context="name sync"),
+                )
+        except (TimeoutError, WirehawkError) as exc:
             log.warning(
                 "GFS %s unreachable during name sync: %s",
                 conn.id,
@@ -4710,21 +4724,21 @@ class GfsConnectionService:
             return False
         url = f"{conn.inbox_url}/gfs/report"
         try:
-            async with client.post(
+            resp = await client.post(
                 url,
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if 200 <= resp.status < 300:
-                    return True
-                log.warning(
-                    "GFS report_fraud returned HTTP %d: %s",
-                    resp.status,
-                    await _remote_detail(resp, context="report_fraud"),
-                )
-                return False
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(15),
+            )
+            if 200 <= resp.status_code < 300:
+                return True
+            log.warning(
+                "GFS report_fraud returned HTTP %d: %s",
+                resp.status_code,
+                await _remote_detail(resp, context="report_fraud"),
+            )
+            return False
+        except WirehawkError as exc:
             log.warning("GFS report_fraud request failed: %s", exc)
             return False
 
@@ -4741,7 +4755,11 @@ class GfsConnectionService:
         """Sign + POST an appeal to a GFS that banned us.
 
         Returns ``True`` on a 2xx response. Logs + drops on any failure.
+        Raises :class:`TextTooLongError` for a *message* over
+        :data:`APPEAL_MESSAGE_MAX_CHARS`.
         """
+        if len(message) > APPEAL_MESSAGE_MAX_CHARS:
+            raise TextTooLongError("message", APPEAL_MESSAGE_MAX_CHARS)
         conn = await self._repo.get(gfs_id)
         if conn is None or conn.status != "active":
             return False
@@ -4760,20 +4778,20 @@ class GfsConnectionService:
         except RuntimeError:
             return False
         try:
-            async with client.post(
+            resp = await client.post(
                 f"{conn.inbox_url}/gfs/appeal",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if 200 <= resp.status < 300:
-                    return True
-                log.warning(
-                    "GFS send_appeal returned HTTP %d: %s",
-                    resp.status,
-                    await _remote_detail(resp, context="send_appeal"),
-                )
-                return False
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(15),
+            )
+            if 200 <= resp.status_code < 300:
+                return True
+            log.warning(
+                "GFS send_appeal returned HTTP %d: %s",
+                resp.status_code,
+                await _remote_detail(resp, context="send_appeal"),
+            )
+            return False
+        except WirehawkError as exc:
             log.warning("GFS send_appeal request failed: %s", exc)
             return False

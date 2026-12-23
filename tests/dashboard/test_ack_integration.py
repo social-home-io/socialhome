@@ -14,8 +14,8 @@ import socket
 from types import MappingProxyType
 from urllib.parse import quote
 
-import aiohttp
 import pytest
+from wirehawk.client import AsyncClient
 
 from socialhome.app import create_app
 from socialhome.app_keys import dashboard_server_key, db_key
@@ -49,7 +49,7 @@ async def _token(db, name: str, user_id: str) -> str:
 
 
 @pytest.fixture
-async def stack(aiohttp_client, tmp_path):
+async def stack(app_client, tmp_path):
     cfg = Config(
         data_dir=str(tmp_path),
         db_path=str(tmp_path / "test.db"),
@@ -68,7 +68,7 @@ async def stack(aiohttp_client, tmp_path):
         ),
     )
     app = create_app(cfg)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[db_key]
     row = await db.fetchone(
         "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -91,8 +91,8 @@ async def stack(aiohttp_client, tmp_path):
             },
             headers=_auth(admin),
         )
-        assert resp.status == 201, await resp.text()
-        uid = (await resp.json())["user_id"]
+        assert resp.status_code == 201, resp.text
+        uid = resp.json()["user_id"]
         users[name] = (uid, await _token(db, name, uid))
     port = _free_port()
     resp = await tc.put(
@@ -100,7 +100,7 @@ async def stack(aiohttp_client, tmp_path):
         json={"password": PASSWORD},
         headers=_auth(admin),
     )
-    assert resp.status in (200, 204), await resp.text()
+    assert resp.status_code in (200, 204), resp.text
     resp = await tc.put(
         "/api/admin/dashboard",
         json={
@@ -114,8 +114,8 @@ async def stack(aiohttp_client, tmp_path):
         },
         headers=_auth(admin),
     )
-    assert resp.status == 200, await resp.text()
-    assert (await resp.json())["running"]
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["running"]
     tc._users = users
     tc._admin = admin
     tc._admin_uid = admin_uid
@@ -130,22 +130,22 @@ async def _send(tc, who: str, chat_id: str, text: str) -> str:
         json={"content": text},
         headers=_auth(tc._users[who][1]),
     )
-    assert resp.status == 201, await resp.text()
-    return (await resp.json())["id"]
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
 
 
 async def _reactions(tc, chat_id: str, message_id: str) -> list[tuple[str, str]]:
     resp = await tc.get(
         f"/api/conversations/{chat_id}/messages", headers=_auth(tc._users["anna"][1])
     )
-    for m in await resp.json():
+    for m in resp.json():
         if m["id"] == message_id:
             return [(r["user_id"], r["emoji"]) for r in m.get("reactions") or []]
     raise AssertionError(message_id)
 
 
 async def test_got_it_reacts_and_clears_the_wall(stack):
-    chat = await (
+    chat = (
         await stack.get("/api/household/chat", headers=_auth(stack._users["anna"][1]))
     ).json()
     chat_id = chat["conversation_id"]
@@ -154,17 +154,17 @@ async def test_got_it_reacts_and_clears_the_wall(stack):
     leo_id = stack._users["leo"][0]
     base = stack._dash
     origin = {"Origin": base}
-    async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as s:
+    async with AsyncClient(cookie_jar=False, trust_env=False) as s:
         resp = await s.post(
             f"{base}/login",
             data={"password": PASSWORD, "keep": "1"},
             headers=origin,
-            allow_redirects=False,
+            follow_redirects=False,
         )
-        assert resp.status == 303
+        assert resp.status_code == 303
         cookie = {"Cookie": f"{COOKIE_NAME}={resp.cookies[COOKIE_NAME].value}"}
 
-        frag = await (await s.get(f"{base}/fragment/home", headers=cookie)).text()
+        frag = (await s.get(f"{base}/fragment/home", headers=cookie)).text
         assert 'class="dash-alerts"' in frag and "Dinner is ready" in frag
         assert leo_id in frag[frag.index("data-mention-badges") :].split('"')[1]
 
@@ -173,26 +173,26 @@ async def test_got_it_reacts_and_clears_the_wall(stack):
             f"{base}/ack",
             data={"message_id": here},
             headers={**cookie, **origin},
-            allow_redirects=False,
+            follow_redirects=False,
         )
-        assert resp.status == 303 and resp.headers["Location"] == "/"
+        assert resp.status_code == 303 and resp.headers["Location"] == "/"
         assert await _reactions(stack, chat_id, here) == [(DASHBOARD_AUTHOR, ACK_EMOJI)]
-        frag = await (await s.get(f"{base}/fragment/home", headers=cookie)).text()
+        frag = (await s.get(f"{base}/fragment/home", headers=cookie)).text
         assert "dash-alerts" not in frag
 
         # @leo on Leo's page: credited to Leo, his card and badge go.
         page = f"/p/{quote(leo_id, safe='')}"
-        html = await (await s.get(f"{base}{page}", headers=cookie)).text()
+        html = (await s.get(f"{base}{page}", headers=cookie)).text
         assert "Shoes on please" in html
         resp = await s.post(
             f"{base}/ack",
             data={"message_id": for_leo, "person_id": leo_id},
             headers={**cookie, **origin},
-            allow_redirects=False,
+            follow_redirects=False,
         )
-        assert resp.status == 303 and resp.headers["Location"] == page
+        assert resp.status_code == 303 and resp.headers["Location"] == page
         assert await _reactions(stack, chat_id, for_leo) == [(leo_id, ACK_EMOJI)]
-        frag = await (await s.get(f"{base}/fragment{page}", headers=cookie)).text()
+        frag = (await s.get(f"{base}/fragment{page}", headers=cookie)).text
         assert "Shoes on please" not in frag
         assert 'data-mention-badges=""' in frag
 
@@ -201,30 +201,30 @@ async def test_got_it_reacts_and_clears_the_wall(stack):
             f"{base}/ack",
             data={"message_id": for_leo},  # a person mention is no @here
             headers={**cookie, **origin},
-            allow_redirects=False,
+            follow_redirects=False,
         )
-        assert resp.status == 404
+        assert resp.status_code == 404
         assert await _reactions(stack, chat_id, for_leo) == [(leo_id, ACK_EMOJI)]
 
 
-async def _pair_panel(tc, s: aiohttp.ClientSession) -> str:
+async def _pair_panel(tc, s: AsyncClient) -> str:
     """Pair a wall panel through the real flow; its bearer token."""
     base = tc._dash
     resp = await s.post(f"{base}/api/display/v1/pair", json={})
-    assert resp.status == 201
-    started = await resp.json()
+    assert resp.status_code == 201
+    started = resp.json()
     resp = await tc.post(
         "/api/admin/dashboard/displays",
         json={"code": started["code"], "name": "Kitchen"},
         headers=_auth(tc._admin),
     )
-    assert resp.status == 201, await resp.text()
+    assert resp.status_code == 201, resp.text
     resp = await s.get(f"{base}/api/display/v1/pair/{started['pair_id']}")
-    return (await resp.json())["token"]
+    return resp.json()["token"]
 
 
 async def test_panel_got_it_reacts_and_refuses_what_it_does_not_show(stack):
-    chat = await (
+    chat = (
         await stack.get("/api/household/chat", headers=_auth(stack._users["anna"][1]))
     ).json()
     chat_id = chat["conversation_id"]
@@ -234,12 +234,12 @@ async def test_panel_got_it_reacts_and_refuses_what_it_does_not_show(stack):
     leo_id = stack._users["leo"][0]
     anna_id = stack._users["anna"][0]
     base = stack._dash
-    async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as s:
+    async with AsyncClient(cookie_jar=False, trust_env=False) as s:
         token = await _pair_panel(stack, s)
         bearer = {"Authorization": f"Bearer {token}"}
         ack = f"{base}/api/display/v1/ack"
 
-        home = await (await s.get(f"{base}/api/display/v1/home", headers=bearer)).json()
+        home = (await s.get(f"{base}/api/display/v1/home", headers=bearer)).json()
         assert [a["ack"] for a in home["alerts"]] == [
             {"message_id": here, "person_id": None}
         ]
@@ -253,20 +253,20 @@ async def test_panel_got_it_reacts_and_refuses_what_it_does_not_show(stack):
         ]
         for body in refused:
             resp = await s.post(ack, json=body, headers=bearer)
-            assert resp.status == 404, body
-            assert (await resp.json())["error"]["code"] == "NOT_FOUND"
+            assert resp.status_code == 404, body
+            assert resp.json()["error"]["code"] == "NOT_FOUND"
         assert await _reactions(stack, chat_id, for_leo) == []
         assert await _reactions(stack, chat_id, here) == []
 
         resp = await s.post(ack, json={"message_id": here}, headers=bearer)
-        assert resp.status == 200
-        assert await resp.json() == {"api_version": 1, "acknowledged": True}
+        assert resp.status_code == 200
+        assert resp.json() == {"api_version": 1, "acknowledged": True}
         assert await _reactions(stack, chat_id, here) == [(DASHBOARD_AUTHOR, ACK_EMOJI)]
 
         resp = await s.post(
             ack, json={"message_id": for_leo, "person_id": leo_id}, headers=bearer
         )
-        assert resp.status == 200
+        assert resp.status_code == 200
         assert await _reactions(stack, chat_id, for_leo) == [(leo_id, ACK_EMOJI)]
-        home = await (await s.get(f"{base}/api/display/v1/home", headers=bearer)).json()
+        home = (await s.get(f"{base}/api/display/v1/home", headers=bearer)).json()
         assert home["alerts"] == []

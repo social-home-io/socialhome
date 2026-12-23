@@ -16,7 +16,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
-import aiohttp
+from wirehawk.client import AsyncClient
 
 from ..domain.federation import GfsConnection
 from ..repositories.gfs_connection_repo import AbstractGfsConnectionRepo
@@ -62,7 +62,7 @@ class GfsWebSocketSupervisor:
         repo: AbstractGfsConnectionRepo,
         instance_id: str,
         signing_key: bytes,
-        session_factory: Callable[[], aiohttp.ClientSession],
+        session_factory: Callable[[], AsyncClient],
         on_relay: Callable[[dict], Awaitable[bool | None]],
         on_highlight_signal: Callable[[dict], Awaitable[None]] | None = None,
         on_moment_public: Callable[..., Awaitable[None]] | None = None,

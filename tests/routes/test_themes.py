@@ -9,8 +9,8 @@ from .conftest import _auth
 
 async def test_get_household_theme_returns_defaults_first_call(client):
     r = await client.get("/api/theme", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["primary_color"] == "#D2542A"
 
 
@@ -20,12 +20,12 @@ async def test_update_household_theme_admin_succeeds(client):
         json={"primary_color": "#112233", "accent_color": "#445566"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["primary_color"] == "#112233"
     # Re-read confirms persistence.
     r = await client.get("/api/theme", headers=_auth(client._tok))
-    assert (await r.json())["primary_color"] == "#112233"
+    assert r.json()["primary_color"] == "#112233"
 
 
 async def test_update_household_theme_rejects_invalid_color(client):
@@ -34,7 +34,7 @@ async def test_update_household_theme_rejects_invalid_color(client):
         json={"primary_color": "red", "accent_color": "#445566"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_update_household_theme_accepts_partial_patch(client):
@@ -44,8 +44,8 @@ async def test_update_household_theme_accepts_partial_patch(client):
         json={"primary_color": "#000000"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["primary_color"] == "#000000"
     assert body["accent_color"].startswith("#")
 
@@ -56,7 +56,7 @@ async def test_update_household_theme_rejects_invalid_mode(client):
         json={"mode": "chartreuse"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_update_household_theme_accepts_extended_fields(client):
@@ -74,8 +74,8 @@ async def test_update_household_theme_accepts_extended_fields(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["mode"] == "dark"
     assert body["font_family"] == "rounded"
     assert body["density"] == "compact"
@@ -101,7 +101,7 @@ async def test_update_household_theme_rejects_non_admin(client):
         json={"primary_color": "#112233", "accent_color": "#445566"},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── Space theme ─────────────────────────────────────────────────────────
@@ -120,8 +120,8 @@ async def test_get_space_theme_falls_back_to_household(client):
         (client._uid,),
     )
     r = await client.get("/api/spaces/sp-1/theme", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["is_default"] is True
     assert "primary_color" in body
 
@@ -142,8 +142,8 @@ async def test_update_space_theme_owner_succeeds(client):
         json={"primary_color": "#abcdef", "accent_color": "#fedcba"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["primary_color"] == "#abcdef"
     assert body["is_default"] is False
 
@@ -159,8 +159,8 @@ async def test_get_space_theme_non_member_403(client):
     )
     for sid in ("sp-4", "sp-nope"):
         r = await client.get(f"/api/spaces/{sid}/theme", headers=_auth(client._tok))
-        assert r.status == 403
-        assert (await r.json())["error"]["detail"] == "Not a space member."
+        assert r.status_code == 403
+        assert r.json()["error"]["detail"] == "Not a space member."
 
 
 async def test_update_space_theme_non_member_403(client):
@@ -175,7 +175,7 @@ async def test_update_space_theme_non_member_403(client):
         json={"primary_color": "#abcdef", "accent_color": "#fedcba"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_update_space_theme_accepts_partial_patch(client):
@@ -195,8 +195,8 @@ async def test_update_space_theme_accepts_partial_patch(client):
         json={"post_layout": "magazine"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["post_layout"] == "magazine"
 
 
@@ -216,16 +216,16 @@ async def test_update_space_theme_invalid_color_422(client):
         json={"primary_color": "blue", "accent_color": "#000000"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_update_household_theme_bad_json_400(client):
     r = await client.put(
         "/api/theme",
-        data="not json",
+        content="not json",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_update_space_theme_bad_json_400(client):
@@ -241,10 +241,10 @@ async def test_update_space_theme_bad_json_400(client):
     )
     r = await client.put(
         "/api/spaces/sp-Z/theme",
-        data="not-json",
+        content="not-json",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_update_household_theme_unauthenticated_401(client):
@@ -252,7 +252,7 @@ async def test_update_household_theme_unauthenticated_401(client):
         "/api/theme",
         json={"primary_color": "#000000", "accent_color": "#ffffff"},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_update_space_theme_unauthenticated_401(client):
@@ -260,7 +260,7 @@ async def test_update_space_theme_unauthenticated_401(client):
         "/api/spaces/sp-anon/theme",
         json={"primary_color": "#000000", "accent_color": "#ffffff"},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ─── Studio contract: ids only, clear 422s ────────────────────────────────
@@ -294,15 +294,15 @@ async def test_space_theme_css_font_stack_422_names_field_and_choices(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "INVALID_THEME"
     assert "font_family" in body["error"]["detail"]
     for choice in ("system", "serif", "rounded", "mono"):
         assert choice in body["error"]["detail"]
     # Nothing was applied — the colours in the same request did not land.
     g = await client.get("/api/spaces/sp-font/theme", headers=_auth(client._tok))
-    assert (await g.json())["is_default"] is True
+    assert g.json()["is_default"] is True
 
 
 async def test_space_theme_unknown_layout_422_names_field_and_choices(client):
@@ -313,8 +313,8 @@ async def test_space_theme_unknown_layout_422_names_field_and_choices(client):
         json={"post_layout": "spacious"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "INVALID_THEME"
     assert "post_layout" in body["error"]["detail"]
     for choice in ("card", "compact", "magazine"):
@@ -328,8 +328,8 @@ async def test_space_theme_bad_colour_422_names_field_not_value(client):
         json={"accent_color": "<script>"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "INVALID_THEME"
     assert "accent_color" in body["error"]["detail"]
     assert "<script>" not in body["error"]["detail"]
@@ -341,8 +341,8 @@ async def test_household_theme_bad_font_422_names_field(client):
         json={"font_family": "Comic Sans"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "INVALID_THEME"
     assert "font_family" in body["error"]["detail"]
 
@@ -364,7 +364,7 @@ async def test_space_theme_studio_ids_round_trip(client):
                 },
                 headers=_auth(client._tok),
             )
-            assert r.status == 200, (font, layout)
-            body = await r.json()
+            assert r.status_code == 200, (font, layout)
+            body = r.json()
             assert body["font_family"] == font
             assert body["post_layout"] == layout

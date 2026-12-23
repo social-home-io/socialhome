@@ -139,7 +139,7 @@ def classify_publish_status(status: int, retry_after: str | None) -> PublishOutc
 
     2xx delivered; 408 / 429 / 5xx transient (429 carries ``Retry-After``);
     everything else permanent — a 4xx is the same answer on every attempt,
-    and a 3xx is never followed (the POST runs with ``allow_redirects=False``).
+    and a 3xx is never followed (the POST runs with ``follow_redirects=False``).
     """
     if 200 <= status < 300:
         return PublishOutcome.delivered()

@@ -25,14 +25,17 @@ household registers with, since its fan-out POSTs there too.
 
 This module sits at the package top level (beside
 :mod:`socialhome.capabilities_sig`, same discipline) and depends only on the
-standard library, so BOTH the household and the connection-server process
-can import it without dragging in each other's stack.
+standard library and :mod:`socialhome.http_client` (whose URL parser is the
+one the request is dialled with), so BOTH the household and the
+connection-server process can import it without dragging in each other's
+stack.
 """
 
 from __future__ import annotations
 
 import ipaddress
-from urllib.parse import urlsplit
+
+from .http_client import UnsafeUrlError, parse_dialled_url
 
 #: Schemes a household ever talks to another household over.
 ALLOWED_PEER_URL_SCHEMES: frozenset[str] = frozenset({"http", "https"})
@@ -74,6 +77,16 @@ def is_private_host(host: str) -> bool:
     return bool(addr.is_loopback or addr.is_private or addr.is_link_local)
 
 
+#: What an admin reads for each :class:`UnsafeUrlError` reason.
+_REFUSALS: dict[str, str] = {
+    "malformed": "it cannot be parsed",
+    "scheme": "it must be an http:// or https:// URL",
+    "no_host": "it has no host",
+    "port": "it has an invalid port",
+    "userinfo": "it must not carry credentials",
+}
+
+
 def _has_unsafe_chars(url: str) -> bool:
     return any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in url)
 
@@ -105,38 +118,18 @@ def validate_peer_url(
             " whitespace or control characters",
             field=field,
         )
+    # ONE parse, by the parser the client dials with: ``urlsplit`` reads
+    # ``https://\\/10.0.0.1/`` as host ``\\`` while the client dials
+    # 10.0.0.1, so a second parser would vet one host and store another.
     try:
-        parts = urlsplit(url)
-    except ValueError as exc:  # e.g. an unterminated ``[`` IPv6 literal
+        parsed = parse_dialled_url(url, schemes=ALLOWED_PEER_URL_SCHEMES)
+    except UnsafeUrlError as exc:
         raise InvalidPeerUrlError(
-            f"{field} is not a valid household address: it cannot be parsed",
+            f"{field} is not a valid household address: {_REFUSALS[exc.reason]}",
             field=field,
         ) from exc
-    scheme = parts.scheme.lower()
-    if scheme not in ALLOWED_PEER_URL_SCHEMES:
-        raise InvalidPeerUrlError(
-            f"{field} is not a valid household address: it must be an"
-            " http:// or https:// URL",
-            field=field,
-        )
-    if "@" in parts.netloc:
-        raise InvalidPeerUrlError(
-            f"{field} is not a valid household address: it must not carry credentials",
-            field=field,
-        )
-    host = parts.hostname or ""
-    if not host:
-        raise InvalidPeerUrlError(
-            f"{field} is not a valid household address: it has no host",
-            field=field,
-        )
-    try:
-        _ = parts.port  # urllib parses the port lazily; raises ValueError
-    except ValueError as exc:
-        raise InvalidPeerUrlError(
-            f"{field} is not a valid household address: it has an invalid port",
-            field=field,
-        ) from exc
+    scheme = parsed.scheme
+    host = parsed.host
     if require_tls_unless_private and scheme != "https" and not is_private_host(host):
         raise InvalidPeerUrlError(
             f"{field} must use https:// — plain http:// is only allowed on"

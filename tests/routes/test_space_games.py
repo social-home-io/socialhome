@@ -61,8 +61,8 @@ async def _space(client) -> tuple[str, dict[str, str]]:
     r = await client.post(
         "/api/spaces", json={"name": "Lakeside"}, headers=_auth(client._tok)
     )
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     db = client._db
     await _install(db)
     toks = {
@@ -78,21 +78,21 @@ async def test_the_games_list_is_chosen_by_owner_admins_and_moderators(client):
     sid, tok = await _space(client)
     url = f"/api/spaces/{sid}/games/allowed"
     r = await client.put(url, json={"allowed_apps": []}, headers=_auth(tok["bob"]))
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.put(url, json={"allowed_apps": [APP]}, headers=_auth(tok["mod"]))
-    assert r.status == 200, await r.text()
-    assert (await r.json()) == {"allowed_apps": [APP], "forwarded": False}
+    assert r.status_code == 200, r.text
+    assert r.json() == {"allowed_apps": [APP], "forwarded": False}
     # It rides the space's features (the config every member household gets).
     r = await client.get(f"/api/spaces/{sid}", headers=_auth(tok["owner"]))
-    assert (await r.json())["features"]["allowed_apps"] == [APP]
+    assert r.json()["features"]["allowed_apps"] == [APP]
     r = await client.put(
         url, json={"allowed_apps": ["bad id"]}, headers=_auth(tok["owner"])
     )
-    assert r.status == 422
+    assert r.status_code == 422
     r = await client.put(
         url, json={"allowed_apps": "quiz"}, headers=_auth(tok["owner"])
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_an_unchanged_list_is_never_reported_forwarded(client, monkeypatch):
@@ -101,13 +101,13 @@ async def test_an_unchanged_list_is_never_reported_forwarded(client, monkeypatch
     sid, tok = await _space(client)
     url = f"/api/spaces/{sid}/games/allowed"
     r = await client.put(url, json={"allowed_apps": [APP]}, headers=_auth(tok["owner"]))
-    assert r.status == 200
+    assert r.status_code == 200
     monkeypatch.setattr(
         SpaceService, "config_edits_forward", AsyncMock(return_value=True)
     )
     r = await client.put(url, json={"allowed_apps": [APP]}, headers=_auth(tok["owner"]))
-    assert r.status == 200, await r.text()
-    assert await r.json() == {"allowed_apps": [APP], "forwarded": False}
+    assert r.status_code == 200, r.text
+    assert r.json() == {"allowed_apps": [APP], "forwarded": False}
 
 
 async def test_a_moderator_changes_nothing_else_through_the_config(client):
@@ -117,21 +117,21 @@ async def test_a_moderator_changes_nothing_else_through_the_config(client):
         json={"features": {"allowed_apps": [APP], "bazaar": True}},
         headers=_auth(tok["mod"]),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.patch(
         f"/api/spaces/{sid}",
         json={"features": {"allowed_apps": [APP]}},
         headers=_auth(tok["mod"]),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 async def test_open_join_and_close_a_table(client):
     sid, tok = await _space(client)
     base = f"/api/spaces/{sid}/games"
     r = await client.post(base, json={"app_id": APP}, headers=_auth(tok["bob"]))
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "SPACE_APP_NOT_ALLOWED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "SPACE_APP_NOT_ALLOWED"
     await client.put(
         f"{base}/allowed", json={"allowed_apps": [APP]}, headers=_auth(tok["owner"])
     )
@@ -140,35 +140,35 @@ async def test_open_join_and_close_a_table(client):
         json={"app_id": APP, "max_players": 3, "note": "Snacks", "lobby_days": 1},
         headers=_auth(tok["bob"]),
     )
-    assert r.status == 201, await r.text()
-    table = (await r.json())["table"]
+    assert r.status_code == 201, r.text
+    table = r.json()["table"]
     assert (table["seated"], table["max"], table["note"]) == (1, 3, "Snacks")
     assert table["group"]["is_host"] is True
     session = table["session_id"]
 
     r = await client.get(base, headers=_auth(tok["mod"]))
-    listing = await r.json()
+    listing = r.json()
     assert listing["can_edit_games"] is True and listing["allowed_apps"] == [APP]
     assert [t["session_id"] for t in listing["tables"]] == [session]
     assert listing["tables"][0]["app"] == {"installed": True, "enabled": True}
     # A follower sees the tables (P10: read parity) but never joins one.
     r = await client.get(base, headers=_auth(tok["fred"]))
-    assert r.status == 200
-    seen = await r.json()
+    assert r.status_code == 200
+    seen = r.json()
     assert [t["session_id"] for t in seen["tables"]] == [session]
     assert seen["can_edit_games"] is False
     r = await client.post(f"{base}/{session}/join", headers=_auth(tok["fred"]))
-    assert r.status == 403
+    assert r.status_code == 403
 
     r = await client.post(f"{base}/{session}/join", headers=_auth(tok["mod"]))
-    assert r.status == 200, await r.text()
-    assert (await r.json())["group"]["my_state"] == "seated"
+    assert r.status_code == 200, r.text
+    assert r.json()["group"]["my_state"] == "seated"
 
     # A member can't close someone else's table; a moderator can.
     r = await client.post(f"{base}/{session}/close", headers=_auth(tok["owner"]))
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(f"{base}/{session}/close", headers=_auth(tok["bob"]))
-    assert r.status == 409  # already over
+    assert r.status_code == 409  # already over
 
 
 async def test_bad_bodies_are_refused(client):
@@ -182,9 +182,9 @@ async def test_bad_bodies_are_refused(client):
         {"app_id": APP, "announce": "yes"},
     ):
         r = await client.post(base, json=body, headers=h)
-        assert r.status == 400, body
+        assert r.status_code == 400, body
     r = await client.post(f"{base}/nope/join", headers=h)
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_a_plain_member_cant_close_anothers_table(client):
@@ -194,7 +194,7 @@ async def test_a_plain_member_cant_close_anothers_table(client):
         f"{base}/allowed", json={"allowed_apps": [APP]}, headers=_auth(tok["owner"])
     )
     r = await client.post(base, json={"app_id": APP}, headers=_auth(tok["mod"]))
-    session = (await r.json())["table"]["session_id"]
+    session = r.json()["table"]["session_id"]
     r = await client.post(f"{base}/{session}/close", headers=_auth(tok["bob"]))
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "APP_GROUP_NOT_HOST"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_GROUP_NOT_HOST"

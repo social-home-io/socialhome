@@ -24,7 +24,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime, timedelta
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..security import error_response
@@ -58,7 +58,7 @@ def ics_filename(summary: str) -> str:
 
 
 def _ics_response(
-    payload: bytes, *, request: web.BaseRequest, filename: str | None = None
+    payload: bytes, *, request: web.Request, filename: str | None = None
 ) -> web.Response:
     """Render an .ics body with proper headers + ETag conditional GET.
     *filename*: served as an attachment under that name."""

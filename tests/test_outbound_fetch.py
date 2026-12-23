@@ -3,7 +3,7 @@ user-supplied URL (link previews) goes through.
 
 Refusal classes run without any network: the guard refuses before a socket
 opens. The behaviour tests (redirect re-vetting, rebinding, size caps,
-slow-loris) run against a local aiohttp server; since the guard refuses
+slow-loris) run against a local server; since the guard refuses
 loopback by design, those tests patch the address policy to treat
 ``127.0.0.1`` as "public" and everything else as private — never an
 env-var switch in production code.
@@ -13,11 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+from typing import Any
 
-import aiohttp
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
+from wirehawk import AddressBlockedError, ConnectError, web
+from wirehawk.client.addresses import normalize_address
 
 from socialhome import outbound_fetch
 from socialhome.outbound_fetch import (
@@ -28,6 +28,7 @@ from socialhome.outbound_fetch import (
     is_public_address,
     parse_ip_literal,
 )
+from tests.http_harness import AsyncTestServer
 
 HTML = frozenset({"text/html"})
 
@@ -144,6 +145,13 @@ def test_parse_ip_literal_host_names(host: str) -> None:
         ("http://example.com/\r\nX: y", "malformed"),
         ("", "malformed"),
         ("https://example.com/" + "a" * 3000, "malformed"),
+        # urlsplit and the client's WHATWG parser disagree on a backslash:
+        # the client dials example.com:22 / :6379 (with Basic auth).
+        ("http://\\/example.com:22/", "malformed"),
+        ("http:/\\example.com:22/", "malformed"),
+        ("http://\\\\example.com:22/", "malformed"),
+        ("http://\\/user:pw@example.com:6379/", "malformed"),
+        ("http://@example.com/", "userinfo"),
     ],
 )
 def test_url_shape_refusals(url: str, reason: str) -> None:
@@ -172,10 +180,6 @@ def test_url_shape_accepts(url: str, port: int) -> None:
     "url",
     [
         "http://127.0.0.1/",
-        "http://2130706433/",
-        "http://0x7f000001/",
-        "http://0177.0.0.1/",
-        "http://127.1/",
         "http://[::1]/",
         "http://[::ffff:127.0.0.1]/",
         "http://[fd12:3456::1]/",
@@ -253,13 +257,33 @@ async def test_system_resolve_returns_addresses() -> None:
 
 async def test_pinned_resolver_answers_only_its_host() -> None:
     r = _PinnedResolver("Example.COM", ["93.184.216.34", "2606:2800::1"])
-    out = await r.resolve("example.com", 443)
-    assert [x["host"] for x in out] == ["93.184.216.34", "2606:2800::1"]
-    assert out[0]["hostname"] == "example.com"
-    assert out[0]["port"] == 443
+    assert await r("example.com", 443) == ["93.184.216.34", "2606:2800::1"]
     with pytest.raises(OSError):
-        await r.resolve("other.example", 443)
-    await r.close()
+        await r("other.example", 443)
+
+
+def test_pinned_filter_allows_only_the_vetted_public_addresses() -> None:
+    """The client's address filter is the last line: it dials only an
+    address the pin holds, and even then only a public one — an IP-literal
+    hop the resolver never saw included."""
+    r = _PinnedResolver("example.com", ["93.184.216.34", "10.0.0.1"])
+    ip = ipaddress.ip_address
+    assert r.allows("example.com", ip("93.184.216.34"), 443) is True
+    # Pinned but private (a vetting bug upstream must still fail closed).
+    assert r.allows("example.com", ip("10.0.0.1"), 443) is False
+    # Public but never vetted (an IP-literal URL skips the resolver).
+    assert r.allows("1.1.1.1", ip("1.1.1.1"), 443) is False
+    assert r.allows("example.com", ip("127.0.0.1"), 443) is False
+
+
+def test_pinned_filter_admits_a_mapped_public_answer_as_the_client_dials_it() -> None:
+    """A resolver may answer the IPv4-mapped form; the client normalises
+    the address (``::ffff:a.b.c.d`` → ``a.b.c.d``) before asking the
+    filter, so the pin must hold the normalised form or a public answer
+    fails closed."""
+    r = _PinnedResolver("example.com", ["::ffff:93.184.216.34"])
+    dialled = normalize_address("::ffff:93.184.216.34")
+    assert r.allows("example.com", dialled, 443) is True
 
 
 # ─── behaviour against a local server ────────────────────────────────────
@@ -277,15 +301,16 @@ def loopback_is_public(monkeypatch):
     return monkeypatch
 
 
-async def _serve(routes: list[web.RouteDef]) -> TestServer:
+async def _serve(routes: list[tuple[str, Any]]) -> AsyncTestServer:
     app = web.Application()
-    app.add_routes(routes)
-    server = TestServer(app, host="127.0.0.1")
-    await server.start_server()
+    for path, handler in routes:
+        app.add_route("GET", path, handler)
+    server = AsyncTestServer(app, host="127.0.0.1")
+    await server.start()
     return server
 
 
-def _fetcher_for(server: TestServer, monkeypatch, mapping=None, **kw):
+def _fetcher_for(server: AsyncTestServer, monkeypatch, mapping=None, **kw):
     monkeypatch.setattr(outbound_fetch, "ALLOWED_PORTS", frozenset({server.port}))
     resolve = _resolver(mapping or {"site.test": ["127.0.0.1"]})
     return OutboundFetcher(resolver=resolve, **kw), resolve
@@ -302,7 +327,7 @@ async def test_fetch_ok_is_anonymous(loopback_is_public) -> None:
             charset="utf-8",
         )
 
-    server = await _serve([web.get("/", page)])
+    server = await _serve([("/", page)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         res = await fetcher.fetch(
@@ -327,7 +352,7 @@ async def test_rebinding_second_answer_never_asked(loopback_is_public) -> None:
     async def page(request: web.Request) -> web.Response:
         return web.Response(text="ok", content_type="text/html")
 
-    server = await _serve([web.get("/", page)])
+    server = await _serve([("/", page)])
     answers = iter([["127.0.0.1"], ["10.0.0.1"], ["10.0.0.1"]])
     calls = 0
 
@@ -354,7 +379,7 @@ async def test_redirect_to_private_literal_refused(loopback_is_public) -> None:
     async def hop(request: web.Request) -> web.Response:
         raise web.HTTPFound("http://10.0.0.1/admin")
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         loopback_is_public.setattr(
@@ -373,7 +398,7 @@ async def test_redirect_to_host_resolving_private_refused(loopback_is_public) ->
     async def hop(request: web.Request) -> web.Response:
         raise web.HTTPMovedPermanently(f"http://internal.test:{request.url.port}/")
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, resolve = _fetcher_for(
             server,
@@ -397,6 +422,11 @@ async def test_redirect_to_host_resolving_private_refused(loopback_is_public) ->
         ("gopher://site.test/", "scheme"),
         ("http://site.test:22/", "port"),
         ("http://u:p@site.test/", "userinfo"),
+        # A non-allowed port / credentials hidden behind a backslash.
+        ("http://\\/site.test:22/", "malformed"),
+        ("\\\\site.test:22/", "malformed"),
+        ("/\\site.test:22/", "malformed"),
+        ("http://\\/u:p@site.test:6379/", "malformed"),
     ],
 )
 async def test_redirect_hop_shape_refused(
@@ -405,7 +435,7 @@ async def test_redirect_hop_shape_refused(
     async def hop(request: web.Request) -> web.Response:
         return web.Response(status=307, headers={"Location": location})
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         with pytest.raises(OutboundFetchRefused) as info:
@@ -433,7 +463,7 @@ async def test_redirects_followed_up_to_limit_then_refused(loopback_is_public) -
         cookies.append(request.headers.get("Cookie"))
         return await hop(request)
 
-    server = await _serve([web.get("/r/{n}", spy)])
+    server = await _serve([("/r/{n}", spy)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         base = f"http://site.test:{server.port}"
@@ -453,7 +483,7 @@ async def test_redirect_without_location_refused(loopback_is_public) -> None:
     async def hop(request: web.Request) -> web.Response:
         return web.Response(status=302)
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         with pytest.raises(OutboundFetchRefused) as info:
@@ -472,7 +502,7 @@ async def test_non_200_and_wrong_type_refused(loopback_is_public) -> None:
     async def js(request: web.Request) -> web.Response:
         return web.Response(text="x", content_type="application/javascript")
 
-    server = await _serve([web.get("/404", missing), web.get("/js", js)])
+    server = await _serve([("/404", missing), ("/js", js)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         base = f"http://site.test:{server.port}"
@@ -493,15 +523,14 @@ async def test_oversized_bodies(loopback_is_public) -> None:
         return web.Response(body=big, content_type="text/html")
 
     async def chunked(request: web.Request) -> web.StreamResponse:
-        resp = web.StreamResponse(headers={"Content-Type": "text/html"})
-        resp.enable_chunked_encoding()
+        resp = web.AsyncStreamResponse(headers={"Content-Type": "text/html"})
         await resp.prepare(request)
         for _ in range(10):
             await resp.write(b"b" * 10240)
         await resp.write_eof()
         return resp
 
-    server = await _serve([web.get("/d", declared), web.get("/c", chunked)])
+    server = await _serve([("/d", declared), ("/c", chunked)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         base = f"http://site.test:{server.port}"
@@ -531,8 +560,7 @@ async def test_stop_after_ends_the_read_at_the_marker(loopback_is_public) -> Non
     tail = b"AD><body>" + b"b" * 60_000
 
     async def page(request: web.Request) -> web.StreamResponse:
-        resp = web.StreamResponse(headers={"Content-Type": "text/html"})
-        resp.enable_chunked_encoding()
+        resp = web.AsyncStreamResponse(headers={"Content-Type": "text/html"})
         await resp.prepare(request)
         await resp.write(head)
         await asyncio.sleep(0.05)
@@ -543,7 +571,7 @@ async def test_stop_after_ends_the_read_at_the_marker(loopback_is_public) -> Non
     async def no_marker(request: web.Request) -> web.Response:
         return web.Response(body=b"<html>" + b"n" * 30_000, content_type="text/html")
 
-    server = await _serve([web.get("/", page), web.get("/n", no_marker)])
+    server = await _serve([("/", page), ("/n", no_marker)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         base = f"http://site.test:{server.port}"
@@ -570,51 +598,13 @@ async def test_stop_after_ends_the_read_at_the_marker(loopback_is_public) -> Non
         await server.close()
 
 
-class _ChunkStream:
-    """A stream that hands out fixed chunks (``read`` ignores its size)."""
-
-    def __init__(self, chunks: list[bytes]) -> None:
-        self.chunks = list(chunks)
-        self.reads = 0
-
-    async def read(self, _n: int) -> bytes:
-        self.reads += 1
-        return self.chunks.pop(0) if self.chunks else b""
-
-
-@pytest.mark.parametrize(
-    ("chunks", "max_bytes", "body", "cut", "reads"),
-    [
-        # Marker split exactly across two chunks; the third is never read.
-        ([b"aa</he", b"ad>bb", b"cc"], 100, b"aa</head>", True, 2),
-        # Marker split one byte from the start of the next chunk.
-        ([b"aa<", b"/HEAD>bb"], 100, b"aa</HEAD>", True, 2),
-        # Marker is the last bytes of the stream.
-        ([b"aa", b"</head>"], 100, b"aa</head>", True, 2),
-        # Marker ends past the cap: the cap cut wins.
-        ([b"aaaaaa", b"</head>"], 8, b"aaaaaa</", True, 2),
-        # No marker at all: the whole (short) body.
-        ([b"aa", b"bb"], 100, b"aabb", False, 3),
-    ],
-)
-async def test_read_capped_stop_after(chunks, max_bytes, body, cut, reads) -> None:
-    stream = _ChunkStream(chunks)
-    got, was_cut = await outbound_fetch.read_capped(
-        stream,  # type: ignore[arg-type]
-        max_bytes=max_bytes,
-        truncate=True,
-        stop_after=b"</head>",
-    )
-    assert (got, was_cut, stream.reads) == (body, cut, reads)
-
-
 async def test_stop_after_any_case_marker(loopback_is_public) -> None:
     async def page(request: web.Request) -> web.Response:
         return web.Response(
             body=b"<head>x</head><body>" + b"b" * 5000, content_type="text/html"
         )
 
-    server = await _serve([web.get("/", page)])
+    server = await _serve([("/", page)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         res = await fetcher.fetch(
@@ -639,14 +629,14 @@ async def test_stop_after_needs_truncate() -> None:
 
 async def test_slow_loris_body_cut_off(loopback_is_public) -> None:
     async def drip(request: web.Request) -> web.StreamResponse:
-        resp = web.StreamResponse(headers={"Content-Type": "text/html"})
+        resp = web.AsyncStreamResponse(headers={"Content-Type": "text/html"})
         await resp.prepare(request)
         for _ in range(100):
             await resp.write(b"<")
             await asyncio.sleep(0.1)
         return resp
 
-    server = await _serve([web.get("/", drip)])
+    server = await _serve([("/", drip)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public, total_timeout_s=0.6)
         loop = asyncio.get_running_loop()
@@ -664,14 +654,14 @@ async def test_slow_loris_body_cut_off(loopback_is_public) -> None:
 
 async def test_stalled_read_hits_read_timeout(loopback_is_public) -> None:
     async def stall(request: web.Request) -> web.StreamResponse:
-        resp = web.StreamResponse(headers={"Content-Type": "text/html"})
+        resp = web.AsyncStreamResponse(headers={"Content-Type": "text/html"})
         await resp.prepare(request)
         await resp.write(b"<html>")
         await asyncio.sleep(3)
         return resp
 
     loopback_is_public.setattr(outbound_fetch, "READ_TIMEOUT_S", 0.2)
-    server = await _serve([web.get("/", stall)])
+    server = await _serve([("/", stall)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         with pytest.raises(OutboundFetchRefused) as info:
@@ -694,21 +684,28 @@ async def test_connection_refused_is_network(loopback_is_public) -> None:
     assert info.value.reason == "network"
 
 
-# ─── the host aiohttp connects to is the host that was vetted ────────────
+# ─── the host the client connects to is the host that was vetted ────────────
 
 
-async def test_uts46_digit_host_is_vetted_as_the_literal_it_becomes() -> None:
-    """``🯱🯲🯷.0.0.1`` is a DNS name to ``urlsplit`` but the IP literal
-    127.0.0.1 to yarl (UTS46 maps U+1FBF1.. to ASCII digits) — and aiohttp
-    connects to literals without asking the pinned resolver. It must be
-    refused as the loopback address it is, without any DNS lookup."""
-    resolve = _resolver({"xn--ub0icp.0.0.1": ["93.184.216.34"]})
+@pytest.mark.parametrize(
+    "host",
+    [
+        "2130706433",
+        "0x7f000001",
+        "0177.0.0.1",
+        "127.1",
+        # Digits only UTS46 reads as such: a DNS name to ``urlsplit``, the
+        # literal 127.0.0.1 to a WHATWG parser.
+        "\U0001fbf1\U0001fbf2\U0001fbf7.0.0.1",
+    ],
+)
+async def test_another_spelling_of_an_ip_address_is_refused(host: str) -> None:
+    """127.0.0.1 written any other way never reaches DNS or a socket."""
+    resolve = _resolver({})
     fetcher = OutboundFetcher(resolver=resolve)
     with pytest.raises(OutboundFetchRefused) as info:
-        await fetcher.fetch(
-            "http://\U0001fbf1\U0001fbf2\U0001fbf7.0.0.1/", accept=HTML, max_bytes=1024
-        )
-    assert info.value.reason == "private_address"
+        await fetcher.fetch(f"http://{host}/", accept=HTML, max_bytes=1024)
+    assert info.value.reason == "malformed"
     assert resolve.calls == []
 
 
@@ -718,7 +715,7 @@ async def test_idn_host_is_resolved_and_pinned_by_its_punycode_name(
     async def page(request: web.Request) -> web.Response:
         return web.Response(text="ok", content_type="text/html")
 
-    server = await _serve([web.get("/", page)])
+    server = await _serve([("/", page)])
     try:
         fetcher, resolve = _fetcher_for(
             server, loopback_is_public, mapping={"xn--bcher-kva.test": ["127.0.0.1"]}
@@ -745,7 +742,7 @@ async def test_malformed_redirect_location_is_refused(loopback_is_public) -> Non
     async def hop(request: web.Request) -> web.Response:
         return web.Response(status=302, headers={"Location": "http://[::1"})
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         with pytest.raises(OutboundFetchRefused) as info:
@@ -839,23 +836,25 @@ async def test_pinned_session_is_cookieless_any_port_and_pinned(
         resp.set_cookie("lb", "sticky")
         return resp
 
-    server = await _serve([web.get("/gfs/info", info)])
+    server = await _serve([("/gfs/info", info)])
     resolve = _resolver({"gfs.test": ["127.0.0.1"]})
     try:
-        session = await outbound_fetch.open_pinned_session(
+        client = await outbound_fetch.open_pinned_session(
             f"http://gfs.test:{server.port}", resolver=resolve
         )
         try:
             for _ in range(2):
-                async with session.get(
-                    f"http://gfs.test:{server.port}/gfs/info", allow_redirects=False
-                ) as resp:
-                    assert resp.status == 200
-            with pytest.raises(aiohttp.ClientError):
-                async with session.get(f"http://other.test:{server.port}/gfs/info"):
-                    pass
+                resp = await client.get(
+                    f"http://gfs.test:{server.port}/gfs/info", follow_redirects=False
+                )
+                assert resp.status_code == 200
+            with pytest.raises(ConnectError):
+                await client.get(f"http://other.test:{server.port}/gfs/info")
+            # An IP literal never asks the resolver: the filter refuses it.
+            with pytest.raises(AddressBlockedError):
+                await client.get("http://10.0.0.1/gfs/info")
         finally:
-            await session.close()
+            await client.close()
     finally:
         await server.close()
     assert len(seen) == 2
@@ -863,3 +862,117 @@ async def test_pinned_session_is_cookieless_any_port_and_pinned(
     # A neutral User-Agent: no library or Python version that splits households.
     assert {h["User-Agent"] for h in seen} == {outbound_fetch.PINNED_SESSION_USER_AGENT}
     assert resolve.calls == ["gfs.test"]  # type: ignore[attr-defined]
+
+
+# ─── the vetted address is the one the socket opens to ───────────────────
+
+
+async def _serve_on(host: str, routes: list[tuple[str, Any]]) -> AsyncTestServer:
+    app = web.Application()
+    for path, handler in routes:
+        app.add_route("GET", path, handler)
+    server = AsyncTestServer(app, host=host)
+    await server.start()
+    return server
+
+
+async def test_the_pinned_address_is_the_one_connected_to(monkeypatch) -> None:
+    """``site.test`` resolves nowhere in real DNS; the fetch still reaches
+    the server listening on the vetted 127.0.0.2 — with ``Host: site.test``
+    — so the connect used the pinned answer and nothing else."""
+    monkeypatch.setattr(
+        outbound_fetch, "is_public_address", lambda ip: str(ip) == "127.0.0.2"
+    )
+    seen: list[tuple[str, str]] = []
+
+    async def page(request: web.Request) -> web.Response:
+        # The one address this server listens on.
+        seen.append((server.host, request.headers["Host"]))
+        return web.Response(text="pinned", content_type="text/html")
+
+    server = await _serve_on("127.0.0.2", [("/", page)])
+    port = server.port
+    try:
+        fetcher, resolve = _fetcher_for(
+            server, monkeypatch, mapping={"site.test": ["127.0.0.2"]}
+        )
+        res = await fetcher.fetch(
+            f"http://site.test:{server.port}/", accept=HTML, max_bytes=4096
+        )
+    finally:
+        await server.close()
+    assert res.body == b"pinned"
+    assert seen == [("127.0.0.2", f"site.test:{port}")]
+    assert resolve.calls == ["site.test"]
+
+
+async def test_a_name_resolving_to_loopback_never_connects(monkeypatch) -> None:
+    """A real listener on 127.0.0.1 sees no connection when a name
+    resolves there: the fetch is refused before any socket opens."""
+    accepted: list[int] = []
+
+    async def _accept(reader, writer) -> None:
+        accepted.append(1)
+        writer.close()
+
+    listener = await asyncio.start_server(_accept, "127.0.0.1", 0)
+    port = listener.sockets[0].getsockname()[1]
+    monkeypatch.setattr(outbound_fetch, "ALLOWED_PORTS", frozenset({port}))
+    try:
+        fetcher = OutboundFetcher(resolver=_resolver({"evil.test": ["127.0.0.1"]}))
+        with pytest.raises(OutboundFetchRefused) as info:
+            await fetcher.fetch(
+                f"http://evil.test:{port}/", accept=HTML, max_bytes=1024
+            )
+        await asyncio.sleep(0.05)
+    finally:
+        listener.close()
+        await listener.wait_closed()
+    assert info.value.reason == "private_address"
+    assert accepted == []
+
+
+async def test_a_private_ip_literal_never_connects(monkeypatch) -> None:
+    with pytest.raises(OutboundFetchRefused) as info:
+        await OutboundFetcher(resolver=_resolver({})).fetch(
+            "http://10.1.2.3/", accept=HTML, max_bytes=1024
+        )
+    assert info.value.reason == "private_address"
+
+
+async def test_a_redirect_to_a_private_address_never_connects(
+    loopback_is_public,
+) -> None:
+    """The hop to 127.0.0.2 (private under the patched policy) is refused
+    and the listener there sees nothing."""
+    accepted: list[int] = []
+
+    async def _accept(reader, writer) -> None:
+        accepted.append(1)
+        writer.close()
+
+    listener = await asyncio.start_server(_accept, "127.0.0.2", 0)
+    port2 = listener.sockets[0].getsockname()[1]
+
+    async def hop(request: web.Request) -> web.Response:
+        return web.Response(
+            status=302, headers={"Location": f"http://127.0.0.2:{port2}/"}
+        )
+
+    server = await _serve([("/", hop)])
+    try:
+        fetcher, _ = _fetcher_for(server, loopback_is_public)
+        loopback_is_public.setattr(
+            outbound_fetch, "ALLOWED_PORTS", frozenset({server.port, port2})
+        )
+        with pytest.raises(OutboundFetchRefused) as info:
+            await fetcher.fetch(
+                f"http://site.test:{server.port}/", accept=HTML, max_bytes=4096
+            )
+        await asyncio.sleep(0.05)
+    finally:
+        await server.close()
+        listener.close()
+        await listener.wait_closed()
+    assert info.value.reason == "private_address"
+    assert accepted == []

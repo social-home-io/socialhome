@@ -6,7 +6,7 @@ import asyncio
 import logging
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.services.app_catalog_service import AppCatalogService, release_session
 from socialhome.services.app_update_scheduler import AppUpdateScheduler
@@ -128,13 +128,13 @@ class _CatalogAppService:
 
 
 @pytest.fixture
-async def gateway_timeout_server(aiohttp_server):
+async def gateway_timeout_server(wirehawk_async_server):
     async def handler(request: web.Request) -> web.Response:
         return web.Response(status=504, reason="Gateway Time-out")
 
     app = web.Application()
-    app.router.add_get("/catalog.json", handler)
-    return await aiohttp_server(app)
+    app.add_route("GET", "/catalog.json", handler)
+    return await wirehawk_async_server(app)
 
 
 @pytest.mark.asyncio
@@ -145,7 +145,7 @@ async def test_a_504_from_the_catalog_is_one_warning_without_traceback(
     a WARNING plus a second record carrying a traceback from the scheduler —
     the federation-demo log audit failed on it. A transient outside failure
     is one WARNING naming the URL and status, and the loop keeps going."""
-    url = str(gateway_timeout_server.make_url("/catalog.json"))
+    url = gateway_timeout_server.url("/catalog.json")
     svc = _CatalogAppService(
         AppCatalogService(session_factory=release_session, catalog_url=url)
     )

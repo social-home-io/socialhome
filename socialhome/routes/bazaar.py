@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     bazaar_faq_service_key,
@@ -51,10 +51,10 @@ def _listing_dict(listing) -> dict:
     }
 
 
-def _listing_dict_signed(request: web.Request, listing) -> dict:
+def _listing_dict_signed(request: web.AsyncRequest, listing) -> dict:
     """:func:`_listing_dict` + sign ``image_urls`` for the SPA."""
     payload = _listing_dict(listing)
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload
@@ -188,7 +188,7 @@ class BazaarCollectionView(BaseView):
             )
         except CodedError:
             # ``InvalidMediaRefError`` is also a ``ValueError`` — let
-            # ``BaseView._iter`` answer it with its stable code.
+            # ``BaseView.dispatch`` answer it with its stable code.
             raise
         except ValueError as exc:
             return error_response(422, "UNPROCESSABLE", str(exc))

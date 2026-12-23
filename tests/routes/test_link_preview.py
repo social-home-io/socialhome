@@ -59,8 +59,8 @@ async def test_composer_preview(client, fetched):
         json={"url": "https://example.com/story"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     p = body["preview"]
     assert p["url"] == "https://example.com/story"
     assert p["title"] == "Story title"
@@ -70,7 +70,7 @@ async def test_composer_preview(client, fetched):
     assert "sig=" in p["thumbnail_url"]  # signed for <img src>
     # The stored image is served by the ordinary media route.
     img = await client.get(p["thumbnail_url"])
-    assert img.status == 200
+    assert img.status_code == 200
 
 
 async def test_composer_preview_no_card(client, fetched):
@@ -79,14 +79,17 @@ async def test_composer_preview_no_card(client, fetched):
         json={"url": "https://nothing.example/"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json()) == {"preview": None}
+    assert r.status_code == 200
+    assert r.json() == {"preview": None}
 
 
-@pytest.mark.parametrize("body", [{}, {"url": ""}, {"url": 5}, ["x"]])
-async def test_composer_preview_validation(client, fetched, body):
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [({}, 422), ({"url": ""}, 422), ({"url": 5}, 422), (["x"], 400)],
+)
+async def test_composer_preview_validation(client, fetched, body, status):
     r = await client.post("/api/link-preview", json=body, headers=_auth(client._tok))
-    assert r.status == 422
+    assert r.status_code == status
     assert fetched == []
 
 
@@ -94,7 +97,7 @@ async def test_composer_preview_requires_auth(client, fetched):
     r = await client.post(
         "/api/link-preview", json={"url": "https://example.com/story"}
     )
-    assert r.status == 401
+    assert r.status_code == 401
     assert fetched == []
 
 
@@ -104,21 +107,21 @@ async def test_admin_can_turn_previews_off(client, fetched):
         json={"toggles": {"allow_link_preview": False}},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["allow_link_preview"] is False
+    assert r.status_code == 200
+    assert r.json()["allow_link_preview"] is False
     r = await client.post(
         "/api/link-preview",
         json={"url": "https://example.com/story"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.post(
         "/api/feed/posts",
         json={"type": "text", "content": "see https://example.com/story"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    assert (await r.json())["link_preview"] is None
+    assert r.status_code == 201
+    assert r.json()["link_preview"] is None
     assert fetched == []
 
 
@@ -133,11 +136,11 @@ async def test_feed_post_carries_server_built_preview(client, fetched):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    post = await r.json()
+    assert r.status_code == 201
+    post = r.json()
     assert post["link_preview"]["title"] == "Story title"
     assert post["link_preview"]["url"] == "https://example.com/story"
-    feed = await (await client.get("/api/feed", headers=_auth(client._tok))).json()
+    feed = (await client.get("/api/feed", headers=_auth(client._tok))).json()
     card = feed[0]["link_preview"]
     assert card["title"] == "Story title"
     assert "sig=" in card["thumbnail_url"]
@@ -153,8 +156,8 @@ async def test_feed_post_opt_out(client, fetched):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["link_preview"] is None
     assert body["no_link_preview"] is True
     assert fetched == []
@@ -172,7 +175,7 @@ async def test_composer_warms_cache_for_submit(client, fetched):
         json={"type": "text", "content": "https://example.com/story"},
         headers=_auth(client._tok),
     )
-    assert (await r.json())["link_preview"]["title"] == "Story title"
+    assert r.json()["link_preview"]["title"] == "Story title"
     assert len(fetched) == before  # reused, not fetched again
 
 
@@ -182,13 +185,13 @@ async def test_space_post_carries_preview(client, fetched):
         json={"name": "Links", "emoji": "🔗"},
         headers=_auth(client._tok),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "look https://example.com/story"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.post(
         f"/api/spaces/{sid}/posts",
         json={
@@ -198,8 +201,8 @@ async def test_space_post_carries_preview(client, fetched):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    feed = await (
+    assert r.status_code == 201
+    feed = (
         await client.get(f"/api/spaces/{sid}/feed", headers=_auth(client._tok))
     ).json()
     by_content = {p["content"]: p for p in feed}

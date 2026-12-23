@@ -102,8 +102,9 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
-import aiohttp
 import nbjson
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..crypto import b64url_decode, b64url_encode, ed25519_public_key, sign_ed25519
 from ..domain.events import (
@@ -147,11 +148,12 @@ from ..gfs_channel import (
     sign_unregister,
     verify_grant,
 )
+from ..http_client import UnexpectedContentType, response_json, total_timeout
 from ..infrastructure.key_manager import KeyManagerError
 from ..outbound_fetch import OutboundFetchRefused
 from ..task_drain import wait_tasks_done
 from .gfs_connection_service import GfsConnectionService
-from .gfs_http import read_body_capped, refused_gfs_key
+from .gfs_http import read_body_capped, refusal_detail, refused_gfs_key
 from .gfs_publish_retry import (
     GfsPublish,
     GfsPublishRetryQueue,
@@ -197,7 +199,7 @@ class _ItemQueue(Protocol):
     async def expedite(self, gfs_id: str, *, space_id: str | None = None) -> None: ...
 
 
-_HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
+_HTTP_TIMEOUT = total_timeout(10)
 #: The most of a GFS answer read for its JSON (a subscribe answer's ring head).
 _ANSWER_MAX_BYTES: int = 4096
 
@@ -692,25 +694,25 @@ class GfsChannelService:
 
     async def _post_status(
         self,
-        client: aiohttp.ClientSession,
+        client: AsyncClient,
         url: str,
         body: dict,
         conn: GfsConnection,
     ) -> int | None:
         try:
-            async with client.post(
-                url, json=body, allow_redirects=False, timeout=_HTTP_TIMEOUT
-            ) as resp:
-                if refused_gfs_key(body, resp.status, resp.reason):
-                    self._gfs.forget_addressee_key(conn)
-                if resp.status not in (200, 201):
-                    log.warning(
-                        "gfs.channel: GFS %s answered HTTP %d on register",
-                        conn.id,
-                        resp.status,
-                    )
-                return resp.status
-        except (TimeoutError, aiohttp.ClientError) as exc:
+            resp = await client.post(
+                url, json=body, follow_redirects=False, timeout=_HTTP_TIMEOUT
+            )
+            if refused_gfs_key(body, resp.status_code, await refusal_detail(resp)):
+                self._gfs.forget_addressee_key(conn)
+            if resp.status_code not in (200, 201):
+                log.warning(
+                    "gfs.channel: GFS %s answered HTTP %d on register",
+                    conn.id,
+                    resp.status_code,
+                )
+            return resp.status_code
+        except (TimeoutError, WirehawkError) as exc:
             log.warning(
                 "gfs.channel: GFS %s unreachable: %s",
                 conn.id,
@@ -1680,39 +1682,39 @@ class GfsChannelService:
 
     async def _post_reading(
         self,
-        client: aiohttp.ClientSession,
+        client: AsyncClient,
         url: str,
         body: dict,
         conn: GfsConnection,
     ) -> tuple[PublishOutcome, dict | None]:
         """:meth:`_post`, also returning a 200's JSON body."""
         try:
-            async with client.post(
-                url, json=body, allow_redirects=False, timeout=_HTTP_TIMEOUT
-            ) as resp:
-                outcome = classify_publish_status(
-                    resp.status, resp.headers.get("Retry-After")
+            resp = await client.post(
+                url, json=body, follow_redirects=False, timeout=_HTTP_TIMEOUT
+            )
+            outcome = classify_publish_status(
+                resp.status_code, resp.headers.get("Retry-After")
+            )
+            if refused_gfs_key(body, resp.status_code, await refusal_detail(resp)):
+                self._gfs.forget_addressee_key(conn)
+            held: dict | None = None
+            if resp.status_code == 200:
+                try:
+                    parsed = response_json(resp)
+                except UnexpectedContentType, ValueError:
+                    parsed = None
+                held = parsed if isinstance(parsed, dict) else None
+            if outcome.kind != "delivered":
+                # A 429 is the one-epoch-a-minute bound the retry queue
+                # waits out (its give-up is the WARNING).
+                (log.info if resp.status_code == 429 else log.warning)(
+                    "gfs.channel: GFS %s answered HTTP %d (%s) on epoch",
+                    conn.id,
+                    resp.status_code,
+                    outcome.kind,
                 )
-                if refused_gfs_key(body, resp.status, resp.reason):
-                    self._gfs.forget_addressee_key(conn)
-                held: dict | None = None
-                if resp.status == 200:
-                    try:
-                        parsed = await resp.json()
-                    except aiohttp.ContentTypeError, ValueError:
-                        parsed = None
-                    held = parsed if isinstance(parsed, dict) else None
-                if outcome.kind != "delivered":
-                    # A 429 is the one-epoch-a-minute bound the retry queue
-                    # waits out (its give-up is the WARNING).
-                    (log.info if resp.status == 429 else log.warning)(
-                        "gfs.channel: GFS %s answered HTTP %d (%s) on epoch",
-                        conn.id,
-                        resp.status,
-                        outcome.kind,
-                    )
-                return outcome, held
-        except (TimeoutError, aiohttp.ClientError) as exc:
+            return outcome, held
+        except (TimeoutError, WirehawkError) as exc:
             log.warning(
                 "gfs.channel: GFS %s unreachable: %s",
                 conn.id,
@@ -2474,7 +2476,7 @@ class GfsChannelService:
 
     async def _post(
         self,
-        client: aiohttp.ClientSession,
+        client: AsyncClient,
         url: str,
         body: dict,
         conn: GfsConnection,
@@ -2489,23 +2491,23 @@ class GfsChannelService:
         *answer*: a delivered POST's JSON object answer is appended to it
         (at most :data:`_ANSWER_MAX_BYTES` read)."""
         try:
-            async with client.post(
-                url, json=body, allow_redirects=False, timeout=_HTTP_TIMEOUT
+            async with client.stream(
+                "POST", url, json=body, follow_redirects=False, timeout=_HTTP_TIMEOUT
             ) as resp:
                 outcome = classify_publish_status(
-                    resp.status, resp.headers.get("Retry-After")
+                    resp.status_code, resp.headers.get("Retry-After")
                 )
-                if refused_gfs_key(body, resp.status, resp.reason):
+                if refused_gfs_key(body, resp.status_code, await refusal_detail(resp)):
                     self._gfs.forget_addressee_key(conn)
                 if outcome.kind != "delivered" and (
                     log_refusal or outcome.kind != "permanent"
                 ):
                     # A 429 is backpressure the retry queue honours (its
                     # give-up is the WARNING); anything else is a fault.
-                    (log.info if queued and resp.status == 429 else log.warning)(
+                    (log.info if queued and resp.status_code == 429 else log.warning)(
                         "gfs.channel: GFS %s answered HTTP %d (%s) on %s",
                         conn.id,
-                        resp.status,
+                        resp.status_code,
                         outcome.kind,
                         url.rsplit("/", 1)[-1],
                     )
@@ -2518,7 +2520,7 @@ class GfsChannelService:
                     if isinstance(data, dict):
                         answer.append(data)
                 return outcome
-        except (TimeoutError, aiohttp.ClientError) as exc:
+        except (TimeoutError, WirehawkError) as exc:
             log.warning(
                 "gfs.channel: GFS %s unreachable: %s",
                 conn.id,

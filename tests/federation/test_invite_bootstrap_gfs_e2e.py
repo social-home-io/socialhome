@@ -24,12 +24,10 @@ import random
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
-import aiohttp
 import nbjson
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
 from PIL import Image
+from wirehawk import web
 
 from socialhome.app import _build_gfs_route_resolver
 from socialhome.capabilities_sig import sign_capabilities
@@ -85,6 +83,7 @@ from socialhome.global_server.envelope_relay import (
     ENVELOPE_MAX_BODY_BYTES,
     KeyedLocks,
 )
+from socialhome.http_client import new_client
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.rate_limiter import RateLimiter
@@ -119,6 +118,7 @@ from socialhome.services.gfs_relay_inbound import (
 from socialhome.services.peer_unpair_service import PeerUnpairService
 from socialhome.services.space_member_directory import SpaceMemberDirectory
 from socialhome.services.space_service import SpaceService
+from tests.http_harness import AsyncTestServer
 
 
 class _RingCapableGfs(GfsConnectionService):
@@ -185,8 +185,8 @@ class _FakeGfs:
 
     def app(self) -> web.Application:
         app = web.Application()
-        app.router.add_get("/gfs/info", self._info)
-        app.router.add_post("/gfs/envelope", self._envelope)
+        app.add_route("GET", "/gfs/info", self._info)
+        app.add_route("POST", "/gfs/envelope", self._envelope)
         return app
 
     async def _info(self, _request: web.Request) -> web.Response:
@@ -553,16 +553,16 @@ async def _household(
 
 @pytest.fixture
 async def http_session():
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session
 
 
 @pytest.fixture
 async def gfs():
     fake = _FakeGfs()
-    server = TestServer(fake.app())
-    await server.start_server()
-    fake.url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(fake.app())
+    await server.start()
+    fake.url = server.base_url
     yield fake
     await fake.drain()
     await server.close()
@@ -1434,11 +1434,11 @@ async def test_one_fanout_reaches_a_relayed_member_and_a_paired_member(
             )
             return web.json_response({"status": "ok"})
 
-        inbox.router.add_post("/inbox/{inbox_id}", _inbox)
-        server = TestServer(inbox)
-        await server.start_server()
+        inbox.add_route("POST", "/inbox/{inbox_id}", _inbox)
+        server = AsyncTestServer(inbox)
+        await server.start()
         try:
-            await _pair_over_https(b, c, str(server.make_url("")).rstrip("/"))
+            await _pair_over_https(b, c, server.base_url)
             await b.space_repo.add_space_instance(space.id, c.instance_id)
 
             result = await b.federation.broadcast_to_space_members(

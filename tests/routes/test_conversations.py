@@ -9,7 +9,6 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import (
@@ -27,6 +26,7 @@ from socialhome.repositories.notification_repo import (
 )
 from socialhome.routes.conversations import _conversation_row
 from socialhome.services.dm_service import DmService
+from tests.http_harness import AsyncTestClient
 
 
 def _auth(token: str) -> dict:
@@ -45,7 +45,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         db = app[_db_key]
         _row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -91,12 +91,12 @@ async def test_list_conversations_includes_member_preview(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     resp = await client.get(
         "/api/conversations",
         headers=_auth(client._admin_token),
     )
-    rows = await resp.json()
+    rows = resp.json()
     assert len(rows) == 1
     row = rows[0]
     assert "members" in row
@@ -125,7 +125,7 @@ async def test_list_conversations_surfaces_caller_last_read_at(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     # Post a message + mark-as-read to advance the watermark.
     await client.post(
         f"/api/conversations/{conv_id}/messages",
@@ -141,7 +141,7 @@ async def test_list_conversations_surfaces_caller_last_read_at(client):
         "/api/conversations",
         headers=_auth(client._admin_token),
     )
-    rows = await resp.json()
+    rows = resp.json()
     row = next(r for r in rows if r["id"] == conv_id)
     assert row["last_read_at"] is not None
     # ISO 8601 shape — the SPA does Date.parse on this.
@@ -163,12 +163,12 @@ async def test_list_conversations_group_dm_carries_all_peers(client):
         json={"members": ["bob", "carol"], "name": "Lunch crew"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     resp = await client.get(
         "/api/conversations",
         headers=_auth(client._admin_token),
     )
-    rows = await resp.json()
+    rows = resp.json()
     row = next(r for r in rows if r["type"] == "group_dm")
     assert row["member_count"] == 3
     assert {m["username"] for m in row["members"]} == {"bob", "carol"}
@@ -183,13 +183,13 @@ async def test_list_dm_members_carries_online_status(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     resp = await client.get(
         f"/api/conversations/{conv_id}/members",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    rows = await resp.json()
+    assert resp.status_code == 200
+    rows = resp.json()
     assert len(rows) == 2
     for m in rows:
         assert "user_id" in m
@@ -264,13 +264,13 @@ async def test_list_conversations_includes_remote_peer_preview(client):
         json={"user_id": remote_uid},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
     resp = await client.get(
         "/api/conversations",
         headers=_auth(client._admin_token),
     )
-    rows = await resp.json()
+    rows = resp.json()
     assert len(rows) == 1
     row = rows[0]
     # The caller is local + the brother is remote → member_count covers
@@ -298,14 +298,14 @@ async def test_list_dm_members_includes_remote_peer(client):
         json={"user_id": remote_uid},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
 
     resp = await client.get(
         f"/api/conversations/{conv_id}/members",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    rows = await resp.json()
+    assert resp.status_code == 200
+    rows = resp.json()
     assert len(rows) == 2
     by_user_id = {m["user_id"]: m for m in rows}
     assert remote_uid in by_user_id
@@ -360,17 +360,17 @@ async def test_a_person_whose_presence_we_never_get_has_no_presence(client):
     )
     h = _auth(client._admin_token)
     resp = await client.get(f"/api/conversations/{thread.id}/members", headers=h)
-    assert resp.status == 200
-    rows = {m["user_id"]: m for m in await resp.json()}
+    assert resp.status_code == 200
+    rows = {m["user_id"]: m for m in resp.json()}
     assert rows["u-sam"]["presence_shared"] is False
     assert rows["u-sam"]["is_online"] is False
     assert next(m for m in rows.values() if m["is_self"])["presence_shared"] is True
     r = await client.post(
         "/api/conversations/dm", json={"user_id": remote_uid}, headers=h
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     resp = await client.get(f"/api/conversations/{conv_id}/members", headers=h)
-    peer = next(m for m in await resp.json() if m["user_id"] == remote_uid)
+    peer = next(m for m in resp.json() if m["user_id"] == remote_uid)
     assert peer["presence_shared"] is True
 
 
@@ -381,8 +381,8 @@ async def test_create_dm(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert "id" in body
     assert body["type"] == "dm"
 
@@ -394,13 +394,13 @@ async def test_send_message(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     resp = await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": "hello bob"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
 
 
 async def test_list_messages(client):
@@ -410,7 +410,7 @@ async def test_list_messages(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": "hello bob"},
@@ -420,8 +420,8 @@ async def test_list_messages(client):
         f"/api/conversations/{conv_id}/messages",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    msgs = await resp.json()
+    assert resp.status_code == 200
+    msgs = resp.json()
     assert len(msgs) == 1
 
 
@@ -432,7 +432,7 @@ async def test_mark_read(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": "hi"},
@@ -442,7 +442,7 @@ async def test_mark_read(client):
         f"/api/conversations/{conv_id}/read",
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_a_dm_leaves_the_notifications_badge_to_chats(client):
@@ -454,7 +454,7 @@ async def test_a_dm_leaves_the_notifications_badge_to_chats(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": "hi bob"},
@@ -467,12 +467,12 @@ async def test_a_dm_leaves_the_notifications_badge_to_chats(client):
         "/api/notifications/unread-count",
         headers=_auth(client._bob_token),
     )
-    assert (await bell.json())["unread"] == 0
+    assert bell.json()["unread"] == 0
     unread = await client.get(
         f"/api/conversations/{conv_id}/unread",
         headers=_auth(client._bob_token),
     )
-    assert (await unread.json())["unread"] == 1
+    assert unread.json()["unread"] == 1
     # A row from before this release, about the same thread.
     db = client.app[_db_key]
     await db.enqueue(
@@ -488,7 +488,7 @@ async def test_a_dm_leaves_the_notifications_badge_to_chats(client):
         "/api/notifications/unread-count",
         headers=_auth(client._bob_token),
     )
-    assert (await bell2.json())["unread"] == 0
+    assert bell2.json()["unread"] == 0
 
 
 async def test_unread_count(client):
@@ -498,7 +498,7 @@ async def test_unread_count(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": "hi"},
@@ -508,8 +508,8 @@ async def test_unread_count(client):
         f"/api/conversations/{conv_id}/unread",
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert "unread" in body
     assert body["unread"] >= 1
 
@@ -532,8 +532,8 @@ async def test_create_group_dm(client):
         json={"members": ["bob", "carol"], "name": "Team"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert body["type"] == "group_dm"
 
 
@@ -548,8 +548,8 @@ async def test_list_conversations(client):
         "/api/conversations",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert len(body) >= 1
 
 
@@ -572,13 +572,13 @@ async def test_list_conversations_survives_a_removal_landing_mid_listing(client)
         json={"members": ["bob", "carol"], "name": "Lunch crew"},
         headers=_auth(client._admin_token),
     )
-    gid = (await r.json())["id"]
+    gid = r.json()["id"]
     r = await client.post(
         "/api/conversations/dm",
         json={"username": "pascal"},
         headers=_auth(client._bob_token),
     )
-    dm_id = (await r.json())["id"]
+    dm_id = r.json()["id"]
 
     original = DmService.list_conversations
 
@@ -597,8 +597,8 @@ async def test_list_conversations_survives_a_removal_landing_mid_listing(client)
             "/api/conversations",
             headers=_auth(client._bob_token),
         )
-    assert resp.status == 200
-    ids = {row["id"] for row in await resp.json()}
+    assert resp.status_code == 200
+    ids = {row["id"] for row in resp.json()}
     assert dm_id in ids
     assert gid not in ids
 
@@ -610,7 +610,7 @@ async def test_create_dm_with_self_is_error(client):
         json={"username": "pascal"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status in (422, 404)
+    assert resp.status_code in (422, 404)
 
 
 async def test_create_dm_nonexistent_user_404(client):
@@ -620,7 +620,7 @@ async def test_create_dm_nonexistent_user_404(client):
         json={"username": "nobody"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_send_empty_message_422(client):
@@ -630,13 +630,13 @@ async def test_send_empty_message_422(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     resp = await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": ""},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_send_message_non_local_media_url_422(client):
@@ -647,22 +647,22 @@ async def test_send_message_non_local_media_url_422(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     for bad in ("javascript:alert(document.domain)", "https://tracker.example/p.png"):
         resp = await client.post(
             f"/api/conversations/{conv_id}/messages",
             json={"type": "file", "media_url": bad, "file_name": "x.pdf"},
             headers=_auth(client._admin_token),
         )
-        assert resp.status == 422
-        body = await resp.json()
+        assert resp.status_code == 422
+        body = resp.json()
         assert body["error"]["code"] == "INVALID_MEDIA_URL"
         assert bad not in json.dumps(body)
     resp = await client.get(
         f"/api/conversations/{conv_id}/messages",
         headers=_auth(client._admin_token),
     )
-    assert await resp.json() == []
+    assert resp.json() == []
 
 
 async def test_list_messages_drops_stored_non_local_media_url(client):
@@ -674,7 +674,7 @@ async def test_list_messages_drops_stored_non_local_media_url(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     repo = client.app[conversation_repo_key]
     for mid, url in (
         ("m-js", "javascript:alert(document.domain)"),
@@ -697,7 +697,7 @@ async def test_list_messages_drops_stored_non_local_media_url(client):
         f"/api/conversations/{conv_id}/messages",
         headers=_auth(client._admin_token),
     )
-    by_id = {m["id"]: m for m in await resp.json()}
+    by_id = {m["id"]: m for m in resp.json()}
     assert by_id["m-js"]["media_url"] is None
     assert by_id["m-remote"]["media_url"] is None
     assert by_id["m-ok"]["media_url"].split("?", 1)[0] == "api/media/ok.pdf"
@@ -710,7 +710,7 @@ async def test_send_location_message_is_rounded_and_malformed_422(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     resp = await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={
@@ -721,18 +721,18 @@ async def test_send_location_message_is_rounded_and_malformed_422(client):
         },
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
     bad = await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"type": "location", "content": "somewhere nice"},
         headers=_auth(client._admin_token),
     )
-    assert bad.status == 422
+    assert bad.status_code == 422
     listed = await client.get(
         f"/api/conversations/{conv_id}/messages",
         headers=_auth(client._admin_token),
     )
-    rows = await listed.json()
+    rows = listed.json()
     assert len(rows) == 1
     assert rows[0]["type"] == "location"
     assert json.loads(rows[0]["content"]) == {
@@ -752,7 +752,7 @@ async def test_mark_read_returns_marked_count(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     # Bob sends two messages so admin can mark them read.
     for body in ("hello", "hi again"):
         await client.post(
@@ -764,8 +764,8 @@ async def test_mark_read_returns_marked_count(client):
         f"/api/conversations/{conv_id}/read",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["ok"] is True
     assert body["marked"] == 2
 
@@ -779,7 +779,7 @@ async def test_mark_read_without_receipt_clears_own_unread_only(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": "hello"},
@@ -790,17 +790,17 @@ async def test_mark_read_without_receipt_clears_own_unread_only(client):
         json={"receipt": False},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    assert (await resp.json())["marked"] == 0
+    assert resp.status_code == 200
+    assert resp.json()["marked"] == 0
     r = await client.get(
         f"/api/conversations/{conv_id}/unread", headers=_auth(client._admin_token)
     )
-    assert (await r.json())["unread"] == 0
+    assert r.json()["unread"] == 0
     r = await client.get(
         f"/api/conversations/{conv_id}/delivery-states",
         headers=_auth(client._bob_token),
     )
-    assert [s for s in (await r.json())["states"] if s["state"] == "read"] == []
+    assert [s for s in r.json()["states"] if s["state"] == "read"] == []
 
 
 @pytest.mark.parametrize("body", [None, {}, {"receipt": True}])
@@ -811,7 +811,7 @@ async def test_mark_read_takes_a_null_or_empty_body_as_a_receipt(client, body):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": "hello"},
@@ -819,27 +819,30 @@ async def test_mark_read_takes_a_null_or_empty_body_as_a_receipt(client, body):
     )
     resp = await client.post(
         f"/api/conversations/{conv_id}/read",
-        data="null" if body is None else json.dumps(body),
+        content="null" if body is None else json.dumps(body),
         headers={**_auth(client._admin_token), "Content-Type": "application/json"},
     )
-    assert resp.status == 200, await resp.text()
-    assert (await resp.json())["marked"] == 1
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["marked"] == 1
 
 
-@pytest.mark.parametrize("body", [{"receipt": "no"}, {"receipt": None}, ["receipt"]])
-async def test_mark_read_rejects_a_malformed_receipt_flag(client, body):
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [({"receipt": "no"}, 422), ({"receipt": None}, 422), (["receipt"], 400)],
+)
+async def test_mark_read_rejects_a_malformed_receipt_flag(client, body, status):
     r = await client.post(
         "/api/conversations/dm",
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     resp = await client.post(
         f"/api/conversations/{conv_id}/read",
         json=body,
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == status
 
 
 async def test_mark_delivered_upserts_state(client):
@@ -848,24 +851,24 @@ async def test_mark_delivered_upserts_state(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     r2 = await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": "hello"},
         headers=_auth(client._bob_token),
     )
-    msg_id = (await r2.json())["id"]
+    msg_id = r2.json()["id"]
     resp = await client.post(
         f"/api/conversations/{conv_id}/messages/{msg_id}/delivered",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     # Read-back shows the row with state='delivered'.
     r3 = await client.get(
         f"/api/conversations/{conv_id}/delivery-states",
         headers=_auth(client._admin_token),
     )
-    states = (await r3.json())["states"]
+    states = r3.json()["states"]
     assert len(states) == 1
     assert states[0]["state"] == "delivered"
     assert states[0]["message_id"] == msg_id
@@ -877,7 +880,7 @@ async def test_delivery_states_respects_message_ids_filter(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     msg_ids = []
     for body in ("one", "two", "three"):
         rx = await client.post(
@@ -885,7 +888,7 @@ async def test_delivery_states_respects_message_ids_filter(client):
             json={"content": body},
             headers=_auth(client._bob_token),
         )
-        msg_ids.append((await rx.json())["id"])
+        msg_ids.append(rx.json()["id"])
     # Mark the whole conversation read so each message has a row.
     await client.post(
         f"/api/conversations/{conv_id}/read",
@@ -896,7 +899,7 @@ async def test_delivery_states_respects_message_ids_filter(client):
         f"/api/conversations/{conv_id}/delivery-states?message_ids={keep}",
         headers=_auth(client._admin_token),
     )
-    body = await r2.json()
+    body = r2.json()
     assert len(body["states"]) == 1
     assert body["states"][0]["message_id"] == keep
 
@@ -907,13 +910,13 @@ async def test_gaps_endpoint_starts_empty(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     resp = await client.get(
         f"/api/conversations/{conv_id}/gaps",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    assert (await resp.json())["gaps"] == []
+    assert resp.status_code == 200
+    assert resp.json()["gaps"] == []
 
 
 async def test_gaps_endpoint_non_member_forbidden(client):
@@ -922,7 +925,7 @@ async def test_gaps_endpoint_non_member_forbidden(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     # Seed a third user who isn't a member.
     from socialhome.auth import sha256_token_hash
     from socialhome.crypto import derive_user_id
@@ -945,8 +948,8 @@ async def test_gaps_endpoint_non_member_forbidden(client):
         f"/api/conversations/{conv_id}/gaps",
         headers={"Authorization": "Bearer carl-tok"},
     )
-    # PermissionError → base _iter maps to 403.
-    assert resp.status == 403
+    # PermissionError → base dispatch maps to 403.
+    assert resp.status_code == 403
 
 
 # ── Mute ───────────────────────────────────────────────────────────────────
@@ -958,12 +961,12 @@ async def _dm_with_bob(client) -> str:
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    return (await r.json())["id"]
+    return r.json()["id"]
 
 
 async def _row(client, token: str, conv_id: str) -> dict:
     r = await client.get("/api/conversations", headers=_auth(token))
-    return next(c for c in await r.json() if c["id"] == conv_id)
+    return next(c for c in r.json() if c["id"] == conv_id)
 
 
 async def test_mute_put_and_delete_round_trip(client):
@@ -976,8 +979,8 @@ async def test_mute_put_and_delete_round_trip(client):
         json={"duration": "1h"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200
-    until = (await r.json())["muted_until"]
+    assert r.status_code == 200
+    until = r.json()["muted_until"]
     assert until.endswith("+00:00")
     assert (await _row(client, client._bob_token, conv_id))["muted_until"] == until
     # The other member's own view is untouched — a mute is personal.
@@ -987,8 +990,8 @@ async def test_mute_put_and_delete_round_trip(client):
         f"/api/conversations/{conv_id}/mute",
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200
-    assert (await r.json()) == {"muted_until": None}
+    assert r.status_code == 200
+    assert r.json() == {"muted_until": None}
     assert (await _row(client, client._bob_token, conv_id))["muted_until"] is None
 
 
@@ -999,7 +1002,7 @@ async def test_mute_forever(client):
         json={"duration": "forever"},
         headers=_auth(client._bob_token),
     )
-    assert (await r.json())["muted_until"].startswith("9999-")
+    assert r.json()["muted_until"].startswith("9999-")
 
 
 async def test_mute_rejects_a_bad_duration(client):
@@ -1010,7 +1013,7 @@ async def test_mute_rejects_a_bad_duration(client):
             json=body,
             headers=_auth(client._bob_token),
         )
-        assert r.status == 422, body
+        assert r.status_code == 422, body
 
 
 async def test_mute_is_members_only(client):
@@ -1032,15 +1035,15 @@ async def test_mute_is_members_only(client):
     r = await client.put(
         f"/api/conversations/{conv_id}/mute", json={"duration": "1h"}, headers=carl
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.delete(f"/api/conversations/{conv_id}/mute", headers=carl)
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.put(
         "/api/conversations/no-such-conv/mute",
         json={"duration": "1h"},
         headers=carl,
     )
-    assert r.status in (403, 404)
+    assert r.status_code in (403, 404)
 
 
 async def test_muted_conversation_counts_unread_but_rings_no_bell(client):
@@ -1062,7 +1065,7 @@ async def test_muted_conversation_counts_unread_but_rings_no_bell(client):
     bell = await client.get(
         "/api/notifications/unread-count", headers=_auth(client._bob_token)
     )
-    assert (await bell.json())["unread"] == 0
+    assert bell.json()["unread"] == 0
 
     # Unmuted again: the next message pushes, but (D3) a chat message never
     # adds a Notifications row — Chats counts it.
@@ -1079,7 +1082,7 @@ async def test_muted_conversation_counts_unread_but_rings_no_bell(client):
     bell = await client.get(
         "/api/notifications/unread-count", headers=_auth(client._bob_token)
     )
-    assert (await bell.json())["unread"] == 0
+    assert bell.json()["unread"] == 0
 
 
 # ── Video message media_status ─────────────────────────────────────────────
@@ -1102,15 +1105,15 @@ async def _dm_video_message(client) -> tuple[str, str, str]:
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await r.json())["id"]
+    conv_id = r.json()["id"]
     fn = "dmvid000000000000000000000000.webm"
     r = await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"type": "video", "media_url": f"api/media/{fn}"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
-    msg_id = (await r.json())["id"]
+    assert r.status_code == 201
+    msg_id = r.json()["id"]
     await client.app[media_transcode_repo_key].enqueue(
         output_filename=fn,
         source_path="/tmp/src.bin",
@@ -1125,8 +1128,8 @@ async def _dm_messages(client, conv_id: str) -> list[dict]:
         f"/api/conversations/{conv_id}/messages",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    return await r.json()
+    assert r.status_code == 200
+    return r.json()
 
 
 async def test_dm_video_message_media_status_processing(client):
@@ -1164,7 +1167,7 @@ async def test_dm_text_message_has_no_processing_status(client):
         json={"content": "just words"},
         headers=_auth(client._admin_token),
     )
-    text_id = (await r.json())["id"]
+    text_id = r.json()["id"]
     m = next(x for x in await _dm_messages(client, conv_id) if x["id"] == text_id)
     assert m.get("media_status") != "processing"
 
@@ -1187,7 +1190,7 @@ async def test_dm_text_message_has_no_poster(client):
         json={"content": "just words"},
         headers=_auth(client._admin_token),
     )
-    text_id = (await r.json())["id"]
+    text_id = r.json()["id"]
     m = next(x for x in await _dm_messages(client, conv_id) if x["id"] == text_id)
     assert "media_thumbnail_url" not in m
 
@@ -1246,14 +1249,14 @@ async def test_a_group_can_include_people_from_other_households(client, househol
         json={"members": ["bob"], "member_user_ids": ["u-rita"], "name": "Mix"},
         headers=h,
     )
-    assert r.status == 201
-    conv_id = (await r.json())["id"]
+    assert r.status_code == 201
+    conv_id = r.json()["id"]
     assert [(i, e) for i, e, _ in households] == [("inst-rita", "dm_group_roster")]
     resp = await client.get(f"/api/conversations/{conv_id}/members", headers=h)
-    rita = next(m for m in await resp.json() if m["user_id"] == "u-rita")
+    rita = next(m for m in resp.json() if m["user_id"] == "u-rita")
     assert rita["household_name"] == "Rita's house"
     assert rita["instance_id"] == "inst-rita"
-    listing = await (await client.get("/api/conversations", headers=h)).json()
+    listing = (await client.get("/api/conversations", headers=h)).json()
     row = next(c for c in listing if c["id"] == conv_id)
     assert row["managed_here"] is True and row["member_count"] == 3
 
@@ -1266,10 +1269,10 @@ async def test_a_person_on_an_older_household_is_refused_with_a_reason(
         json={"members": ["bob"], "member_user_ids": ["u-olaf"]},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
-    assert "GROUP_MEMBER_UNSUPPORTED" in await r.text()
-    assert "needs a Social Home update" in await r.text()
-    err = (await r.json())["error"]
+    assert r.status_code == 422
+    assert "GROUP_MEMBER_UNSUPPORTED" in r.text
+    assert "needs a Social Home update" in r.text
+    err = r.json()["error"]
     # The SPA words the reason itself, in the user's language.
     assert err["params"] == {"reason": "too_old", "name": "Olaf"}
     assert households == []
@@ -1281,7 +1284,7 @@ async def _mixed_group(client) -> str:
         json={"members": ["bob"], "member_user_ids": ["u-rita"]},
         headers=_auth(client._admin_token),
     )
-    return (await r.json())["id"]
+    return r.json()["id"]
 
 
 async def test_group_add_rename_remove_and_leave(client, households):
@@ -1297,26 +1300,26 @@ async def test_group_add_rename_remove_and_leave(client, households):
         json={"usernames": ["carol"]},
         headers=h,
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.patch(
         f"/api/conversations/{conv_id}", json={"name": "Crew"}, headers=h
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.delete(f"/api/conversations/{conv_id}/members/u-rita", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
     versions = [p["version"] for _i, e, p in households if e == "dm_group_roster"]
     assert versions == [1, 2, 3, 4]
     r = await client.post(
         f"/api/conversations/{conv_id}/leave", headers=_auth(client._bob_token)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(
         f"/api/conversations/{conv_id}/members", headers=_auth(client._bob_token)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     resp = await client.get(f"/api/conversations/{conv_id}/members", headers=h)
-    assert {m["username"] for m in await resp.json()} == {"pascal", "carol"}
-    listing = await (await client.get("/api/conversations", headers=h)).json()
+    assert {m["username"] for m in resp.json()} == {"pascal", "carol"}
+    listing = (await client.get("/api/conversations", headers=h)).json()
     assert next(c for c in listing if c["id"] == conv_id)["name"] == "Crew"
 
 
@@ -1333,13 +1336,13 @@ async def test_members_of_a_conversation_are_for_its_members_only(client, househ
     )
     eve = _auth("eve-token")
     r = await client.get(f"/api/conversations/{conv_id}/members", headers=eve)
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.post(
         f"/api/conversations/{conv_id}/members",
         json={"usernames": ["eve"]},
         headers=eve,
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_a_group_kept_elsewhere_is_read_only_here(client, households):
@@ -1380,16 +1383,16 @@ async def test_a_group_kept_elsewhere_is_read_only_here(client, households):
         )
     )
     h = _auth(client._admin_token)
-    listing = await (await client.get("/api/conversations", headers=h)).json()
+    listing = (await client.get("/api/conversations", headers=h)).json()
     row = next(c for c in listing if c["id"] == conv_id)
     assert row["managed_here"] is False and row["type"] == "group_dm"
     r = await client.patch(
         f"/api/conversations/{conv_id}", json={"name": "x"}, headers=h
     )
-    assert r.status == 403
+    assert r.status_code == 403
     households.clear()
     r = await client.post(f"/api/conversations/{conv_id}/leave", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
     assert [(i, e) for i, e, _ in households] == [("inst-rita", "dm_group_leave")]
 
 
@@ -1417,8 +1420,8 @@ async def _team_with_carol(client) -> str:
         json={"members": ["bob", "carol"], "name": "Team"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
-    return (await r.json())["id"]
+    assert r.status_code == 201
+    return r.json()["id"]
 
 
 async def _bell(client, token: str) -> list[dict]:
@@ -1427,7 +1430,7 @@ async def _bell(client, token: str) -> list[dict]:
     # Rows are written by the delivery worker, after the request returns.
     await client.app[notification_delivery_key].drain()
     r = await client.get("/api/notifications", headers=_auth(token))
-    body = await r.json()
+    body = r.json()
     rows = body["notifications"] if isinstance(body, dict) else body
     return [n for n in rows if n["type"] != "chat_added"]
 
@@ -1439,23 +1442,23 @@ async def test_creating_a_group_tells_each_member_who_added_them(client):
     await client.app[notification_delivery_key].drain()
     for token in (client._bob_token, "carol-tok"):
         r = await client.get("/api/notifications", headers=_auth(token))
-        rows = await r.json()
+        rows = r.json()
         assert [(n["type"], n["title"], n["link_url"]) for n in rows] == [
             ("chat_added", "Pascal added you to Team", f"/dms/{conv_id}")
         ]
     r = await client.get("/api/notifications", headers=_auth(client._admin_token))
-    assert await r.json() == []
+    assert r.json() == []
 
 
 async def test_notif_prefs_round_trip_and_list_field(client):
     conv_id = await _team_with_carol(client)
     url = f"/api/conversations/{conv_id}/notif-prefs"
     r = await client.get(url, headers=_auth(client._bob_token))
-    assert (await r.json()) == {"level": "all"}
+    assert r.json() == {"level": "all"}
     r = await client.put(
         url, json={"level": "mentions"}, headers=_auth(client._bob_token)
     )
-    assert r.status == 200 and (await r.json()) == {"level": "mentions"}
+    assert r.status_code == 200 and r.json() == {"level": "mentions"}
     assert (await _row(client, client._bob_token, conv_id))["notif_level"] == (
         "mentions"
     )
@@ -1468,14 +1471,14 @@ async def test_notif_prefs_rejects_bad_levels_one_to_one_and_outsiders(client):
     url = f"/api/conversations/{conv_id}/notif-prefs"
     for body in ({"level": "muted"}, {}, {"level": 1}):
         r = await client.put(url, json=body, headers=_auth(client._bob_token))
-        assert r.status == 422, body
+        assert r.status_code == 422, body
     dm_id = await _dm_with_bob(client)
     r = await client.put(
         f"/api/conversations/{dm_id}/notif-prefs",
         json={"level": "mentions"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     db = client.server.app[_db_key]
     row = await db.fetchone(
         "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -1490,9 +1493,9 @@ async def test_notif_prefs_rejects_bad_levels_one_to_one_and_outsiders(client):
         ("tid-dora", uid, "dora", sha256_token_hash("dora-tok")),
     )
     dora = {"Authorization": "Bearer dora-tok"}
-    assert (await client.get(url, headers=dora)).status == 403
+    assert (await client.get(url, headers=dora)).status_code == 403
     r = await client.put(url, json={"level": "mentions"}, headers=dora)
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_members_carry_the_mention_token(client):
@@ -1500,7 +1503,7 @@ async def test_members_carry_the_mention_token(client):
     r = await client.get(
         f"/api/conversations/{conv_id}/members", headers=_auth(client._bob_token)
     )
-    tokens = {m["username"]: m["mention"] for m in await r.json()}
+    tokens = {m["username"]: m["mention"] for m in r.json()}
     assert tokens == {"pascal": "pascal", "bob": "bob", "carol": "carol"}
 
 
@@ -1538,13 +1541,13 @@ async def _send(client, token: str, conv_id: str, content: str) -> str:
         json={"content": content},
         headers=_auth(token),
     )
-    assert r.status == 201
-    return (await r.json())["id"]
+    assert r.status_code == 201
+    return r.json()["id"]
 
 
 async def _message(client, token: str, conv_id: str, mid: str) -> dict:
     r = await client.get(f"/api/conversations/{conv_id}/messages", headers=_auth(token))
-    return next(m for m in await r.json() if m["id"] == mid)
+    return next(m for m in r.json() if m["id"] == mid)
 
 
 async def test_sender_edits_own_message(client):
@@ -1555,8 +1558,8 @@ async def test_sender_edits_own_message(client):
         json={"content": "hello"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["id"] == mid and body["content"] == "hello"
     assert body["edited_at"]
     row = await _message(client, client._bob_token, conv_id, mid)
@@ -1570,9 +1573,9 @@ async def test_only_the_sender_may_edit_or_delete(client):
     r = await client.patch(
         url, json={"content": "bob was here"}, headers=_auth(client._bob_token)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.delete(url, headers=_auth(client._bob_token))
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _message(client, client._admin_token, conv_id, mid))[
         "content"
     ] == "mine"
@@ -1584,13 +1587,13 @@ async def test_edit_rejects_empty_missing_and_wrong_conversation(client):
     url = f"/api/conversations/{conv_id}/messages/{mid}"
     for body in ({"content": ""}, {}, {"content": 5}):
         r = await client.patch(url, json=body, headers=_auth(client._admin_token))
-        assert r.status == 422, body
+        assert r.status_code == 422, body
     r = await client.patch(
         f"/api/conversations/{conv_id}/messages/nope",
         json={"content": "y"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 404
+    assert r.status_code == 404
     # A message id addressed under another conversation is not found there.
     other = await _team_with_carol(client)
     r = await client.patch(
@@ -1598,7 +1601,7 @@ async def test_edit_rejects_empty_missing_and_wrong_conversation(client):
         json={"content": "y"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_sender_deletes_own_message_and_it_cannot_be_edited_after(client):
@@ -1606,12 +1609,12 @@ async def test_sender_deletes_own_message_and_it_cannot_be_edited_after(client):
     mid = await _send(client, client._admin_token, conv_id, "oops")
     url = f"/api/conversations/{conv_id}/messages/{mid}"
     r = await client.delete(url, headers=_auth(client._admin_token))
-    assert r.status == 200
+    assert r.status_code == 200
     assert (await _message(client, client._bob_token, conv_id, mid))["deleted"]
     r = await client.patch(
         url, json={"content": "back"}, headers=_auth(client._admin_token)
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_edit_that_adds_a_mention_rings_only_that_member(client):
@@ -1639,7 +1642,7 @@ async def test_edit_that_adds_a_mention_rings_only_that_member(client):
     unread = await client.get(
         "/api/notifications/unread-count", headers=_auth(client._bob_token)
     )
-    assert (await unread.json())["unread"] == 0
+    assert unread.json()["unread"] == 0
 
 
 # ── GET /api/conversations/{id} ─────────────────────────────────────────
@@ -1663,12 +1666,12 @@ async def test_get_one_conversation_matches_its_list_row(client):
     for conv_id in (group_id, dm_id):
         for token in (client._bob_token, client._admin_token):
             r = await client.get(f"/api/conversations/{conv_id}", headers=_auth(token))
-            assert r.status == 200
-            assert await r.json() == await _row(client, token, conv_id)
+            assert r.status_code == 200
+            assert r.json() == await _row(client, token, conv_id)
     r = await client.get(
         f"/api/conversations/{group_id}", headers=_auth(client._bob_token)
     )
-    body = await r.json()
+    body = r.json()
     assert body["type"] == "group_dm"
     assert body["name"] == "Team"
     assert body["managed_here"] is True
@@ -1676,7 +1679,7 @@ async def test_get_one_conversation_matches_its_list_row(client):
     r = await client.get(
         f"/api/conversations/{dm_id}", headers=_auth(client._bob_token)
     )
-    assert (await r.json())["muted_until"] is not None
+    assert r.json()["muted_until"] is not None
 
 
 async def test_get_one_conversation_unknown_is_404(client):
@@ -1684,7 +1687,7 @@ async def test_get_one_conversation_unknown_is_404(client):
         "/api/conversations/no-such-conversation",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_get_one_conversation_is_members_only(client):
@@ -1692,20 +1695,20 @@ async def test_get_one_conversation_is_members_only(client):
     group_id = await _team_with_carol(client)
     dm_id = await _dm_with_bob(client)
     r = await client.get(f"/api/conversations/{dm_id}", headers=_auth("carol-tok"))
-    assert r.status == 403
+    assert r.status_code == 403
 
     r = await client.post(
         f"/api/conversations/{group_id}/leave", headers=_auth("carol-tok")
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(f"/api/conversations/{group_id}", headers=_auth("carol-tok"))
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_get_one_conversation_requires_auth(client):
     dm_id = await _dm_with_bob(client)
     r = await client.get(f"/api/conversations/{dm_id}")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_get_one_conversation_hidden_by_a_personal_block_is_403(client):
@@ -1717,15 +1720,15 @@ async def test_get_one_conversation_hidden_by_a_personal_block_is_403(client):
         json={"user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    assert r.status in (200, 201, 204)
+    assert r.status_code in (200, 201, 204)
     r = await client.get(
         f"/api/conversations/{dm_id}", headers=_auth(client._admin_token)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.get(
         f"/api/conversations/{dm_id}", headers=_auth(client._bob_token)
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_get_one_conversation_hidden_by_a_guardian_block_is_403(client):
@@ -1744,19 +1747,19 @@ async def test_get_one_conversation_hidden_by_a_guardian_block_is_403(client):
     )
     for token in (client._bob_token, client._admin_token):
         r = await client.get("/api/conversations", headers=_auth(token))
-        assert dm_id not in {row["id"] for row in await r.json()}
+        assert dm_id not in {row["id"] for row in r.json()}
         r = await client.get(f"/api/conversations/{dm_id}", headers=_auth(token))
-        assert r.status == 403
+        assert r.status_code == 403
 
 
 async def test_get_one_conversation_is_not_found_for_the_household_chat(client):
     """The household chat is a system chat, not a DM: its metadata comes
     from ``GET /api/household/chat``; the DM item route never serves it."""
     r = await client.get("/api/household/chat", headers=_auth(client._bob_token))
-    assert r.status == 200
-    cid = (await r.json())["conversation_id"]
+    assert r.status_code == 200
+    cid = r.json()["conversation_id"]
     r = await client.get(f"/api/conversations/{cid}", headers=_auth(client._bob_token))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_opening_many_threads_in_a_minute_is_not_rate_limited(client):
@@ -1765,7 +1768,7 @@ async def test_opening_many_threads_in_a_minute_is_not_rate_limited(client):
     in a minute got 429 and rendered empty; the bucket is now 600/min."""
     headers = _auth(client._admin_token)
     statuses = [
-        (await client.get("/api/conversations", headers=headers)).status
+        (await client.get("/api/conversations", headers=headers)).status_code
         for _ in range(120)
     ]
     assert statuses.count(200) == 120
@@ -1860,9 +1863,9 @@ async def test_an_old_request_to_message_you_resolves_and_its_routes_are_gone(
     r = await client.get(
         "/api/notifications/needs-you", headers=_auth(client._bob_token)
     )
-    assert r.status == 200
-    assert (await r.json())["items"] == []
-    rows = await (
+    assert r.status_code == 200
+    assert r.json()["items"] == []
+    rows = (
         await client.get("/api/notifications", headers=_auth(client._bob_token))
     ).json()
     (row,) = [n for n in rows if n["type"] == "dm_contact_requested"]
@@ -1875,4 +1878,4 @@ async def test_an_old_request_to_message_you_resolves_and_its_routes_are_gone(
             f"/api/conversations/contact-requests/{remote_uid}/{verb}",
             headers=_auth(client._bob_token),
         )
-        assert r.status in (404, 405), verb
+        assert r.status_code in (404, 405), verb

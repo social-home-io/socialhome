@@ -103,7 +103,7 @@ def test_external_user_frozen():
 
 
 class _FakeRequest:
-    """Minimal stand-in for aiohttp.web.Request."""
+    """Minimal stand-in for a request."""
 
     def __init__(
         self,

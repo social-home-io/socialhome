@@ -58,12 +58,12 @@ async def _protect(tc) -> None:
 
 
 @pytest.fixture
-async def hh(aiohttp_client, tmp_dir):
+async def hh(app_client, tmp_dir):
     """Before protection: kid holds a personal API token, a published
     highlight, a public-moment registration + follow, an active listing
     with an offer from bob, and owns a private space bob + carol admin."""
     app = create_app(_config(tmp_dir))
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[db_key]
     ids = {name: f"u-{name}" for name in USERS}
     for name, uid in ids.items():
@@ -88,19 +88,19 @@ async def hh(aiohttp_client, tmp_dir):
             (f"t-{name}", name, token_hash),
         )
     r = await tc.post("/api/me/tokens", json={"label": "script"}, headers=_h("kid-tok"))
-    assert r.status == 201, await r.text()
-    tc._kid_personal = (await r.json())["token"]
+    assert r.status_code == 201, r.text
+    tc._kid_personal = r.json()["token"]
 
     r = await tc.post("/api/spaces", json={"name": "Den"}, headers=_h("kid-tok"))
-    assert r.status == 201, await r.text()
-    tc._den = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    tc._den = r.json()["id"]
     # A new space starts without the Bazaar (owner decision 3): turn it on.
     r = await tc.patch(
         f"/api/spaces/{tc._den}",
         json={"features": {"bazaar": True}},
         headers=_h("kid-tok"),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     for name in ("bob", "carol"):
         await db.enqueue(
             "INSERT INTO space_members(space_id, user_id, role) VALUES(?, ?, 'admin')",
@@ -111,8 +111,8 @@ async def hh(aiohttp_client, tmp_dir):
         json={"name": "Open Den", "space_type": "public"},
         headers=_h("kid-tok"),
     )
-    assert r.status == 201, await r.text()
-    tc._open_den = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    tc._open_den = r.json()["id"]
 
     r = await tc.post(
         "/api/bazaar",
@@ -125,13 +125,13 @@ async def hh(aiohttp_client, tmp_dir):
         },
         headers=_h("kid-tok"),
     )
-    assert r.status == 201, await r.text()
-    tc._listing = (await r.json())["post_id"]
+    assert r.status_code == 201, r.text
+    tc._listing = r.json()["post_id"]
     r = await tc.post(
         f"/api/bazaar/{tc._listing}/offers", json={"amount": 400}, headers=_h("bob-tok")
     )
-    assert r.status == 201, await r.text()
-    tc._offer = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    tc._offer = r.json()["id"]
 
     # A connection server that is gone — every retroactive step must still
     # close the local side.
@@ -168,14 +168,14 @@ async def hh(aiohttp_client, tmp_dir):
 
 
 async def test_personal_token_is_revoked_but_sign_in_keeps_working(hh):
-    assert (await hh.get("/api/me", headers=_h(hh._kid_personal))).status == 200
+    assert (await hh.get("/api/me", headers=_h(hh._kid_personal))).status_code == 200
     await _protect(hh)
-    assert (await hh.get("/api/me", headers=_h(hh._kid_personal))).status == 401
+    assert (await hh.get("/api/me", headers=_h(hh._kid_personal))).status_code == 401
     r = await hh.get("/api/me", headers=_h("kid-tok"))
-    assert r.status == 200
-    assert (await r.json())["protected"] is True
+    assert r.status_code == 200
+    assert r.json()["protected"] is True
     # Nobody else's tokens are touched.
-    assert (await hh.get("/api/me", headers=_h("bob-tok"))).status == 200
+    assert (await hh.get("/api/me", headers=_h("bob-tok"))).status_code == 200
 
 
 async def test_public_highlight_link_is_unpublished(hh):
@@ -211,7 +211,7 @@ async def test_active_listing_is_closed_and_offers_cannot_be_accepted(hh):
         f"/api/bazaar/{hh._listing}/offers/{hh._offer}/accept",
         headers=_h("kid-tok"),
     )
-    assert r.status >= 400, await r.text()
+    assert r.status_code >= 400, r.text
     row = await hh._db.fetchone(
         "SELECT status FROM bazaar_listings WHERE post_id=?", (hh._listing,)
     )
@@ -221,7 +221,7 @@ async def test_active_listing_is_closed_and_offers_cannot_be_accepted(hh):
 async def test_enabling_protection_is_idempotent(hh):
     await _protect(hh)
     await _protect(hh)
-    assert (await hh.get("/api/me", headers=_h("kid-tok"))).status == 200
+    assert (await hh.get("/api/me", headers=_h("kid-tok"))).status_code == 200
 
 
 # ── A protected owner's space stays off the public tiers ────────────────
@@ -240,8 +240,8 @@ async def test_adult_admin_cannot_publish_a_protected_owners_space(hh, tier):
         json={"action": "set_public_tier", "space_type": tier},
         headers=_h("bob-tok"),
     )
-    assert r.status == 403, await r.text()
-    detail = (await r.json())["error"]["detail"]
+    assert r.status_code == 403, r.text
+    detail = r.json()["error"]["detail"]
     assert detail == "This space can't be made public."
     assert await _space_type(hh, hh._den) == "private"
 
@@ -252,8 +252,8 @@ async def test_an_open_proposal_from_before_cannot_pass(hh):
         json={"action": "set_public_tier", "space_type": "public"},
         headers=_h("bob-tok"),
     )
-    assert r.status in (200, 201), await r.text()
-    proposal = (await r.json())["proposal"]
+    assert r.status_code in (200, 201), r.text
+    proposal = r.json()["proposal"]
     assert proposal["status"] == "pending"
     pid = proposal["id"]
     await _protect(hh)
@@ -262,7 +262,7 @@ async def test_an_open_proposal_from_before_cannot_pass(hh):
         json={"approve": True},
         headers=_h("carol-tok"),
     )
-    assert r.status < 500, await r.text()
+    assert r.status_code < 500, r.text
     assert await _space_type(hh, hh._den) == "private"
     row = await hh._db.fetchone(
         "SELECT status FROM space_admin_proposals WHERE id=?", (pid,)
@@ -277,7 +277,7 @@ async def test_protected_owner_space_can_still_change_otherwise(hh):
         json={"action": "set_public_tier", "space_type": "household"},
         headers=_h("bob-tok"),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 async def test_a_public_space_is_not_handed_to_a_protected_account(hh):
@@ -287,8 +287,8 @@ async def test_a_public_space_is_not_handed_to_a_protected_account(hh):
         json={"name": "Open", "space_type": "public"},
         headers=_h("admin-tok"),
     )
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     await hh._db.enqueue(
         "INSERT INTO space_members(space_id, user_id, role) VALUES(?, ?, 'member')",
         (sid, hh._ids["kid"]),
@@ -298,14 +298,14 @@ async def test_a_public_space_is_not_handed_to_a_protected_account(hh):
         json={"to_user_id": hh._ids["kid"]},
         headers=_h("admin-tok"),
     )
-    assert r.status == 403, await r.text()
-    detail = (await r.json())["error"]["detail"]
+    assert r.status_code == 403, r.text
+    detail = r.json()["error"]["detail"]
     assert "protect" not in detail.lower() and "minor" not in detail.lower()
     row = await hh._db.fetchone("SELECT owner_username FROM spaces WHERE id=?", (sid,))
     assert row["owner_username"] == "admin"
     # A private space can still be handed over.
     r = await hh.post("/api/spaces", json={"name": "Den2"}, headers=_h("admin-tok"))
-    sid2 = (await r.json())["id"]
+    sid2 = r.json()["id"]
     await hh._db.enqueue(
         "INSERT INTO space_members(space_id, user_id, role) VALUES(?, ?, 'member')",
         (sid2, hh._ids["kid"]),
@@ -315,7 +315,7 @@ async def test_a_public_space_is_not_handed_to_a_protected_account(hh):
         json={"to_user_id": hh._ids["kid"]},
         headers=_h("admin-tok"),
     )
-    assert r.status < 300, await r.text()
+    assert r.status_code < 300, r.text
 
 
 async def test_a_public_space_the_account_owns_goes_private(hh):

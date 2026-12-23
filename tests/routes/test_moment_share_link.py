@@ -40,44 +40,44 @@ async def test_the_author_gets_the_link(client, stub):
     r = await client.post(
         "/api/moments/m-1/share-link", json={"gfs_id": "g1"}, headers=_auth(client._tok)
     )
-    assert r.status == 200
-    assert (await r.json())["url"].endswith("#m=m-1")
+    assert r.status_code == 200
+    assert r.json()["url"].endswith("#m=m-1")
     assert stub.calls == [(client._uid, "m-1", "g1")]
 
 
 async def test_no_body_picks_a_gfs(client, stub):
     r = await client.post("/api/moments/m-1/share-link", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert stub.calls[0][2] is None
 
 
 async def test_not_the_authors_moment_is_a_404(client, stub):
     stub.raises = MomentNotFoundError("m-1")
     r = await client.post("/api/moments/m-1/share-link", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_no_viewer_or_gfs_is_a_409_with_a_code(client, stub):
     stub.raises = ShareLinkUnavailableError()
     r = await client.post("/api/moments/m-1/share-link", headers=_auth(client._tok))
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "SHARE_LINK_UNAVAILABLE"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "SHARE_LINK_UNAVAILABLE"
 
 
 async def test_a_bad_gfs_id_is_a_400(client, stub):
     r = await client.post(
         "/api/moments/m-1/share-link", json={"gfs_id": 5}, headers=_auth(client._tok)
     )
-    assert r.status == 400
+    assert r.status_code == 400
     assert stub.calls == []
 
 
 async def test_anonymous_callers_get_nothing(client, stub):
     r = await client.post("/api/moments/m-1/share-link")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_the_real_service_refuses_an_unknown_moment(make_client):
     client = await make_client()
     r = await client.post("/api/moments/nope/share-link", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404

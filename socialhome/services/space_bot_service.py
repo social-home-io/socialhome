@@ -16,7 +16,7 @@ Thin service around :class:`SqliteSpaceBotRepo` that centralises
 
 Input validation (name / slug / icon length, slug charset) lives here so
 the route layer stays a thin dispatcher and tests can exercise the rules
-without spinning up aiohttp.
+without spinning up the server.
 """
 
 from __future__ import annotations

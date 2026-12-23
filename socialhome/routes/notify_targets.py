@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import platform_adapter_key
 from .base import BaseView

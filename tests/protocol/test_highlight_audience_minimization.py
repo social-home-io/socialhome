@@ -85,9 +85,9 @@ async def _seed_peer(db, instance_id: str, user_ids: tuple[str, ...]) -> None:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     for username, user_id in (("anna", "u-anna"), ("carl", "u-carl")):
         await db.enqueue(

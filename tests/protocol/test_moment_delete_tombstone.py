@@ -139,7 +139,7 @@ async def test_a_tombstone_still_binds_its_author(env):  # noqa: F811
     assert sent == []
 
 
-async def test_tombstone_survives_a_restart(aiohttp_client, tmp_dir, monkeypatch):
+async def test_tombstone_survives_a_restart(app_client, tmp_dir, monkeypatch):
     sent: list = []
 
     async def _record_send(_self, *, to_instance_id, event_type, payload, **_kw):
@@ -148,7 +148,7 @@ async def test_tombstone_survives_a_restart(aiohttp_client, tmp_dir, monkeypatch
     monkeypatch.setattr(FederationService, "send_event", _record_send)
 
     first = create_app(_config(tmp_dir))
-    client = await aiohttp_client(first)
+    client = await app_client(first)
     db = first[db_key]
     await _seed_peer(db, ORIGIN, ORIGIN_KEY.public_key, NEW)
     await _seed_peer(db, RELAY, RELAY_KEY.public_key, NEW)
@@ -158,7 +158,7 @@ async def test_tombstone_survives_a_restart(aiohttp_client, tmp_dir, monkeypatch
     await client.close()
 
     second = create_app(_config(tmp_dir))
-    await aiohttp_client(second)
+    await app_client(second)
     sent.clear()
     await _send(second, FET.MOMENT_CREATED, _signed_create())
 

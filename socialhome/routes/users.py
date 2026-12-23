@@ -23,8 +23,7 @@ import dataclasses
 import logging
 from datetime import UTC, datetime
 
-from aiohttp import web
-from aiohttp.multipart import BodyPartReader
+from wirehawk import web
 
 from ..app_keys import (
     auth_audit_log_repo_key,
@@ -40,9 +39,11 @@ from ..app_keys import (
 )
 from ..csp import MEDIA_CSP
 from ..domain.child_protection import name_only
-from ..domain.errors import ImageTooLargeError
+from ..domain.errors import ImageTooLargeError, PayloadTooLargeError
 from ..domain.media_constraints import PROFILE_PICTURE_MAX_UPLOAD_BYTES
 from ..domain.user import User, UserStatus, _picture_url
+from ..hardening import next_part, open_multipart, read_part_capped
+from ..http_server import keep_while_paused
 from ..media_signer import sign_media_urls_in
 from ..platform.adapter import Capability
 from ..rate_limiter import client_bucket
@@ -82,37 +83,30 @@ def _user_to_dict(user) -> dict:
     return sanitise_for_api(raw)
 
 
-def _user_to_dict_signed(request: web.Request, user) -> dict:
+def _user_to_dict_signed(request: web.AsyncRequest, user) -> dict:
     """:func:`_user_to_dict` + sign ``picture_url`` for the SPA."""
     payload = _user_to_dict(user)
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload
 
 
-async def _read_multipart_image(request: web.Request) -> bytes:
+async def _read_multipart_image(request: web.AsyncRequest) -> bytes:
     """Read a single ``file=...`` multipart field and return its bytes.
 
     Raises :class:`ValueError` with a 4xx-friendly message on failure.
     """
     if not request.content_type.startswith("multipart/"):
         raise ValueError("Expected multipart/form-data.")
-    reader = await request.multipart()
-    field = await reader.next()
-    if field is None or not isinstance(field, BodyPartReader):
+    reader = await open_multipart(request, PROFILE_PICTURE_MAX_UPLOAD_BYTES)
+    field = await next_part(reader)
+    if field is None:
         raise ValueError("No file part in upload.")
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await field.read_chunk(64 * 1024)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > PROFILE_PICTURE_MAX_UPLOAD_BYTES:
-            raise ImageTooLargeError(PROFILE_PICTURE_MAX_UPLOAD_BYTES)
-        chunks.append(chunk)
-    return b"".join(chunks)
+    try:
+        return await read_part_capped(field, PROFILE_PICTURE_MAX_UPLOAD_BYTES)
+    except PayloadTooLargeError as exc:
+        raise ImageTooLargeError(PROFILE_PICTURE_MAX_UPLOAD_BYTES) from exc
 
 
 def _too_many_attempts(retry_after: int, detail: str) -> web.Response:
@@ -626,6 +620,19 @@ class AdminTokenDetailView(BaseView):
         return web.Response(status=204)
 
 
+def _export_file(body: bytes, name: str) -> web.Response:
+    """A data export as the download ``socialhome-export-<name>.json``."""
+    response = web.Response(
+        body=body,
+        content_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="socialhome-export-{name}.json"',
+        },
+    )
+    keep_while_paused(response)
+    return response
+
+
 class MeExportView(BaseView):
     """GET /api/me/export — GDPR-style export of the caller's data."""
 
@@ -635,13 +642,7 @@ class MeExportView(BaseView):
             return error_response(401, "UNAUTHENTICATED", "Login required.")
         svc = self.svc(data_export_service_key)
         body = await svc.export_to_bytes(ctx.user_id)
-        return web.Response(
-            body=body,
-            content_type="application/json",
-            headers={
-                "Content-Disposition": f'attachment; filename="socialhome-export-{ctx.username}.json"',
-            },
-        )
+        return _export_file(body, ctx.username)
 
 
 class UserExportView(BaseView):
@@ -655,13 +656,7 @@ class UserExportView(BaseView):
         svc = self.svc(data_export_service_key)
         # Someone else's export: never their private albums (gallery D7).
         body = await svc.export_to_bytes(target, viewer_user_id=ctx.user_id)
-        return web.Response(
-            body=body,
-            content_type="application/json",
-            headers={
-                "Content-Disposition": f'attachment; filename="socialhome-export-{target}.json"',
-            },
-        )
+        return _export_file(body, target)
 
 
 class IssuePasswordResetView(BaseView):
@@ -698,7 +693,7 @@ class IssuePasswordResetView(BaseView):
         await audit.record(
             "reset_issue",
             username=username,
-            ip_address=self.request.remote,
+            ip_address=self.request.remote_address.host,
             metadata={"issued_by": ctx.user_id},
         )
         log.info(
@@ -756,7 +751,7 @@ class RedeemPasswordResetView(BaseView):
         # link is a single-use 256-bit token, so the client address is the
         # only bucket that means anything.
         throttle = self.svc(login_throttle_key)
-        client = client_bucket(self.request.remote)
+        client = client_bucket(self.request.remote_address.host)
         wait = throttle.begin_reset(client)
         if wait:
             return _too_many_attempts(wait, "Too many attempts — wait a few minutes.")
@@ -766,7 +761,7 @@ class RedeemPasswordResetView(BaseView):
         if username is None:
             await audit.record(
                 "reset_redeem_failure",
-                ip_address=self.request.remote,
+                ip_address=self.request.remote_address.host,
             )
             return error_response(
                 410,
@@ -778,7 +773,7 @@ class RedeemPasswordResetView(BaseView):
         await audit.record(
             "reset_redeem_success",
             username=username,
-            ip_address=self.request.remote,
+            ip_address=self.request.remote_address.host,
         )
         log.info("password reset redeemed for %s", username)
         return web.Response(status=204)
@@ -833,7 +828,7 @@ class AuthTokenView(BaseView):
         # on success. The username bucket never depends on whether the
         # user exists, so neither does the answer.
         throttle = self.svc(login_throttle_key)
-        client = client_bucket(self.request.remote)
+        client = client_bucket(self.request.remote_address.host)
         wait = throttle.begin_login(client, username)
         if wait:
             return _too_many_attempts(
@@ -845,13 +840,13 @@ class AuthTokenView(BaseView):
             await audit.record(
                 "login_failure",
                 username=username,
-                ip_address=self.request.remote,
+                ip_address=self.request.remote_address.host,
             )
             return error_response(401, "UNAUTHENTICATED", "Invalid credentials.")
         throttle.login_succeeded(client, username)
         await audit.record(
             "login_success",
             username=username,
-            ip_address=self.request.remote,
+            ip_address=self.request.remote_address.host,
         )
         return web.json_response({"token": token})

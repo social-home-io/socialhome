@@ -99,9 +99,9 @@ async def _seed_message(db, msg_id, conv_id, sender, content) -> None:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     for username in ("anna", "carl"):
         await db.enqueue(

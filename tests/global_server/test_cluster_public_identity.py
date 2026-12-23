@@ -18,8 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from aiohttp import ClientSession
-from aiohttp.test_utils import TestServer
+from wirehawk.client import AsyncClient
 
 from socialhome.capabilities_sig import verify_capabilities
 from socialhome.crypto import (
@@ -38,6 +37,7 @@ from socialhome.global_server.cluster import NODE_HELLO
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import AsyncTestServer
 
 SEED_HEX = "5e" * 32
 CHANNEL_ID = new_channel_id()
@@ -69,21 +69,21 @@ def _config(
 
 async def _node(
     data_dir: Path, *, node_id: str, instance_id: str, aliases=()
-) -> TestServer:
+) -> AsyncTestServer:
     app = create_gfs_app(
         _config(data_dir, node_id=node_id, instance_id=instance_id, aliases=aliases)
     )
-    server = TestServer(app)
-    await server.start_server()
+    server = AsyncTestServer(app)
+    await server.start()
     app[gfs_cluster_key]._self_url = _url(server)
     return server
 
 
-def _url(server: TestServer) -> str:
-    return str(server.make_url("")).rstrip("/")
+def _url(server: AsyncTestServer) -> str:
+    return server.base_url
 
 
-async def _seed_state(server: TestServer) -> None:
+async def _seed_state(server: AsyncTestServer) -> None:
     """The household and the space, in the database both nodes share."""
     fed = server.app[gfs_fed_repo_key]
     await fed.upsert_instance(
@@ -123,33 +123,32 @@ def _publish_body(gfs_instance_id: str, payload: str) -> dict:
     return sign_publish_anon(req, writer_seed=WRITER_SEED).to_wire()
 
 
-async def _info(server: TestServer) -> dict:
-    async with (
-        ClientSession() as http,
-        http.get(f"{_url(server)}/gfs/info") as resp,
-    ):
-        assert resp.status == 200
-        return await resp.json()
+async def _info(server: AsyncTestServer) -> dict:
+    async with AsyncClient(trust_env=False) as http:
+        resp = await http.get(f"{_url(server)}/gfs/info")
+        assert resp.status_code == 200
+        return resp.json()
 
 
-async def _publish(server: TestServer, gfs_instance_id: str, payload: str) -> int:
-    async with (
-        ClientSession() as http,
-        http.post(
+async def _publish(server: AsyncTestServer, gfs_instance_id: str, payload: str) -> int:
+    async with AsyncClient(trust_env=False) as http:
+        resp = await http.post(
             f"{_url(server)}/gfs/channels/publish-anon",
             json=_publish_body(gfs_instance_id, payload),
-        ) as resp,
-    ):
-        return resp.status
+        )
+        return resp.status_code
 
 
-async def _healthz(server: TestServer) -> int:
-    async with ClientSession() as http, http.get(f"{_url(server)}/healthz") as resp:
-        return resp.status
+async def _healthz(server: AsyncTestServer) -> int:
+    async with AsyncClient(trust_env=False) as http:
+        resp = await http.get(f"{_url(server)}/healthz")
+        return resp.status_code
 
 
 @pytest.fixture
-async def pair(tmp_dir: Path, request) -> AsyncIterator[tuple[TestServer, TestServer]]:
+async def pair(
+    tmp_dir: Path, request
+) -> AsyncIterator[tuple[AsyncTestServer, AsyncTestServer]]:
     """Two allocs on ONE data dir (one database, one seed): ``(a, b)``.
 
     ``request.param`` is ``(id_a, id_b, aliases)`` or
@@ -215,7 +214,7 @@ async def test_during_migration_an_old_per_node_id_is_accepted_on_every_node(pai
     assert info_a["capabilities"]["replaces"] == ["gfs-0", "gfs-1"]
 
 
-async def _hello(a: TestServer, b: TestServer) -> None:
+async def _hello(a: AsyncTestServer, b: AsyncTestServer) -> None:
     """A real NODE_HELLO from node a to node b over /cluster/sync."""
     cluster_a = a.app[gfs_cluster_key]
     await cluster_a._post_to_peer(

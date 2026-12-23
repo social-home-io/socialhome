@@ -22,14 +22,14 @@ federation envelopes, which a GFS may carry only as ciphertext.
 ```mermaid
 flowchart LR
     subgraph HFS_A["HFS (household A)"]
-        A_app["aiohttp app"]
+        A_app["wirehawk app"]
         A_ws[("WebSocket")]
         A_pc[("PeerConnection")]
         A_app --- A_ws
         A_app --- A_pc
     end
     subgraph HFS_B["HFS (household B)"]
-        B_app["aiohttp app"]
+        B_app["wirehawk app"]
         B_pc[("PeerConnection")]
         B_app --- B_pc
     end

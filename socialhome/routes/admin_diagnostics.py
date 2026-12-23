@@ -35,7 +35,7 @@ import sys
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
-from aiohttp import web
+from wirehawk import web
 
 from .._version import __version__
 from ..app_keys import (
@@ -215,7 +215,7 @@ class AdminDiagnosticsView(BaseView):
             bundle["webrtc_error"] = type(exc).__name__
 
         try:
-            transport = self.request.app.get(federation_transport_key)
+            transport = self.request.app.state.get(federation_transport_key)
             if transport is not None:
                 bundle["webrtc"]["rtc_ready_peers"] = sum(
                     1 for p in peers if transport.is_ready(p["instance_id"])

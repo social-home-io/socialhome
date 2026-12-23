@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     child_protection_service_key,
@@ -59,11 +59,11 @@ class PresenceCollectionView(BaseView):
         ctx = self.user
         await self.svc(preferences_service_key).require_enabled("presence")
         entries = await self.svc(presence_service_key).list_presence()
-        online_svc = self.request.app.get(online_status_service_key)
+        online_svc = self.request.app.state.get(online_status_service_key)
         # ``user_repo.list_by_ids`` is the source for offline users'
         # ``last_seen_at`` (online users get the live timestamp from the
         # service, which is more recent than the persisted column).
-        user_repo = self.request.app.get(user_repo_key)
+        user_repo = self.request.app.state.get(user_repo_key)
         persisted: dict[str, str | None] = {}
         statuses: dict[str, dict] = {}
         if user_repo is not None and entries:
@@ -84,7 +84,7 @@ class PresenceCollectionView(BaseView):
         blocked: set[str] = set()
         if user_repo is not None and ctx is not None:
             blocked = {uid for uid, _ in await user_repo.list_blocked(ctx.user_id)}
-        cp = self.request.app.get(child_protection_service_key)
+        cp = self.request.app.state.get(child_protection_service_key)
         if cp is not None and ctx is not None:
             blocked |= await cp.guardian_block_counterparts(ctx.user_id)
         if blocked:
@@ -118,7 +118,7 @@ class PresenceCollectionView(BaseView):
                     "status": statuses.get(p.user_id),
                 }
             )
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(rows, signer)
         return self._json(rows)
@@ -170,7 +170,7 @@ class PresenceLocationView(BaseView):
         # 10 fixes a minute per PERSON posted (owner decision 2026-10-22):
         # Home Assistant posts every member's location with one token, and a
         # per-token limit made the whole household share 10.
-        limiter = self.request.app.get(rate_limiter_key)
+        limiter = self.request.app.state.get(rate_limiter_key)
         if limiter is not None and not limiter.is_allowed(
             f"presence-location:{username}",
             limit=LOCATION_FIXES_PER_PERSON,

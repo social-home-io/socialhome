@@ -1,11 +1,11 @@
-"""Typed aiohttp app keys for the GFS process."""
+"""Typed app keys for the GFS process."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import aiohttp
-from aiohttp.web import AppKey
+from wirehawk.client import AsyncClient
+from wirehawk.web import AppKey
 
 from ..db import AsyncDatabase
 from .admin_service import GfsAdminService
@@ -74,7 +74,7 @@ gfs_relay_bridge_key: AppKey[RelayBridge] = AppKey("gfs_relay_bridge")
 gfs_misroute_key: AppKey[MisrouteWarning] = AppKey("gfs_misroute")
 gfs_cluster_fan_out_key: AppKey[ClusterRelayFanOut] = AppKey("gfs_cluster_fan_out")
 gfs_ws_registry_key: AppKey[GfsWebSocketRegistry] = AppKey("gfs_ws_registry")
-gfs_http_session_key: AppKey[aiohttp.ClientSession] = AppKey("gfs_http_session")
+gfs_http_session_key: AppKey[AsyncClient] = AppKey("gfs_http_session")
 gfs_highlight_pub_repo_key: AppKey[AbstractGfsHighlightPublicationRepo] = AppKey(
     "gfs_highlight_pub_repo"
 )

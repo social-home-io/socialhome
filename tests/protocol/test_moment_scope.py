@@ -86,9 +86,9 @@ async def _seed_moment(db, moment_id: str, author: str, origin: str) -> None:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     own = app[federation_service_key].own_instance_id
     await db.enqueue(

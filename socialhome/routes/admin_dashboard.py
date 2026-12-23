@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     dashboard_auth_key,
@@ -247,7 +247,7 @@ def _ha_panel(
     }
 
 
-def admin_request_host(request: web.BaseRequest) -> str:
+def admin_request_host(request: web.Request) -> str:
     """The host the admin's browser used to reach Social Home.
 
     ``X-Forwarded-Host`` (first entry) wins over ``Host`` — the convention
@@ -327,7 +327,7 @@ class _DashboardAdminView(BaseView):
         auth: DashboardAuth = self.svc(dashboard_auth_key)
         users = await self.svc(user_service_key).list_active()
         people = [_person(u, settings) for u in users]
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(people, signer)
         running_port = self.controller.running_port
@@ -418,7 +418,7 @@ class AdminDashboardPasswordView(_DashboardAdminView):
 
     async def put(self) -> web.Response:
         body = await self.body()
-        password = body.get("password") if isinstance(body, dict) else None
+        password = body.get("password")
         # A non-string is refused by the service (DASHBOARD_SETTINGS_INVALID).
         await self.settings.set_password(
             actor_is_admin=self.is_admin,
@@ -436,7 +436,7 @@ class AdminDashboardPinView(_DashboardAdminView):
 
     async def put(self) -> web.Response:
         body = await self.body()
-        pin = body.get("pin") if isinstance(body, dict) else None
+        pin = body.get("pin")
         # Anything but 4–6 ASCII digits is 422 DASHBOARD_PIN_INVALID.
         await self.settings.set_pin(
             actor_is_admin=self.is_admin,
@@ -486,11 +486,10 @@ class AdminDashboardDisplaysView(_DashboardAdminView):
 
     async def post(self) -> web.Response:
         body = await self.body()
-        fields = body if isinstance(body, dict) else {}
         display = await self.displays.claim(
             actor_is_admin=self.is_admin,
-            code=fields.get("code"),
-            name=fields.get("name"),
+            code=body.get("code"),
+            name=body.get("name"),
         )
         return self._json(_display(display), status=201)
 
@@ -506,7 +505,7 @@ class AdminDashboardDisplayView(_DashboardAdminView):
         display = await self.displays.update(
             actor_is_admin=self.is_admin,
             display_id=self.request.match_info["display_id"],
-            patch=body if isinstance(body, dict) else {},
+            patch=body,
         )
         return self._json(_display(display))
 

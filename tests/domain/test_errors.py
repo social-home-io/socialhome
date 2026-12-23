@@ -21,6 +21,7 @@ from socialhome.domain.errors import (
     NotFoundError,
     PayloadTooLargeError,
     SpaceNotPublishableError,
+    TextTooLongError,
     TierChangeRequiredError,
     TranscodeQueueFullError,
     VideoTooLongError,
@@ -410,3 +411,10 @@ def test_not_found_is_a_coded_404_that_is_still_a_key_error():
     assert str(exc) == str(KeyError("space post 'p1' not found"))
     with pytest.raises(KeyError, match="p1"):
         raise exc
+
+
+def test_text_too_long_names_the_field_and_its_limit():
+    exc = TextTooLongError("message", 2000)
+    assert (exc.status, exc.code) == (422, "TEXT_TOO_LONG")
+    assert exc.params == {"field": "message", "max": 2000}
+    assert isinstance(exc, ValueError)

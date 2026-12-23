@@ -1,6 +1,6 @@
 """Tell paired households we're back — after the port is open, not before.
 
-aiohttp opens the listen socket only once every ``on_startup`` hook has
+The server opens its listen socket only once every ``on_startup`` hook has
 returned. The startup steps that talk to peers (the post-restore
 ``URL_UPDATED`` fan-out, our ``proto_version`` announcement, the
 capability re-sync after an upgrade) each ``await`` a federation send per

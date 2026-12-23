@@ -1,7 +1,7 @@
 """Tests for the household side of opaque private-space channels (v_51).
 
 Two (or three) households each run a real :class:`GfsChannelService`
-against the REAL connection-server app (real SQLite, real aiohttp), so the
+against the REAL connection-server app (real SQLite, real HTTP), so the
 registrations, notices, passes, certs and publishes they sign are checked by
 the code that checks them in production. Repositories are in-memory stubs.
 """
@@ -16,7 +16,6 @@ from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import (
     derive_instance_id,
@@ -55,12 +54,15 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager, KeyManagerError
 from socialhome.outbound_fetch import OutboundFetchRefused
 from socialhome.services import gfs_channel_service as chan_mod
 from socialhome.services.gfs_channel_service import GfsChannelService
 from socialhome.services.gfs_server_targets import listing_target
+from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import AsyncTestClient
 
 GFS_ID = "gfs-node-a"
 #: The pinned key of the test connection (the owner's list names it).
@@ -274,6 +276,11 @@ class _Recording:
             self._sink.append((url, json))
         return self._session.post(url, json=json, **kw)
 
+    def stream(self, method, url, *, json=None, **kw):
+        if self._sink is not None and method == "POST":
+            self._sink.append((url, json))
+        return self._session.stream(method, url, json=json, **kw)
+
 
 class _Conns:
     def __init__(self, conn: GfsConnection) -> None:
@@ -404,17 +411,16 @@ async def env(tmp_dir, request):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc, new_client() as session:
         conn = GfsConnection(
             id="conn-1",
             gfs_instance_id=GFS_ID,
             display_name="GFS",
             public_key=_FIXTURE_KEY,
-            inbox_url=str(tc.make_url("")).rstrip("/"),
+            inbox_url=tc.server.base_url,
             status="active",
             paired_at="2026-10-04T00:00:00+00:00",
         )
-        session = tc.session
         owner_h, member_h, other_h = _Household(), _Household(), _Household()
         fed = app[gfs_fed_repo_key]
         for h in (owner_h, member_h, other_h):
@@ -2898,35 +2904,24 @@ async def test_f6_a_refusal_at_an_epoch_the_channel_passed_stays_final(env):
     assert outcome.kind == "permanent"
 
 
-class _FragmentedAnswer:
-    """A delivered POST whose JSON answer arrives in network fragments:
-    ``content.read(n)`` hands back one fragment at a time, as aiohttp does."""
+class _FragmentClient(StreamFromVerbs):
+    """A delivered POST whose JSON answer arrives in network fragments."""
 
-    status = 200
-    reason = "OK"
-    content_length = None
-
-    def __init__(self, parts: list[bytes]) -> None:
-        self._parts = list(parts)
-        self.content = self
-        self.headers: dict = {}
-
-    async def read(self, _n: int = -1) -> bytes:
-        return self._parts.pop(0) if self._parts else b""
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_exc) -> None:
-        return None
-
-
-class _FragmentClient:
     def __init__(self, parts: list[bytes]) -> None:
         self._parts = parts
 
     def post(self, *_a, **_kw) -> _FragmentedAnswer:
         return _FragmentedAnswer(self._parts)
+
+
+class _FragmentedAnswer(FakeResponse):
+    def __init__(self, parts: list[bytes]) -> None:
+        super().__init__(200, content=b"".join(parts))
+        self._parts = list(parts)
+
+    async def iter_bytes(self):
+        for part in self._parts:
+            yield part
 
 
 def _conn() -> GfsConnection:

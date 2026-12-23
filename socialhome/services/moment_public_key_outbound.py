@@ -65,7 +65,8 @@ import os
 import time
 from typing import TYPE_CHECKING, Any
 
-import aiohttp
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..domain.child_protection import ProtectedCapability
 from ..domain.events import UserBlocked
@@ -75,6 +76,7 @@ from ..federation.keywrap_seal import (
     seal_to_keywrap,
     verify_keywrap_binding,
 )
+from ..http_client import total_timeout
 from ..moment_public_seal import (
     KEY_SUITE_AESGCM_256,
     MAX_RATCHET_STEPS,
@@ -158,7 +160,7 @@ class MomentPublicKeyOutbound(ProtectionGateMixin):
         user_repo: AbstractUserRepo,
         gfs_repo: AbstractGfsConnectionRepo,
         gfs_service: GfsConnectionService,
-        http_client: aiohttp.ClientSession | None = None,
+        http_client: AsyncClient | None = None,
     ) -> None:
         self._keys = key_repo
         self._regs = registration_repo
@@ -179,7 +181,7 @@ class MomentPublicKeyOutbound(ProtectionGateMixin):
         self._stop = asyncio.Event()
         self._task: asyncio.Task | None = None
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_session(self, session: AsyncClient) -> None:
         if self._http_client is None:
             self._http_client = session
 
@@ -469,21 +471,21 @@ class MomentPublicKeyOutbound(ProtectionGateMixin):
             {"instance_id": self._own_instance_id, "deliveries": deliveries},
         )
         try:
-            async with self._http_client.post(
+            resp = await self._http_client.post(
                 f"{conn.inbox_url}/gfs/moments/keys",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 300:
-                    log.warning(
-                        "moment_public.keys: GFS %s refused %d sealed key(s) — HTTP %d",
-                        gfs_id,
-                        len(deliveries),
-                        resp.status,
-                    )
-                    return 0
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(10),
+            )
+            if resp.status_code >= 300:
+                log.warning(
+                    "moment_public.keys: GFS %s refused %d sealed key(s) — HTTP %d",
+                    gfs_id,
+                    len(deliveries),
+                    resp.status_code,
+                )
+                return 0
+        except WirehawkError as exc:
             log.warning(
                 "moment_public.keys: GFS %s key delivery failed: %s", gfs_id, exc
             )

@@ -24,7 +24,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from socialhome.crypto import b64url_encode, derive_instance_id, ed25519_public_key
@@ -42,11 +41,13 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.services.gfs_channel_service import GfsChannelService
 from socialhome.services.gfs_member_publish_service import GfsMemberPublishService
 from socialhome.services.gfs_server_targets import resolve_server_targets
 from socialhome.writer_cert import bind_writer_users, sign_writer_cert
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -83,6 +84,10 @@ class _Session:
     def get(self, url, *a, **kw):
         self._log.append(("GET", str(url), None, self._kind))
         return self._session.get(url, *a, **kw)
+
+    def stream(self, method, url, *, json=None, **kw):
+        self._log.append((method, str(url), json, self._kind))
+        return self._session.stream(method, url, json=json, **kw)
 
 
 class _Gfs:
@@ -400,7 +405,7 @@ def _conn(tc, name: str, key: str) -> GfsConnection:
         gfs_instance_id=f"gfs-{name}",
         display_name=name.upper(),
         public_key=key,
-        inbox_url=str(tc.make_url("")).rstrip("/"),
+        inbox_url=tc.server.base_url,
         status="active",
         paired_at="",
     )
@@ -410,9 +415,10 @@ def _conn(tc, name: str, key: str) -> GfsConnection:
 async def world(tmp_dir):
     apps = {n: _gfs_app(tmp_dir, n) for n in ("a", "b", "c")}
     async with (
-        TestClient(TestServer(apps["a"])) as tca,
-        TestClient(TestServer(apps["b"])) as tcb,
-        TestClient(TestServer(apps["c"])) as tcc,
+        AsyncTestClient(apps["a"]) as tca,
+        AsyncTestClient(apps["b"]) as tcb,
+        AsyncTestClient(apps["c"]) as tcc,
+        new_client() as http,
     ):
         owner_h = _Household(OWNER_SEED)
         a_h, b_h = _Household(), _Household()
@@ -428,7 +434,7 @@ async def world(tmp_dir):
         peers = {a_h.instance_id: a_h.pk, b_h.instance_id: b_h.pk}
         seats = {a_h.instance_id, b_h.instance_id}
         common = {
-            "session": tca.session,
+            "session": http,
             "log": log,
             "space": space,
             "peers": peers,
@@ -444,7 +450,7 @@ async def world(tmp_dir):
             await node.channels.start()
             await node.member.start()
         yield SimpleNamespace(
-            session=tca.session,
+            session=http,
             owner_conns=[conn_a, conn_b, conn_c],
             apps=apps,
             urls={

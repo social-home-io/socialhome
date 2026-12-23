@@ -23,10 +23,9 @@ open tabs + co-members.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import space_repo_key, sticky_service_key
-from ..domain.errors import WrongTypeError
 from ..domain.sticky import DEFAULT_STICKY_COLOR, Sticky
 from ..security import error_response
 from .base import BaseView
@@ -46,9 +45,7 @@ def _sticky_dict(s: Sticky) -> dict:
     }
 
 
-def _create_kwargs(body: object) -> dict:
-    if not isinstance(body, dict):
-        raise WrongTypeError("sticky body must be a JSON object")
+def _create_kwargs(body: dict) -> dict:
     return {
         "content": body.get("content", ""),
         "color": body.get("color", DEFAULT_STICKY_COLOR),
@@ -58,9 +55,7 @@ def _create_kwargs(body: object) -> dict:
     }
 
 
-def _update_kwargs(body: object) -> dict:
-    if not isinstance(body, dict):
-        raise WrongTypeError("sticky body must be a JSON object")
+def _update_kwargs(body: dict) -> dict:
     return {
         "content": body.get("content"),
         "color": body.get("color"),

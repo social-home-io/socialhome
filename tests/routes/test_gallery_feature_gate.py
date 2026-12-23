@@ -49,8 +49,8 @@ async def seeded(client):
 
 
 async def _feature_disabled(resp) -> None:
-    assert resp.status == 403, await resp.text()
-    body = await resp.json()
+    assert resp.status_code == 403, resp.text
+    body = resp.json()
     assert body["error"]["code"] == "FEATURE_DISABLED"
 
 
@@ -74,7 +74,7 @@ async def test_a_member_uploads_nothing_by_id(seeded):
     await _feature_disabled(
         await client.post(
             f"/api/gallery/albums/{_ALBUM}/items",
-            data=b"\x89PNG not really",
+            content=b"\x89PNG not really",
             headers={**hdr["bob"], "Content-Type": "image/png"},
         )
     )
@@ -119,7 +119,7 @@ async def test_the_owner_cannot_rename_retain_or_delete_by_id(seeded):
 async def test_an_outsider_still_gets_the_unknown_ids_404(seeded, suffix):
     client, hdr = seeded
     r = await client.get(f"/api/gallery/albums/{_ALBUM}{suffix}", headers=hdr["guest"])
-    assert r.status == 404, await r.text()
+    assert r.status_code == 404, r.text
 
 
 async def test_turning_the_gallery_back_on_restores_the_album(seeded):
@@ -128,5 +128,5 @@ async def test_turning_the_gallery_back_on_restores_the_album(seeded):
         "UPDATE spaces SET feature_gallery = 1 WHERE id=?", (_SID,)
     )
     r = await client.get(f"/api/gallery/albums/{_ALBUM}/items", headers=hdr["bob"])
-    assert r.status == 200, await r.text()
-    assert [i["id"] for i in await r.json()] == [_ITEM]
+    assert r.status_code == 200, r.text
+    assert [i["id"] for i in r.json()] == [_ITEM]

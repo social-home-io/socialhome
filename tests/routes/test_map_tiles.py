@@ -68,8 +68,8 @@ def _signed_tile_url(client, z: int = 3, x: int = 4, y: int = 5) -> str:
 async def test_tile_signed_url_serves_bytes(client, stub):
     """A correctly signed URL returns the tile bytes + caching headers."""
     r = await client.get(_signed_tile_url(client, 3, 4, 5))
-    assert r.status == 200
-    assert await r.read() == b"\x89PNG-tile"
+    assert r.status_code == 200
+    assert r.content == b"\x89PNG-tile"
     assert r.headers["Content-Type"] == "image/png"
     assert r.headers["Cache-Control"] == "public, max-age=604800"
     assert stub.calls == [(3, 4, 5)]
@@ -78,14 +78,14 @@ async def test_tile_signed_url_serves_bytes(client, stub):
 async def test_tile_bearer_token_also_authorises(client, stub):
     """A normal authenticated fetch works too (no signature required)."""
     r = await client.get("/api/map/tiles?z=1&x=0&y=1", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert stub.calls == [(1, 0, 1)]
 
 
 async def test_tile_without_signature_is_401(client, stub):
     """No ``exp``/``sig`` and no bearer token → unauthorised."""
     r = await client.get("/api/map/tiles?z=3&x=4&y=5")
-    assert r.status == 401
+    assert r.status_code == 401
     assert stub.calls == []
 
 
@@ -95,7 +95,7 @@ async def test_tile_tampered_signature_is_401(client, stub):
     head, sig = url.rsplit("sig=", 1)
     tampered = f"{head}sig={'A' if sig[0] != 'A' else 'B'}{sig[1:]}"
     r = await client.get(tampered)
-    assert r.status == 401
+    assert r.status_code == 401
     assert stub.calls == []
 
 
@@ -104,7 +104,7 @@ async def test_tile_expired_signature_is_401(client, stub):
     signer = client.app[media_signer_key]
     template = signer.sign(TILE_URL_TEMPLATE, ttl=-60, now=int(time.time()))
     r = await client.get("/" + template.format(z=2, x=1, y=1))
-    assert r.status == 401
+    assert r.status_code == 401
     assert stub.calls == []
 
 
@@ -114,7 +114,7 @@ async def test_tile_signature_for_other_path_is_401(client, stub):
     other = signer.sign("api/media/photo.png", ttl=3600)
     query = other.split("?", 1)[1]
     r = await client.get(f"/api/map/tiles?z=2&x=1&y=1&{query}")
-    assert r.status == 401
+    assert r.status_code == 401
     assert stub.calls == []
 
 
@@ -130,8 +130,8 @@ async def test_tile_signature_for_other_path_is_401(client, stub):
 async def test_tile_bad_coordinates_are_400(client, stub, query):
     """Missing or non-integer coordinates never reach the service."""
     r = await client.get(f"/api/map/tiles?{query}", headers=_auth(client._tok))
-    assert r.status == 400
-    assert (await r.json())["error"]["code"] == "BAD_REQUEST"
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "BAD_REQUEST"
     assert stub.calls == []
 
 
@@ -148,7 +148,7 @@ async def test_tile_out_of_range_coordinates_are_400(make_client):
         f"/api/map/tiles?z={MAX_ZOOM + 1}&x=0&y=0",
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_tile_upstream_failure_is_502(make_client):
@@ -161,8 +161,8 @@ async def test_tile_upstream_failure_is_502(make_client):
         }
     )
     r = await client.get("/api/map/tiles?z=1&x=0&y=0", headers=_auth(client._tok))
-    assert r.status == 502
-    assert (await r.json())["error"]["code"] == "TILE_UNAVAILABLE"
+    assert r.status_code == 502
+    assert r.json()["error"]["code"] == "TILE_UNAVAILABLE"
 
 
 # ── Map config ──────────────────────────────────────────────────────────
@@ -171,8 +171,8 @@ async def test_tile_upstream_failure_is_502(make_client):
 async def test_map_config_returns_signed_relative_template(client):
     """The SPA gets one signed template it can substitute z/x/y into."""
     r = await client.get("/api/map/config", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
 
     url = body["tile_url"]
     assert not url.startswith("/")  # relative — resolves against <base href>
@@ -190,24 +190,24 @@ async def test_map_config_returns_signed_relative_template(client):
 async def test_map_config_signature_verifies(client, stub):
     """The minted signature actually authorises a tile fetch."""
     r = await client.get("/api/map/config", headers=_auth(client._tok))
-    url = (await r.json())["tile_url"]
+    url = r.json()["tile_url"]
 
     tile = await client.get("/" + url.format(z=6, x=7, y=8))
-    assert tile.status == 200
+    assert tile.status_code == 200
 
 
 async def test_map_config_requires_auth(client):
     """Unauthenticated callers get 401 — config is a normal endpoint."""
     r = await client.get("/api/map/config")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_map_config_fails_closed_without_signer(make_client):
     """No signer → 503 rather than an unsigned (unusable) tile URL."""
     client = await make_client({media_signer_key: REMOVE})
     r = await client.get("/api/map/config", headers=_auth(client._tok))
-    assert r.status == 503
-    assert (await r.json())["error"]["code"] == "SIGNER_UNAVAILABLE"
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "SIGNER_UNAVAILABLE"
 
 
 # ── Rate limiting ───────────────────────────────────────────────────────
@@ -227,7 +227,7 @@ async def test_tile_budget_survives_a_full_map_session(client, stub):
 
     for i in range(150):
         r = await client.get(template.format(z=10, x=i, y=i))
-        assert r.status == 200, f"tile #{i + 1} was rejected with {r.status}"
+        assert r.status_code == 200, f"tile #{i + 1} was rejected with {r.status_code}"
 
 
 def test_the_attribution_html_is_built_from_the_shared_text():

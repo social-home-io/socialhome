@@ -10,7 +10,7 @@ GFS without a QR scan. The household:
 3. asks ``POST /gfs/signup-token`` for a single-use token (no body);
 4. registers with exactly what QR pairing sends — nothing new.
 
-Most tests run against the REAL GFS app (real SQLite, real aiohttp), so the
+Most tests run against the REAL GFS app (real SQLite, real HTTP), so the
 token, the signature and the auto-accept policy are checked by the code that
 runs in production.
 """
@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import socket
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
+from wirehawk import ConnectError
+from wirehawk.client import AsyncClient
 
 from socialhome.capabilities_sig import CAPS_SIG_SUITE_ED25519, sign_capabilities
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -29,12 +29,15 @@ from socialhome.db.database import AsyncDatabase
 from socialhome.global_server.app_keys import gfs_admin_repo_key, gfs_fed_repo_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.services import gfs_connection_service
 from socialhome.services.gfs_connection_service import (
     GfsConnectionService,
     GfsSignupError,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 
 #: The id the household key derives (the GFS refuses any other).
 ALPHA_ID = derive_instance_id(bytes.fromhex("aa" * 32))
@@ -62,10 +65,10 @@ QR_REGISTER_FIELDS = {
 
 
 class _Recorder:
-    """Delegating aiohttp session that records every request the household
+    """Delegating client that records every request the household
     makes (method, path, JSON body)."""
 
-    def __init__(self, session: aiohttp.ClientSession) -> None:
+    def __init__(self, session: AsyncClient) -> None:
         self._s = session
         self.calls: list[tuple[str, str, object]] = []
 
@@ -76,6 +79,10 @@ class _Recorder:
     def post(self, url, **kw):
         self.calls.append(("POST", str(url), kw.get("json")))
         return self._s.post(url, **kw)
+
+    def stream(self, method, url, **kw):
+        self.calls.append((method, str(url), kw.get("json")))
+        return self._s.stream(method, url, **kw)
 
 
 @pytest.fixture
@@ -105,22 +112,24 @@ async def _gfs(tmp_dir, *, open_signup: bool):
         open_signup=open_signup,
     )
     (tmp_dir / "gfs").mkdir(exist_ok=True)
-    return TestClient(TestServer(create_gfs_app(cfg), host="127.0.0.1", port=port))
+    return AsyncTestClient(
+        AsyncTestServer(create_gfs_app(cfg), host="127.0.0.1", port=port)
+    )
 
 
-def _url(tc: TestClient) -> str:
-    return str(tc.make_url("")).rstrip("/")
+def _url(tc: AsyncTestClient) -> str:
+    return tc.server.base_url
 
 
 async def test_open_signup_pairs_with_the_real_gfs(tmp_dir, repo):
-    async with await _gfs(tmp_dir, open_signup=True) as tc:
-        rec = _Recorder(tc.session)
+    async with await _gfs(tmp_dir, open_signup=True) as tc, new_client() as http:
+        rec = _Recorder(http)
         svc = GfsConnectionService(repo, http_client=rec)  # type: ignore[arg-type]
         conn = await svc.pair_open_signup(_url(tc), **OWN)
 
         assert conn.status == "active"
         assert conn.inbox_url == _url(tc)
-        info = await (await tc.get("/gfs/info")).json()
+        info = (await tc.get("/gfs/info")).json()
         assert conn.display_name == info["server_name"]
         # Pinned exactly as the QR flow pins it: the key from /gfs/info.
         assert conn.public_key == info["public_key"]
@@ -152,16 +161,16 @@ async def test_open_signup_pairs_with_the_real_gfs(tmp_dir, repo):
 
 
 async def test_open_signup_is_pending_when_the_gfs_wants_approval(tmp_dir, repo):
-    async with await _gfs(tmp_dir, open_signup=True) as tc:
+    async with await _gfs(tmp_dir, open_signup=True) as tc, new_client() as http:
         await tc.server.app[gfs_admin_repo_key].set_config("auto_accept_clients", "0")
-        svc = GfsConnectionService(repo, http_client=tc.session)
+        svc = GfsConnectionService(repo, http_client=http)
         conn = await svc.pair_open_signup(_url(tc), **OWN)
         assert conn.status == "pending"
 
 
 async def test_open_signup_refused_when_the_gfs_does_not_offer_it(tmp_dir, repo):
-    async with await _gfs(tmp_dir, open_signup=False) as tc:
-        rec = _Recorder(tc.session)
+    async with await _gfs(tmp_dir, open_signup=False) as tc, new_client() as http:
+        rec = _Recorder(http)
         svc = GfsConnectionService(repo, http_client=rec)  # type: ignore[arg-type]
         with pytest.raises(GfsSignupError) as exc:
             await svc.pair_open_signup(_url(tc), **OWN)
@@ -173,8 +182,8 @@ async def test_open_signup_refused_when_the_gfs_does_not_offer_it(tmp_dir, repo)
 
 
 async def test_open_signup_refused_when_already_connected(tmp_dir, repo):
-    async with await _gfs(tmp_dir, open_signup=True) as tc:
-        svc = GfsConnectionService(repo, http_client=tc.session)
+    async with await _gfs(tmp_dir, open_signup=True) as tc, new_client() as http:
+        svc = GfsConnectionService(repo, http_client=http)
         await svc.pair_open_signup(_url(tc), **OWN)
         with pytest.raises(GfsSignupError) as exc:
             await svc.pair_open_signup(_url(tc) + "/", **OWN)
@@ -184,29 +193,14 @@ async def test_open_signup_refused_when_already_connected(tmp_dir, repo):
 # ─── Stubbed GFS answers (the shapes the real one can't produce) ─────────
 
 
-class _Resp:
+class _Resp(FakeResponse):
     def __init__(
         self, status: int, body: object = None, headers: dict | None = None
     ) -> None:
-        self.status = status
-        self._body = body if body is not None else {}
-        self.headers = headers or {}
-        self.content = self
-
-    async def read(self, n: int = -1) -> bytes:
-        return b""
-
-    async def json(self):
-        return self._body
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
+        super().__init__(status, json=body if body is not None else {}, headers=headers)
 
 
-class _Stub:
+class _Stub(StreamFromVerbs):
     """Answers by path; an ``Exception`` value is raised instead, and a
     ``list`` answers its items in turn (one per request)."""
 
@@ -316,7 +310,7 @@ async def test_signup_token_without_a_token_is_refused(repo):
 
 
 async def test_unreachable_gfs(repo):
-    stub = _Stub({"/gfs/info": aiohttp.ClientConnectionError("down")})
+    stub = _Stub({"/gfs/info": ConnectError("down")})
     assert await _reason(repo, stub) == "unreachable"
 
 
@@ -329,7 +323,7 @@ async def test_token_request_unreachable(repo):
     stub = _Stub(
         {
             "/gfs/info": _Resp(200, _info({"open_signup": True})),
-            "/gfs/signup-token": aiohttp.ClientConnectionError("reset"),
+            "/gfs/signup-token": ConnectError("reset"),
         }
     )
     assert await _reason(repo, stub) == "unreachable"

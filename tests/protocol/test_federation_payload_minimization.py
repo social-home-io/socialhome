@@ -28,22 +28,17 @@ from socialhome.repositories import (
     SqliteFederationRepo,
     SqliteOutboxRepo,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 pytestmark = pytest.mark.security
 
 
-class _Resp:
-    def __init__(self):
-        self.status = 200
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
+class _Resp(FakeResponse):
+    def __init__(self) -> None:
+        super().__init__(200)
 
 
-class _Capture:
+class _Capture(StreamFromVerbs):
     def __init__(self):
         self.bodies: list[dict] = []
 

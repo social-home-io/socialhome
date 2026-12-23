@@ -11,10 +11,11 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import aiohttp
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from wirehawk import web
+from wirehawk.client import AsyncClient
+from wirehawk.exceptions import ConnectError
+from wirehawk.testing import make_mocked_async_request
 
 from socialhome import __version__
 from socialhome import app_keys as K
@@ -88,6 +89,7 @@ from socialhome.services.dm_service import DmService
 from socialhome.services.gfs_relay_inbound import GfsRelayInbound
 from socialhome.services.gfs_route_discovery_service import GfsRouteDiscoveryService
 from socialhome.services.space_media_wanted import SpaceMediaWanted
+from tests.http_harness import AsyncTestClient
 
 
 @pytest.fixture
@@ -103,7 +105,7 @@ async def cfg(tmp_dir):
 
 
 async def test_create_app_returns_application(cfg):
-    """create_app() returns an aiohttp.web.Application instance."""
+    """create_app() returns a wirehawk ``web.Application``."""
     app = create_app(cfg)
     assert isinstance(app, web.Application)
 
@@ -111,8 +113,7 @@ async def test_create_app_returns_application(cfg):
 async def test_create_app_has_routes(cfg):
     """create_app() registers at least the /healthz and /api/* routes."""
     app = create_app(cfg)
-    resource_names = [r.canonical for r in app.router.resources()]
-    assert "/healthz" in resource_names
+    assert "/healthz" in {route.path for route in app.router}
 
 
 async def test_create_app_stores_config(cfg):
@@ -133,14 +134,12 @@ async def test_person_summaries_name_authors_from_the_public_follows(cfg):
     assert app[K.moment_public_service_key]._follows is follows
 
 
-async def test_create_app_pins_client_max_size_to_the_json_cap(cfg):
-    """``client_max_size`` is the ceiling for every whole-body read
-    (``request.read()/json()/post()`` and, since aiohttp 3.13.3,
-    ``BodyPartReader.read()``). It is pinned explicitly so nobody widens it
-    for one route — routes taking larger bodies stream through
-    ``read_body_capped`` / ``read_part_capped`` instead."""
+async def test_create_app_pins_the_body_ceiling_to_the_json_cap(cfg):
+    """The server's ``max_body_size`` bounds every body read. It is pinned
+    explicitly so nobody widens it for one route — routes taking larger
+    bodies raise it for their own request (``raise_body_ceiling``)."""
     app = create_app(cfg)
-    assert app._client_max_size == DEFAULT_JSON_MAX_BYTES == 1 * 1024 * 1024
+    assert app.config.limits.max_body_size == DEFAULT_JSON_MAX_BYTES == 1 * 1024 * 1024
 
 
 async def test_a_held_seed_alone_is_no_roster_authority(tmp_dir):
@@ -161,7 +160,7 @@ async def test_a_held_seed_alone_is_no_roster_authority(tmp_dir):
     )
     app = create_app(cfg)
     seed = b"\x51" * 32
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         spaces = app[K.space_repo_key]
         await app[K.db_key].enqueue(
             "INSERT INTO users(username, user_id, display_name)"
@@ -221,9 +220,9 @@ async def test_startup_hook_runs_without_error(tmp_dir):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         resp = await tc.get("/healthz")
-        assert resp.status == 200
+        assert resp.status_code == 200
         # ensure_instance_identity ran — row exists, instance_id is in app dict.
         from socialhome.app_keys import instance_id_key
 
@@ -251,7 +250,7 @@ async def test_startup_steps_protected_accounts_out_after_every_gate(
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         # It runs among the background startup steps (final review N4).
         await app[startup_announcer_key].wait()
     assert len(gates_seen) == 1
@@ -259,7 +258,7 @@ async def test_startup_steps_protected_accounts_out_after_every_gate(
 
 
 async def test_shared_http_session_lifecycle(tmp_dir):
-    """A single aiohttp.ClientSession is created at startup and closed on cleanup."""
+    """A single shared HTTP client is created at startup and closed on cleanup."""
     from socialhome.app_keys import http_session_key
 
     cfg = Config(
@@ -270,14 +269,15 @@ async def test_shared_http_session_lifecycle(tmp_dir):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await tc.get("/healthz")
         session = app[http_session_key]
         assert session is not None
-        assert session.closed is False
+        assert session.is_closed is False
+        assert session.config.trust_env is False
 
     # After the TestClient context exits, cleanup hooks have run.
-    assert session.closed is True
+    assert session.is_closed is True
 
 
 async def test_cleanup_stops_the_routed_handler(tmp_dir):
@@ -296,7 +296,7 @@ async def test_cleanup_stops_the_routed_handler(tmp_dir):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await tc.get("/healthz")
         handler = app[federation_service_key]._routed_handler
         assert handler is not None
@@ -335,7 +335,7 @@ async def test_cleanup_stops_the_sync_status_while_the_database_is_up(
     )
     app = create_app(cfg)
     app_ref.append(app)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await tc.get("/healthz")
         assert stopped == []
     assert stopped == [1]
@@ -379,7 +379,7 @@ async def test_cleanup_ends_sync_work_before_the_database_closes(tmp_dir, monkey
     )
     app = create_app(cfg)
     app_ref.append(app)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await tc.get("/healthz")
     # Pages close while the federation stack they send over is up (closed,
     # they start nothing more); then the federation service and the
@@ -399,7 +399,7 @@ async def test_sync_pages_wire_the_verified_member_fetch(tmp_dir):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         pages = app[K.sync_page_service_key]
         scheduler = app[K.space_sync_scheduler_key]
         assert scheduler._host_silent == pages.host_silent
@@ -434,7 +434,7 @@ async def test_cleanup_publishes_queued_highlight_events(tmp_dir, monkeypatch):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await tc.get("/healthz")
         assert stopped == []
     assert stopped == [15.0]
@@ -480,7 +480,7 @@ async def test_app_federation_service_wired_into_app(tmp_dir):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         # 1. Service is registered under its key.
         app_fed = app[app_federation_service_key]
         assert isinstance(app_fed, AppFederationService)
@@ -530,9 +530,9 @@ async def test_federation_service_ice_servers_carry_hmac_credentials(tmp_dir):
     app = create_app(cfg)
     # ``_wire_federation_stack`` runs from the startup hook, not
     # ``create_app``, so the service only exists once the app is started.
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         resp = await tc.get("/healthz")
-        assert resp.status == 200
+        assert resp.status_code == 200
         fed = app[federation_service_key]
 
     turn = [
@@ -561,9 +561,9 @@ async def test_standalone_boot_releases_the_ice_prime_gate(tmp_dir):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         resp = await tc.get("/healthz")
-        assert resp.status == 200
+        assert resp.status_code == 200
         transport = app[federation_transport_key]
         assert transport._ice_primed.is_set(), (
             "standalone boot left the ICE-prime gate closed"
@@ -573,7 +573,7 @@ async def test_standalone_boot_releases_the_ice_prime_gate(tmp_dir):
 async def test_a_peer_that_never_answers_does_not_delay_listening(tmp_dir, monkeypatch):
     """Regression: startup awaited the capabilities announcement (one
     federation send per confirmed peer, RTC offer + inbox POST at 10 s
-    each) before aiohttp opened the listen port, so a restarted household
+    each) before the listen port was opened, so a restarted household
     stayed unreachable for tens of seconds while a paired home was slow.
     The announcement now runs in the background; the site starts at once.
     """
@@ -596,11 +596,11 @@ async def test_a_peer_that_never_answers_does_not_delay_listening(tmp_dir, monke
         log_level="WARNING",
     )
     app = create_app(cfg)
-    client = TestClient(TestServer(app))
-    await asyncio.wait_for(client.start_server(), timeout=10.0)
+    client = AsyncTestClient(app)
+    await asyncio.wait_for(client.start(), timeout=10.0)
     try:
         resp = await client.get("/healthz")
-        assert resp.status == 200
+        assert resp.status_code == 200
         await asyncio.wait_for(announcing.wait(), timeout=5.0)
     finally:
         await asyncio.wait_for(client.close(), timeout=10.0)
@@ -628,11 +628,11 @@ async def test_the_protection_reconcile_does_not_delay_listening(tmp_dir, monkey
         mode="standalone",
         log_level="WARNING",
     )
-    client = TestClient(TestServer(create_app(cfg)))
-    await asyncio.wait_for(client.start_server(), timeout=10.0)
+    client = AsyncTestClient(create_app(cfg))
+    await asyncio.wait_for(client.start(), timeout=10.0)
     try:
         resp = await client.get("/healthz")
-        assert resp.status == 200
+        assert resp.status_code == 200
         await asyncio.wait_for(reconciling.wait(), timeout=5.0)
     finally:
         await asyncio.wait_for(client.close(), timeout=10.0)
@@ -668,7 +668,7 @@ async def test_gfs_connect_hook_heals_the_space_pins(tmp_dir):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         on_connected = app[gfs_ws_supervisor_key]._on_connected
         assert on_connected is not None
         with patch.object(
@@ -894,14 +894,14 @@ async def test_gfs_publishes_ride_a_cookie_less_session(tmp_dir):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await tc.get("/healthz")
         publish = app[gfs_connection_service_key].publish_client()
         assert publish is not None
         assert publish is not app[http_session_key]
-        assert isinstance(publish.cookie_jar, aiohttp.DummyCookieJar)
-        assert publish.closed is False
-    assert publish.closed is True
+        assert publish.config.cookie_jar is False
+        assert publish.is_closed is False
+    assert publish.is_closed is True
 
 
 async def test_gfs_sends_reach_every_server_on_the_owners_list(tmp_dir):
@@ -1071,7 +1071,7 @@ async def test_a_gfs_connect_triggers_a_route_discovery_round(cfg, monkeypatch):
     )
 
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         sched = app[gfs_route_discovery_scheduler_key]
         assert isinstance(sched, GfsRouteDiscoveryScheduler)
         calls: list[None] = []
@@ -1088,7 +1088,7 @@ async def test_pairing_gfs_reach_is_wired_with_our_keywrap_key(cfg):
     key-wrap key + binding signature (never a fresh key) and to hand a
     freshly confirmed pair to route discovery."""
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         reach = app[K.federation_service_key]._pairing._gfs_reach
         assert isinstance(reach, PairingGfsReach)
         fields = reach.own_keywrap_fields()
@@ -1138,17 +1138,15 @@ async def test_enabled_dashboard_listens_after_startup_and_stops_on_cleanup(
     cfg = _dashboard_cfg(tmp_dir)
     await _seed_enabled_dashboard(cfg.db_path, port)
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         assert app[K.dashboard_server_key].running_port == port
-        async with (
-            aiohttp.ClientSession() as session,
-            session.get(f"http://127.0.0.1:{port}/healthz") as resp,
-        ):
-            assert resp.status == 200
-            assert await resp.text() == "ok"
+        async with AsyncClient(trust_env=False) as session:
+            resp = await session.get(f"http://127.0.0.1:{port}/healthz")
+            assert resp.status_code == 200
+            assert resp.text == "ok"
     assert app[K.dashboard_server_key].running_port is None
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(aiohttp.ClientConnectionError):
+    async with AsyncClient(trust_env=False) as session:
+        with pytest.raises(ConnectError):
             await session.get(f"http://127.0.0.1:{port}/healthz")
 
 
@@ -1164,7 +1162,7 @@ async def test_enabled_dashboard_is_announced_and_withdrawn(tmp_dir):
         patch.object(DisplayAdvertiser, "withdraw", AsyncMock()) as withdraw,
     ):
         app = create_app(cfg)
-        async with TestClient(TestServer(app)):
+        async with AsyncTestClient(app):
             advertiser = app[K.dashboard_server_key]._advertiser
             assert isinstance(advertiser, DisplayAdvertiser)
             # Derived from the secret seed, never from the public instance id.
@@ -1185,7 +1183,7 @@ async def test_dashboard_without_mdns_capability_has_no_advertiser(tmp_dir):
 
 async def test_disabled_dashboard_does_not_listen(tmp_dir):
     app = create_app(_dashboard_cfg(tmp_dir))
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         assert app[K.dashboard_server_key].running_port is None
 
 
@@ -1198,26 +1196,15 @@ async def test_busy_dashboard_port_does_not_stop_the_main_app(tmp_dir, caplog):
         await _seed_enabled_dashboard(cfg.db_path, port)
         app = create_app(cfg)
         with caplog.at_level(logging.WARNING):
-            async with TestClient(TestServer(app)) as tc:
+            async with AsyncTestClient(app) as tc:
                 resp = await tc.get("/healthz")
-                assert resp.status == 200
+                assert resp.status_code == 200
                 assert app[K.dashboard_server_key].running_port is None
     assert "household dashboard" in caplog.text
 
 
-class _PeerTransport:
-    def __init__(self, ip: str) -> None:
-        self._ip = ip
-
-    def get_extra_info(self, name: str, default=None):
-        return (self._ip, 1234) if name == "peername" else default
-
-    def is_closing(self) -> bool:
-        return False
-
-
 async def _signed_get(mw, path: str, ip: str) -> int:
-    request = make_mocked_request("GET", path, transport=_PeerTransport(ip))
+    request = make_mocked_async_request("GET", path, remote=ip)
     request[USER_KEY] = type("Ctx", (), {"user_id": SIGNED_URL_PRINCIPAL})()
 
     async def handler(_req):
@@ -1254,7 +1241,7 @@ async def test_signed_media_gets_have_their_own_per_client_limit(path, tmp_path)
 
 
 async def _admin_call(mw, method: str, path: str) -> int:
-    request = make_mocked_request(method, path)
+    request = make_mocked_async_request(method, path)
     request[USER_KEY] = type("Ctx", (), {"user_id": "admin-1"})()
 
     async def handler(_req):
@@ -1364,7 +1351,7 @@ async def test_space_media_wanted_is_wired_both_ways(cfg):
     """v_92: the media route's requester sits under its key, the provider
     answers ``SPACE_MEDIA_WANTED``, and the v_87 refill bridge is gone."""
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         assert isinstance(app[K.space_media_wanted_key], SpaceMediaWanted)
         registry = app[K.federation_service_key]._event_registry
         assert registry.handler_count(FederationEventType.SPACE_MEDIA_WANTED) == 1
@@ -1381,7 +1368,7 @@ async def test_a_host_that_missed_a_members_picture_asks_for_it_without_a_view(
     The file check finds the row's picture missing and sends d's household
     one ``SPACE_MEDIA_WANTED`` — no view involved."""
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         db = app[K.db_key]
         fed = app[K.federation_service_key]
         own = fed._own_instance_id
@@ -1515,7 +1502,7 @@ async def test_the_boot_row_marks_are_taken_before_any_inbound_starts(
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         pass
     assert order[0] == "marks"
     assert {"mailboxes", "gfs-ws"} <= set(order)
@@ -1540,7 +1527,7 @@ async def test_a_failed_boot_marks_read_sets_none(tmp_dir, monkeypatch):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         assert app[space_sync_scheduler_key]._row_marks is None
 
 
@@ -1557,7 +1544,7 @@ def _mw(tmp_path, capabilities=frozenset()):
 
 
 async def _user_req(mw, method: str, path: str, user_id: str = "u1") -> int:
-    request = make_mocked_request(method, path, transport=_PeerTransport("10.0.0.1"))
+    request = make_mocked_async_request(method, path, remote="10.0.0.1")
     request[USER_KEY] = type("Ctx", (), {"user_id": user_id})()
 
     async def handler(_req):
@@ -1616,9 +1603,7 @@ async def _ingress_signed_get(mw, path: str, ip: str, user_id: str | None) -> in
     headers = {"X-Hass-Source": "core.ingress"}
     if user_id is not None:
         headers["X-Remote-User-Id"] = user_id
-    request = make_mocked_request(
-        "GET", path, headers=headers, transport=_PeerTransport(ip)
-    )
+    request = make_mocked_async_request("GET", path, headers=headers, remote=ip)
     request[USER_KEY] = type("Ctx", (), {"user_id": SIGNED_URL_PRINCIPAL})()
 
     async def handler(_req):

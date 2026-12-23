@@ -36,14 +36,14 @@ async def test_an_admin_declines_every_gfs_request_at_once(seeded):  # noqa: F81
     r = await client.post(
         f"/api/spaces/{sid}/join-requests", json={"message": "hi"}, headers=hdr["guest"]
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     (local,) = [x for x in await _pending(client, sid) if not x.startswith("g")]
 
     r = await client.post(
         f"/api/spaces/{sid}/gfs-join-requests/decline", headers=hdr["owner"]
     )
-    assert r.status == 200, await r.text()
-    assert await r.json() == {"declined": 3}
+    assert r.status_code == 200, r.text
+    assert r.json() == {"declined": 3}
     assert await _pending(client, sid) == [local]
 
 
@@ -54,7 +54,7 @@ async def test_a_non_admin_cannot(seeded):  # noqa: F811
     r = await client.post(
         f"/api/spaces/{sid}/gfs-join-requests/decline", headers=hdr["guest"]
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert await _pending(client, sid) == ["g1"]
     await _forbidden(
         await client.post(

@@ -1,5 +1,5 @@
 """Household mailbox helpers: key derivation, and register + claim end to
-end against the real GFS app (real SQLite, real aiohttp server)."""
+end against the real GFS app (real SQLite, real HTTP server)."""
 
 from __future__ import annotations
 
@@ -8,11 +8,8 @@ import contextlib
 import logging
 import time
 
-import aiohttp
-import nbjson
 import pytest
-from aiohttp.client_reqrep import ConnectionKey
-from aiohttp.test_utils import TestServer
+from wirehawk import ConnectError, TLSError
 
 from socialhome import privacy_pass as pp
 from socialhome.crypto import (
@@ -63,6 +60,9 @@ from socialhome.global_server.config import EnvelopeMailboxConfig, GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.routes.ws import WS_CLOSE_AUTH_FAILED
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
+from tests.http_fakes import FakeResponse
+from tests.http_harness import AsyncTestServer
 
 ROOT = bytes(range(32))
 GFS_ID = "gfs-node-a"
@@ -147,6 +147,10 @@ def test_register_body_carries_the_suite_tag():
     assert body["sig_suite"] == "ed25519"
 
 
+#: The type a raw request body is sent with.
+_OCTETS = {"Content-Type": "application/octet-stream"}
+
+
 # ── End to end against the GFS app ───────────────────────────────────────
 
 
@@ -162,18 +166,18 @@ async def gfs(tmp_dir):
         cluster_node_id=GFS_ID,
         cluster_peers=(),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
-    async with aiohttp.ClientSession() as session:
-        url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(create_gfs_app(cfg))
+    await server.start()
+    async with new_client() as session:
+        url = server.base_url
         yield server, session, url, await _ticket_cache(server.app, session, url)
     await server.close()
 
 
 async def _gfs_pk(session, url) -> str:
     """The GFS public key, as the household pinned it when it registered."""
-    async with session.get(url + "/gfs/info") as resp:
-        return (await resp.json())["public_key"]
+    resp = await session.get(url + "/gfs/info")
+    return resp.json()["public_key"]
 
 
 async def _issuer(session, url) -> TicketIssuer:
@@ -254,20 +258,20 @@ async def test_register_claim_and_receive_queued_and_live_frames(gfs):
 
     size = min(VALID_SEALED_LENGTHS)
     media = build_relay_media_body(keys.mailbox_id, bytes([7]) * size)
-    async with session.post(
+    resp = await session.post(
         url + "/gfs/envelope", json={"to_instance": keys.mailbox_id, "sealed": SEALED}
-    ) as resp:
-        assert resp.status == 202
-    async with session.post(url + "/gfs/envelope", data=media) as resp:
-        assert resp.status == 202
+    )
+    assert resp.status_code == 202
+    resp = await session.post(url + "/gfs/envelope", content=media, headers=_OCTETS)
+    assert resp.status_code == 202
     await _settle(server.app)
 
     async with MailboxClaim(session, url, keys, GFS_ID) as claim:
         assert await claim.receive(timeout=5) == {"type": "envelope", "sealed": SEALED}
         assert await claim.receive(timeout=5) == media
         live = build_relay_media_body(keys.mailbox_id, bytes([9]) * size)
-        async with session.post(url + "/gfs/envelope", data=live) as resp:
-            assert resp.status == 202
+        resp = await session.post(url + "/gfs/envelope", content=live, headers=_OCTETS)
+        assert resp.status_code == 202
         assert await claim.receive(timeout=5) == live
     box = await server.app[gfs_mailbox_repo_key].get(keys.mailbox_id)
     assert box is not None and box.last_claim_at is not None
@@ -308,10 +312,10 @@ async def test_iterating_a_claim_ends_when_the_server_closes(gfs):
     server, session, url, tickets = gfs
     keys = derive_mailbox_keys(ROOT, GFS_ID, 853190)
     await register_mailbox(session, url, keys, GFS_ID, tickets=tickets)
-    async with session.post(
+    resp = await session.post(
         url + "/gfs/envelope", json={"to_instance": keys.mailbox_id, "sealed": SEALED}
-    ) as resp:
-        assert resp.status == 202
+    )
+    assert resp.status_code == 202
     await _settle(server.app)
     frames = []
     async with MailboxClaim(session, url, keys, GFS_ID) as claim:
@@ -338,11 +342,11 @@ async def test_a_household_pinned_to_an_alias_registers_and_claims(tmp_dir):
         cluster_node_id="gfs-new",
         cluster_peers=(),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
+    server = AsyncTestServer(create_gfs_app(cfg))
+    await server.start()
     try:
-        async with aiohttp.ClientSession() as session:
-            url = str(server.make_url("")).rstrip("/")
+        async with new_client() as session:
+            url = server.base_url
             tickets = await _ticket_cache(server.app, session, url)
             keys = derive_mailbox_keys(ROOT, GFS_ID, 549970)
             await register_mailbox(session, url, keys, GFS_ID, tickets=tickets)
@@ -403,11 +407,11 @@ async def test_tickets_under_a_retired_key_are_dropped_without_a_fetch(tmp_dir):
     tickets and fails — it never fetches right away (an identified fetch
     right after an anonymous register would tie the two together)."""
     calls: list[int] = []
-    server = TestServer(create_gfs_app(_gfs_config(tmp_dir)))
-    await server.start_server()
+    server = AsyncTestServer(create_gfs_app(_gfs_config(tmp_dir)))
+    await server.start()
     try:
-        async with aiohttp.ClientSession() as session:
-            url = str(server.make_url("")).rstrip("/")
+        async with new_client() as session:
+            url = server.base_url
             tickets = await _ticket_cache(server.app, session, url, calls=calls)
             assert calls == [4]
             svc = server.app[gfs_mailbox_tickets_key]
@@ -471,11 +475,11 @@ async def test_the_daily_batch_is_bounded_per_household(tmp_dir):
         cluster_peers=(),
         envelope_mailbox=EnvelopeMailboxConfig(mailbox_tickets_per_day=3),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
+    server = AsyncTestServer(create_gfs_app(cfg))
+    await server.start()
     try:
-        async with aiohttp.ClientSession() as session:
-            url = str(server.make_url("")).rstrip("/")
+        async with new_client() as session:
+            url = server.base_url
             tickets = await _ticket_cache(
                 server.app, session, url, batch=8, prefetch=False
             )
@@ -699,36 +703,30 @@ async def test_reregistering_an_existing_mailbox_spends_no_ticket(gfs):
     assert len(tickets) == 3  # no ticket shown for a mailbox that exists
 
 
-class _Resp:
-    def __init__(self, status: int, body: dict) -> None:
-        self.status = status
-        self._body = body
-
-    async def read(self) -> bytes:
-        return nbjson.dumps(self._body)
-
-
 class _FlakySession:
     """Answers ``ticket_required`` to the ticketless try, then can't
     connect: the ticketed request never reaches the GFS."""
 
-    def __init__(self) -> None:
+    def __init__(self, error: Exception | None = None) -> None:
         self.bodies: list[dict] = []
+        self.error = error or ConnectError("refused")
 
-    @contextlib.asynccontextmanager
     async def post(self, url, *, json, timeout):
         self.bodies.append(json)
         if "ticket" not in json:
-            yield _Resp(403, {"error": "ticket_required"})
-            return
-        raise aiohttp.ClientConnectorError(
-            ConnectionKey("gfs.test", 443, True, True, None, None, None),
-            OSError(111, "refused"),
-        )
-        yield  # pragma: no cover
+            return FakeResponse(403, json={"error": "ticket_required"})
+        raise self.error
 
 
-async def test_a_ticket_that_never_reached_the_gfs_is_put_back():
+@pytest.mark.parametrize(
+    "error",
+    [ConnectError("refused"), TLSError("certificate verify failed")],
+    ids=["connect", "tls"],
+)
+async def test_a_ticket_that_never_reached_the_gfs_is_put_back(error):
+    """No connection, or a TLS handshake that failed before any byte of
+    the request was sent: the GFS never saw the ticket, so it is kept.
+    (``TLSError`` is not a ``ConnectError``.)"""
     issuer, key = _local_issuer()
 
     async def anon_view() -> TicketIssuer:
@@ -738,9 +736,9 @@ async def test_a_ticket_that_never_reached_the_gfs_is_put_back():
     await guard.refresh()
     cache = MailboxTicketCache(None, batch=4, guard=guard)  # type: ignore[arg-type]
     cache._tickets = [_local_ticket(issuer, key)]
-    session = _FlakySession()
+    session = _FlakySession(error)
     keys = derive_mailbox_keys(ROOT, GFS_ID, 381300)
-    with pytest.raises(aiohttp.ClientConnectorError):
+    with pytest.raises(type(error)):
         await register_mailbox(
             session,  # type: ignore[arg-type]
             "https://gfs.test",
@@ -835,7 +833,7 @@ async def test_the_anonymous_view_refreshes_on_a_jittered_schedule():
     async def anon_view() -> TicketIssuer:
         reads.append(1)
         if len(reads) == 1:
-            raise aiohttp.ClientConnectionError("down")
+            raise ConnectError("down")
         return issuer
 
     class _Rng:
@@ -859,7 +857,7 @@ async def test_a_network_error_while_fetching_is_a_ticket_error():
 
     guard = TicketKeyGuard(anon_view)
     await guard.refresh()
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         with pytest.raises(MailboxTicketError) as err:
             await fetch_tickets(
                 session,
@@ -881,7 +879,7 @@ async def test_the_refill_loop_survives_an_outage():
     async def fetch(count: int) -> list[bytes]:
         calls.append(count)
         if len(calls) == 1:
-            raise aiohttp.ClientConnectionError("down")
+            raise ConnectError("down")
         if len(calls) == 2:
             raise TimeoutError
         return [_local_ticket(issuer, key)] * count
@@ -965,11 +963,11 @@ async def test_unregister_mailbox_is_false_on_a_gfs_without_the_route(tmp_dir):
         cluster_peers=(),
         envelope_mailbox=EnvelopeMailboxConfig(enabled=False),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
+    server = AsyncTestServer(create_gfs_app(cfg))
+    await server.start()
     try:
-        async with aiohttp.ClientSession() as session:
-            url = str(server.make_url("")).rstrip("/")
+        async with new_client() as session:
+            url = server.base_url
             keys = derive_mailbox_keys(ROOT, GFS_ID, 553390)
             assert await unregister_mailbox(session, url, keys, GFS_ID) is False
     finally:
@@ -979,20 +977,13 @@ async def test_unregister_mailbox_is_false_on_a_gfs_without_the_route(tmp_dir):
 class _DeadSession:
     """Can't connect at all."""
 
-    @contextlib.asynccontextmanager
     async def post(self, url, *, json, timeout):
-        raise aiohttp.ClientConnectorError(
-            ConnectionKey("gfs.test", 443, True, True, None, None, None),
-            OSError(111, "refused"),
-        )
-        yield  # pragma: no cover
+        raise ConnectError("refused")
 
 
 class _SlowSession:
-    @contextlib.asynccontextmanager
     async def post(self, url, *, json, timeout):
         raise TimeoutError
-        yield  # pragma: no cover
 
 
 @pytest.mark.parametrize("session", [_DeadSession(), _SlowSession()])
@@ -1007,3 +998,26 @@ async def test_unregister_mailbox_is_false_on_a_network_fault(session):
         )
         is False
     )
+
+
+async def test_the_claim_socket_waits_half_a_heartbeat_for_the_pong():
+    """A dead peer has half a heartbeat to answer a ping."""
+    configs: list = []
+
+    class _Recording:
+        async def websocket(self, url, *, config=None, **_kw):
+            configs.append(config)
+            raise ConnectError("down")
+
+    keys = derive_mailbox_keys(ROOT, GFS_ID, 381300)
+    with pytest.raises(ConnectError):
+        async with MailboxClaim(
+            _Recording(),  # type: ignore[arg-type]
+            "https://gfs.test",
+            keys,
+            GFS_ID,
+            heartbeat=24.0,
+        ):
+            pass
+    (config,) = configs
+    assert (config.ping_interval, config.ping_timeout) == (24.0, 12.0)

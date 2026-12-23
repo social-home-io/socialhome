@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..domain.federation import InstanceSource, PairingStatus
@@ -133,10 +133,7 @@ class PublicSpaceJoinRequestView(BaseView):
         if ctx is None or ctx.user_id is None:
             return web.json_response({"error": "unauthenticated"}, status=401)
         space_id = self.match("space_id")
-        try:
-            body = await self.request.json()
-        except ValueError:
-            body = {}
+        body = await self.optional_body()
         host_instance_id = body.get("host_instance_id")
         if not host_instance_id:
             return web.json_response(
@@ -206,7 +203,7 @@ async def _unconnected_default_gfs(app: web.Application) -> str:
     url = str(app[K.config_key].gfs_default_url or "").rstrip("/")
     if not url:
         return ""
-    gfs = app.get(K.gfs_connection_service_key)
+    gfs = app.state.get(K.gfs_connection_service_key)
     if gfs is not None:
         for conn in await gfs.list_connections():
             if conn.inbox_url.rstrip("/") == url:
@@ -280,10 +277,7 @@ class PublicSpaceBlockInstanceView(BaseView):
         if not ctx.is_admin:
             return web.json_response({"error": "admin_only"}, status=403)
         instance_id = self.match("instance_id")
-        try:
-            data = await self.request.json()
-        except ValueError:
-            data = {}
+        data = await self.optional_body()
         discovery = self.svc(K.public_space_discovery_key)
         await discovery._repo.block_instance(
             instance_id,

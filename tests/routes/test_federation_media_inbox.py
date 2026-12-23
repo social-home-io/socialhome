@@ -18,11 +18,9 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
-import aiohttp
 import nbjson
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from wirehawk import web
 
 from socialhome.app_keys import (
     federation_repo_key,
@@ -56,6 +54,7 @@ from socialhome.routes.federation import (
     MEDIA_INBOX_RATE_LIMIT,
     MEDIA_INBOX_RATE_WINDOW_S,
 )
+from tests.http_harness import AsyncTestClient, mime
 
 URL = "/federation/inbox/wh-media"
 OCTET = {"Content-Type": "application/octet-stream"}
@@ -140,7 +139,7 @@ def _dispatch():
 
 
 async def _post(client, body: bytes, url: str = URL):
-    return await client.post(url, data=body, headers=OCTET)
+    return await client.post(url, content=body, headers=OCTET)
 
 
 async def test_a_binary_frame_is_validated_and_dispatched(client, env):
@@ -148,10 +147,10 @@ async def test_a_binary_frame_is_validated_and_dispatched(client, env):
     header, sealed = _frame(env, raw=raw)
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, sealed))
-    assert r.status == 200
+    assert r.status_code == 200
     # I3: a validated binary body is answered with the receipt proving the
     # inbox holds the pair's key.
-    answer = await r.json()
+    answer = r.json()
     assert answer["status"] == "ok"
     assert check_web_receipt(
         env["session_key"], header["msg_id"], answer["web_receipt"]
@@ -169,7 +168,7 @@ async def test_a_full_512_kib_chunk_fits_the_route(client, env):
     assert len(body) <= mf.HTTPS_MEDIA_MAX_BODY_BYTES
     with _dispatch() as dispatch:
         r = await _post(client, body)
-    assert r.status == 200
+    assert r.status_code == 200
     assert dispatch.await_args.args[0].media_bytes == raw
 
 
@@ -179,8 +178,8 @@ async def test_a_tampered_body_is_refused(client, env):
     body[-1] ^= 0x01
     with _dispatch() as dispatch:
         r = await _post(client, bytes(body))
-    assert r.status == 400
-    assert (await r.json()) == {"error": "bad_envelope"}
+    assert r.status_code == 400
+    assert r.json() == {"error": "bad_envelope"}
     dispatch.assert_not_awaited()
 
 
@@ -191,7 +190,7 @@ async def test_a_swapped_chunk_is_refused(client, env):
     )
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, other))
-    assert r.status == 400
+    assert r.status_code == 400
     dispatch.assert_not_awaited()
 
 
@@ -199,8 +198,8 @@ async def test_a_non_ascii_chunk_sha256_is_a_400_not_a_500(client, env):
     header, sealed = _frame(env, meta={"chunk_sha256": "é" * 43})
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, sealed))
-    assert r.status == 400
-    assert (await r.json()) == {"error": "bad_envelope"}
+    assert r.status_code == 400
+    assert r.json() == {"error": "bad_envelope"}
     dispatch.assert_not_awaited()
 
 
@@ -208,7 +207,7 @@ async def test_a_tampered_header_is_refused(client, env):
     header, sealed = _frame(env, header_patch={"space_id": "sp-x"}, resign=False)
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, sealed))
-    assert r.status == 403
+    assert r.status_code == 403
     dispatch.assert_not_awaited()
 
 
@@ -217,7 +216,7 @@ async def test_a_bad_signature_is_refused(client, env):
     header["signatures"] = {"ed25519": "A" * 86}
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, sealed))
-    assert r.status == 403
+    assert r.status_code == 403
     dispatch.assert_not_awaited()
 
 
@@ -225,9 +224,9 @@ async def test_a_replayed_frame_is_refused(client, env):
     header, sealed = _frame(env)
     body = encode_media_body(header, sealed)
     with _dispatch() as dispatch:
-        assert (await _post(client, body)).status == 200
+        assert (await _post(client, body)).status_code == 200
         r = await _post(client, body)
-    assert r.status == 410
+    assert r.status_code == 410
     assert dispatch.await_count == 1
 
 
@@ -235,7 +234,7 @@ async def test_an_unknown_frame_suite_is_refused(client, env):
     header, sealed = _frame(env, meta={"media_frame_suite": "fed-media-v9"})
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, sealed))
-    assert r.status == 400
+    assert r.status_code == 400
     dispatch.assert_not_awaited()
 
 
@@ -250,7 +249,7 @@ async def test_an_oversize_body_is_refused_before_it_is_read(client, env):
         ) as handler,
     ):
         r = await _post(client, body)
-    assert r.status == 413
+    assert r.status_code == 413
     handler.assert_not_awaited()
     dispatch.assert_not_awaited()
 
@@ -269,8 +268,8 @@ async def test_a_chunked_media_body_over_the_cap_is_refused(client, env):
         "handle_inbound_media_https",
         new_callable=AsyncMock,
     ) as handler:
-        r = await client.post(URL, data=gen(), headers=OCTET)
-    assert r.status == 413
+        r = await client.post(URL, content=gen(), headers=OCTET)
+    assert r.status_code == 413
     handler.assert_not_awaited()
 
 
@@ -278,7 +277,7 @@ async def test_a_chunked_media_body_over_the_cap_is_refused(client, env):
 async def test_short_bodies_are_read_as_json_and_refused(client, env, body):
     with _dispatch() as dispatch:
         r = await _post(client, body)
-    assert r.status == 400
+    assert r.status_code == 400
     dispatch.assert_not_awaited()
 
 
@@ -290,7 +289,7 @@ async def test_an_unknown_inbox_is_refused(client, env):
             encode_media_body(header, sealed),
             url="/federation/inbox/nope",
         )
-    assert r.status == 404
+    assert r.status_code == 404
     dispatch.assert_not_awaited()
 
 
@@ -314,7 +313,7 @@ async def test_a_banned_household_gets_the_uniform_answer(client, env):
     )
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, sealed))
-    assert r.status == 200  # no ban oracle
+    assert r.status_code == 200  # no ban oracle
     dispatch.assert_not_awaited()
 
 
@@ -323,7 +322,7 @@ async def test_a_stale_timestamp_is_refused(client, env):
     header, sealed = _frame(env, header_patch={"timestamp": stale})
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, sealed))
-    assert r.status == 410
+    assert r.status_code == 410
     dispatch.assert_not_awaited()
 
 
@@ -331,7 +330,7 @@ async def test_only_media_events_ride_the_media_route(client, env):
     header, sealed = _frame(env, event_type=FederationEventType.DM_MESSAGE)
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, sealed))
-    assert r.status == 400
+    assert r.status_code == 400
     dispatch.assert_not_awaited()
 
 
@@ -341,7 +340,7 @@ async def test_a_bare_frame_without_the_magic_is_refused(client, env):
     header, sealed = _frame(env)
     with _dispatch() as dispatch:
         r = await _post(client, mf.encode(nbjson.dumps(header), sealed))
-    assert r.status == 400
+    assert r.status_code == 400
     dispatch.assert_not_awaited()
 
 
@@ -355,8 +354,8 @@ async def test_the_media_route_has_its_own_rate_limit(client, env):
     header, sealed = _frame(env)
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, sealed))
-    assert r.status == 429
-    assert (await r.json()) == {"error": "rate_limited"}
+    assert r.status_code == 429
+    assert r.json() == {"error": "rate_limited"}
     assert 1 <= int(r.headers["Retry-After"]) <= MEDIA_INBOX_RATE_WINDOW_S
     dispatch.assert_not_awaited()
 
@@ -367,15 +366,15 @@ async def test_a_json_envelope_still_lands_on_the_same_url(client, env):
     body = _json_envelope(env)
     with _dispatch() as dispatch:
         r = await _post(client, body)
-    assert r.status == 200
+    assert r.status_code == 200
     assert dispatch.await_args.args[0].event_type is (
         FederationEventType.PRESENCE_UPDATED
     )
 
 
 async def test_an_oversize_json_envelope_is_still_refused(client, env):
-    r = await client.post(URL, data=b"{" + bytes(1024 * 1024))
-    assert r.status == 413
+    r = await client.post(URL, content=b"{" + bytes(1024 * 1024))
+    assert r.status_code == 413
 
 
 # ─── Through Home Assistant's inbox relay ─────────────────────────────────
@@ -391,26 +390,24 @@ async def test_an_oversize_json_envelope_is_still_refused(client, env):
 
 @pytest.fixture
 async def relay(client):
-    async def forward(request: web.Request) -> web.Response:
+    async def forward(request: web.AsyncRequest) -> web.Response:
         body = await request.read()
-        target = str(client.make_url(f"/federation/inbox/{request.match_info['iid']}"))
-        async with (
-            aiohttp.ClientSession() as session,
-            session.post(
-                target,
-                data=body,
-                headers={"Content-Type": "application/octet-stream"},
-            ) as resp,
-        ):
-            return web.Response(
-                status=resp.status,
-                body=await resp.read(),
-                content_type=resp.content_type,
-            )
+        resp = await client.post(
+            f"/federation/inbox/{request.match_info['iid']}",
+            content=body,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        return web.Response(
+            status=resp.status_code,
+            body=resp.content,
+            content_type=mime(resp),
+        )
 
-    app = web.Application(client_max_size=16 * 1024 * 1024)
-    app.router.add_post("/api/socialhome/inbox/{iid}", forward)
-    async with TestClient(TestServer(app)) as relay_client:
+    app = web.Application(
+        config=web.ServerConfig(limits=web.ServerLimits(max_body_size=16 * 1024 * 1024))
+    )
+    app.router.add_route("POST", "/api/socialhome/inbox/{iid}", forward)
+    async with AsyncTestClient(app) as relay_client:
         yield relay_client
 
 
@@ -429,13 +426,13 @@ async def test_a_binary_frame_crosses_the_relay(client, env, relay):
     with _dispatch() as dispatch:
         r = await relay.post(
             "/api/socialhome/inbox/wh-media",
-            data=encode_media_body(header, sealed),
+            content=encode_media_body(header, sealed),
             headers=_HEADERS_THE_RELAY_DROPS,
         )
-    assert r.status == 200
+    assert r.status_code == 200
     # Home Assistant's inbox relay mirrors the answer body: the receipt
     # works through it (the web-address ownership proof).
-    answer = await r.json()
+    answer = r.json()
     assert answer["status"] == "ok"
     assert check_web_receipt(
         env["session_key"], header["msg_id"], answer["web_receipt"]
@@ -447,10 +444,10 @@ async def test_a_json_envelope_crosses_the_relay(client, env, relay):
     with _dispatch() as dispatch:
         r = await relay.post(
             "/api/socialhome/inbox/wh-media",
-            data=_json_envelope(env),
+            content=_json_envelope(env),
             headers={"Content-Type": "application/json"},
         )
-    assert r.status == 200
+    assert r.status_code == 200
     dispatch.assert_awaited_once()
 
 
@@ -475,11 +472,11 @@ async def test_a_seats_json_probe_gets_a_receipt_through_the_relay(client, env, 
     with _dispatch() as dispatch:
         r = await relay.post(
             "/api/socialhome/inbox/wh-media",
-            data=body,
+            content=body,
             headers=_HEADERS_THE_RELAY_DROPS,
         )
-    assert r.status == 200
-    answer = await r.json()
+    assert r.status_code == 200
+    answer = r.json()
     assert answer["status"] == "ok"
     assert check_web_receipt(env["session_key"], msg_id, answer["web_receipt"])
     dispatch.assert_awaited_once()
@@ -494,8 +491,8 @@ async def test_a_paired_households_json_envelope_gets_no_receipt(client, env):
     )
     with _dispatch():
         r = await _post(client, body)
-    assert r.status == 200
-    assert await r.json() == {"status": "ok"}
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
 
 
 @pytest.mark.security
@@ -514,8 +511,8 @@ async def test_a_seats_dropped_envelope_answers_like_a_dispatched_one(client, en
             r = await _post(client, body)
     finally:
         svc._inbound_pipeline = None
-    assert r.status == 200
-    answer = await r.json()
+    assert r.status_code == 200
+    answer = r.json()
     assert check_web_receipt(env["session_key"], msg_id, answer.pop("web_receipt"))
     assert answer == dict(ACCEPTED_RESPONSE)
     dispatch.assert_not_awaited()
@@ -539,8 +536,8 @@ async def test_a_refused_seat_envelope_gets_no_receipt(client, env):
     tampered = body.replace(b'"proto_version":1', b'"proto_version":2', 1)
     with _dispatch() as dispatch:
         r = await _post(client, tampered)
-    assert r.status in (400, 403)
-    assert "web_receipt" not in await r.json()
+    assert r.status_code in (400, 403)
+    assert "web_receipt" not in r.json()
     dispatch.assert_not_awaited()
 
 
@@ -571,9 +568,9 @@ async def test_a_tampered_frame_is_refused_through_the_relay(client, env, relay)
     body = bytearray(encode_media_body(header, sealed))
     body[-1] ^= 0x01
     with _dispatch() as dispatch:
-        r = await relay.post("/api/socialhome/inbox/wh-media", data=bytes(body))
-    assert r.status == 400
-    assert (await r.json()) == {"error": "bad_envelope"}
+        r = await relay.post("/api/socialhome/inbox/wh-media", content=bytes(body))
+    assert r.status_code == 400
+    assert r.json() == {"error": "bad_envelope"}
     dispatch.assert_not_awaited()
 
 

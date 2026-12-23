@@ -14,8 +14,9 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-import aiohttp
 import nbjson
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient, HTTPStatusError
 
 from ..domain.apps import (
     MAX_BUNDLE_DOWNLOAD_BYTES,
@@ -26,6 +27,7 @@ from ..domain.apps import (
     AppCatalogUnreachableError,
     AppDownloadError,
 )
+from ..http_client import declared_length, new_client, read_capped, total_timeout
 
 log = logging.getLogger(__name__)
 
@@ -38,18 +40,9 @@ CATALOG_TTL_S: float = 24 * 60 * 60
 #: :data:`RELEASE_TIMEOUT_S` wait each time. ``force`` always retries.
 CATALOG_RETRY_S: float = 5 * 60
 
-#: Longest single response header the catalog and bundle downloads read.
-#: GitHub's release-download responses carry a Content-Security-Policy
-#: header longer than aiohttp's default 8 190 bytes (since 2026-10-23:
-#: ``400 Got more than 8190 bytes when reading``), which failed every
-#: catalog fetch and bundle download. Still bounded: a header past this is
-#: refused, as before.
-RELEASE_MAX_FIELD_SIZE: int = 64 * 1024
-
-
 #: Whole-request timeout (seconds) for a catalog fetch or bundle download —
 #: explicit, so Install / Update fail with a clear error instead of spinning
-#: for aiohttp's 5-minute default.
+#: for the client's 5-minute default.
 RELEASE_TIMEOUT_S: float = 60.0
 
 #: Social Home's own app list (D6: "From Social Home"). A catalog URL
@@ -68,27 +61,23 @@ def catalog_source_host(url: str) -> str | None:
     return urlsplit(url).hostname or url
 
 
-#: Read size while streaming a bundle download.
-_DOWNLOAD_CHUNK_BYTES = 64 * 1024
-
-
 def _describe_fetch_error(exc: BaseException) -> str:
     """One short line for a failed catalog fetch: ``HTTP 504 Gateway
     Time-out`` for an HTTP status, else the exception's repr — never the
-    full request/headers dump a ``ClientResponseError`` repr carries."""
-    if isinstance(exc, aiohttp.ClientResponseError):
-        return f"HTTP {exc.status} {exc.message}".rstrip()
+    full request/headers dump an ``HTTPStatusError`` repr carries."""
+    if isinstance(exc, HTTPStatusError):
+        status = exc.response.status_code
+        return f"HTTP {status} {exc.response.reason_phrase}".rstrip()
     return repr(exc)
 
 
-def release_session() -> aiohttp.ClientSession:
-    """A short-lived session for the app catalog and bundle downloads, with
-    room for the release host's long response headers
-    (:data:`RELEASE_MAX_FIELD_SIZE`) and a :data:`RELEASE_TIMEOUT_S` cap."""
-    return aiohttp.ClientSession(
-        max_field_size=RELEASE_MAX_FIELD_SIZE,
-        timeout=aiohttp.ClientTimeout(total=RELEASE_TIMEOUT_S),
-    )
+def release_session() -> AsyncClient:
+    """A short-lived session for the app catalog and bundle downloads with a
+    :data:`RELEASE_TIMEOUT_S` cap. The client's default header cap (a 64 KiB
+    block) has room for GitHub's release-download Content-Security-Policy
+    header (over 8 KiB since 2026-10-23; a smaller cap fails every catalog
+    fetch and bundle download) and still refuses a block past it."""
+    return new_client(timeout=total_timeout(RELEASE_TIMEOUT_S))
 
 
 async def download_bundle(url: str) -> bytes:
@@ -108,21 +97,23 @@ async def download_bundle(url: str) -> bytes:
     """
     cap = MAX_BUNDLE_DOWNLOAD_BYTES
     try:
-        async with release_session() as session, session.get(url) as resp:
+        async with (
+            release_session() as session,
+            session.stream("GET", url) as resp,
+        ):
             resp.raise_for_status()
-            if resp.content_length is not None and resp.content_length > cap:
+            declared = declared_length(resp)
+            if declared is not None and declared > cap:
                 raise AppBundleTooLargeError(
                     f"The app bundle is larger than {cap // (1024 * 1024)} MiB."
                 )
-            buf = bytearray()
-            async for chunk in resp.content.iter_chunked(_DOWNLOAD_CHUNK_BYTES):
-                buf += chunk
-                if len(buf) > cap:
-                    raise AppBundleTooLargeError(
-                        f"The app bundle is larger than {cap // (1024 * 1024)} MiB."
-                    )
-            return bytes(buf)
-    except (aiohttp.ClientError, TimeoutError) as exc:
+            body, over = await read_capped(resp.iter_bytes(), cap)
+            if over:
+                raise AppBundleTooLargeError(
+                    f"The app bundle is larger than {cap // (1024 * 1024)} MiB."
+                )
+            return body
+    except (WirehawkError, TimeoutError) as exc:
         log.warning("app bundle download from %s failed: %r", url, exc)
         raise AppDownloadError() from exc
 
@@ -158,7 +149,7 @@ class AppCatalogService:
         """Initialize the service.
 
         Args:
-            session_factory: A callable that returns an aiohttp.ClientSession.
+            session_factory: A callable that returns an AsyncClient.
             catalog_url: The URL of the catalog.json to fetch.
         """
         self._session_factory = session_factory
@@ -236,25 +227,23 @@ class AppCatalogService:
         try:
             async with (
                 self._session_factory() as session,
-                session.get(self._catalog_url) as resp,
+                session.stream("GET", self._catalog_url) as resp,
             ):
                 resp.raise_for_status()
                 # Bounded (r2-proposal §7): a declared length past the cap
                 # is refused before reading; the body is streamed and
                 # abandoned the moment it passes the cap (a chunked answer
                 # declares nothing), as for a bundle download.
-                declared = getattr(resp, "content_length", None)
+                declared = declared_length(resp)
                 if declared is not None and declared > MAX_CATALOG_BYTES:
                     raise ValueError(f"catalog is {declared} bytes")
-                raw = bytearray()
-                async for chunk in resp.content.iter_chunked(_DOWNLOAD_CHUNK_BYTES):
-                    raw += chunk
-                    if len(raw) > MAX_CATALOG_BYTES:
-                        raise ValueError(f"catalog is over {MAX_CATALOG_BYTES} bytes")
+                raw, over = await read_capped(resp.iter_bytes(), MAX_CATALOG_BYTES)
+                if over:
+                    raise ValueError(f"catalog is over {MAX_CATALOG_BYTES} bytes")
             doc = nbjson.loads(raw)
             if not isinstance(doc, dict):
                 raise TypeError("catalog is not a JSON object")
-        except (aiohttp.ClientError, TimeoutError, ValueError, TypeError) as exc:
+        except (WirehawkError, TimeoutError, ValueError, TypeError) as exc:
             # nbjson.JSONDecodeError is a ValueError.
             self._failed_ts = time.monotonic()
             log.warning(

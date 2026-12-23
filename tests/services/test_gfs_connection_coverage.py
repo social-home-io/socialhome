@@ -7,69 +7,43 @@ from __future__ import annotations
 import base64
 from types import SimpleNamespace
 
+import nbjson
 import pytest
+from wirehawk import WirehawkError
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
 from socialhome.db.database import AsyncDatabase
+from socialhome.domain.errors import TextTooLongError
 from socialhome.domain.federation import GfsConnection
 from socialhome.domain.media_constraints import (
     SPACE_IMAGE_DATA_URI_MAX_CHARS,
     SPACE_IMAGE_DATA_URI_PREFIX,
 )
+from socialhome.global_server.routes.base import SIGNED_JSON_MAX_BYTES
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.services.gfs_connection_service import (
+    APPEAL_MESSAGE_MAX_CHARS,
     GfsConnectionError,
     GfsConnectionService,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 # ─── stubs (same shape as test_gfs_connection_service) ──────────────────
 
 
-class _Content:
-    """Minimal stand-in for ``aiohttp``'s streaming body reader."""
-
-    __slots__ = ("_raw",)
-
-    def __init__(self, raw: bytes):
-        self._raw = raw
-
-    async def read(self, n: int = -1) -> bytes:
-        # Consumes, like aiohttp's StreamReader (the reader loops to EOF).
-        size = len(self._raw) if n < 0 else n
-        out, self._raw = self._raw[:size], self._raw[size:]
-        return out
-
-
-class _StubResp:
-    __slots__ = ("_body", "_text", "content", "content_length", "status")
-
+class _StubResp(FakeResponse):
     def __init__(self, status: int, body: dict | None = None, text: str = ""):
-        self.status = status
-        self._body = body or {}
-        self._text = text
-        self.content = _Content(text.encode())
-        self.content_length = len(text.encode())
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    async def json(self):
-        return self._body
-
-    async def text(self):
-        return self._text
+        if text:
+            super().__init__(status, text=text)
+        else:
+            super().__init__(status, json=body or {})
 
 
-class _RaisingSession:
-    """Session whose methods raise aiohttp.ClientError."""
+class _RaisingSession(StreamFromVerbs):
+    """Session whose methods raise a WirehawkError."""
 
     def __init__(self) -> None:
-        import aiohttp
-
-        self.exc = aiohttp.ClientError("boom")
+        self.exc = WirehawkError("boom")
 
     def get(self, *a, **kw):
         raise self.exc
@@ -81,7 +55,7 @@ class _RaisingSession:
         raise self.exc
 
 
-class _StubSession:
+class _StubSession(StreamFromVerbs):
     def __init__(
         self,
         *,
@@ -449,6 +423,38 @@ async def test_send_appeal_200_returns_true(env):
     )
     assert ok is True
     assert session.calls[0][1].endswith("/gfs/appeal")
+
+
+async def test_send_appeal_caps_the_message_below_the_gfs_body_limit(env):
+    """A longer text would die on the GFS's body cap with a 413 the admin
+    never sees; the longest allowed one fits, however it is escaped."""
+    await env.save(_conn("g1"))
+    bodies: list[dict] = []
+
+    class _Recording(_StubSession):
+        def post(self, url, *, json=None, **kw):
+            bodies.append(json)
+            return super().post(url, json=json, **kw)
+
+    svc = GfsConnectionService(env, http_client=_Recording(status=200))
+
+    async def send(message: str) -> bool:
+        return await svc.send_appeal(
+            "g1",
+            target_type="space",
+            target_id="s" * 64,
+            message=message,
+            from_instance="i" * 64,
+            signing_key=b"\x00" * 32,
+        )
+
+    with pytest.raises(TextTooLongError) as exc:
+        await send("x" * (APPEAL_MESSAGE_MAX_CHARS + 1))
+    assert exc.value.params == {"field": "message", "max": APPEAL_MESSAGE_MAX_CHARS}
+    assert bodies == []
+    for char in ("x", "\x01", "🌴"):
+        assert await send(char * APPEAL_MESSAGE_MAX_CHARS) is True
+        assert len(nbjson.dumps(bodies[-1])) <= SIGNED_JSON_MAX_BYTES
 
 
 async def test_send_appeal_non_2xx_returns_false(env):

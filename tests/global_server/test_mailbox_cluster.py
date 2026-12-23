@@ -7,9 +7,7 @@ from __future__ import annotations
 
 import asyncio
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestServer
 
 from socialhome.domain.relay_media_frame import (
     VALID_SEALED_LENGTHS,
@@ -30,7 +28,9 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClusterNode
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from tests.federation.test_gfs_mailbox import _ticket_cache
+from tests.http_harness import AsyncTestServer
 
 GFS_ID = "gfs-shared"
 SEALED = {"kem_suite": "x25519", "eph_pk": "ZXBo", "ciphertext": "Y2lwaGVy"}
@@ -53,22 +53,22 @@ def _config(data_dir, node_id: str) -> GfsConfig:
 async def nodes(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(cluster_mod, "DRAIN_HINT_DELAY_S", 0.01)
     shared = tmp_path_factory.mktemp("gfs-mailbox-shared")
-    a = TestServer(create_gfs_app(_config(shared, "node-a")))
-    await a.start_server()
-    b = TestServer(create_gfs_app(_config(shared, "node-b")))
-    await b.start_server()
+    a = AsyncTestServer(create_gfs_app(_config(shared, "node-a")))
+    await a.start()
+    b = AsyncTestServer(create_gfs_app(_config(shared, "node-b")))
+    await b.start()
     own_key = a.app[gfs_cluster_key].own_public_key_hex
     repo = a.app[gfs_cluster_repo_key]
     for node_id, server in (("node-a", a), ("node-b", b)):
         await repo.insert_node(
             ClusterNode(
                 node_id=node_id,
-                url=str(server.make_url("")).rstrip("/"),
+                url=server.base_url,
                 public_key=own_key,
                 status="online",
             )
         )
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         try:
             yield a, b, session
         finally:
@@ -76,8 +76,8 @@ async def nodes(tmp_path_factory, monkeypatch):
             await a.close()
 
 
-def _url(server: TestServer) -> str:
-    return str(server.make_url("")).rstrip("/")
+def _url(server: AsyncTestServer) -> str:
+    return server.base_url
 
 
 def _media(to: str, fill: int) -> bytes:
@@ -86,8 +86,15 @@ def _media(to: str, fill: int) -> bytes:
 
 
 async def _post(session, server, *, json=None, data=None) -> None:
-    async with session.post(_url(server) + "/gfs/envelope", json=json, data=data) as r:
-        assert r.status == 202
+    if data is None:
+        r = await session.post(_url(server) + "/gfs/envelope", json=json)
+    else:
+        r = await session.post(
+            _url(server) + "/gfs/envelope",
+            content=data,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+    assert r.status_code == 202
 
 
 async def _wait(predicate, timeout: float = 5.0) -> None:
@@ -98,13 +105,18 @@ async def _wait(predicate, timeout: float = 5.0) -> None:
     raise AssertionError("condition never held")
 
 
+async def _connected(server, mailbox_id: str) -> bool:
+    return server.app[gfs_mailbox_ws_registry_key].is_connected(mailbox_id)
+
+
 async def test_register_on_a_claim_on_b_live_frames_posted_on_a(nodes):
     a, b, session = nodes
     keys = derive_mailbox_keys(b"\x05" * 32, GFS_ID, 800830)
     tickets = await _ticket_cache(a.app, session, _url(a), batch=1)
     await register_mailbox(session, _url(a), keys, GFS_ID, tickets=tickets)
     async with MailboxClaim(session, _url(b), keys, GFS_ID) as claim:
-        assert b.app[gfs_mailbox_ws_registry_key].is_connected(keys.mailbox_id)
+        # "claimed" is sent just before the socket is registered.
+        await _wait(lambda: _connected(b, keys.mailbox_id))
         assert not a.app[gfs_mailbox_ws_registry_key].is_connected(keys.mailbox_id)
         await _post(session, a, json={"to_instance": keys.mailbox_id, "sealed": SEALED})
         assert await claim.receive(timeout=5) == {"type": "envelope", "sealed": SEALED}

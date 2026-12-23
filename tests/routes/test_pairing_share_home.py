@@ -36,8 +36,8 @@ async def _set_default(client, value: bool) -> None:
         json={"toggles": {"share_home_default": value}},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["share_home_default"] is value
+    assert r.status_code == 200
+    assert r.json()["share_home_default"] is value
 
 
 async def _initiate(client, body: dict | None = None):
@@ -90,7 +90,7 @@ def _code(token: str) -> tuple[dict, str]:
 
 async def test_household_default_is_on(client):
     r = await client.get("/api/household/preferences", headers=_auth(client._tok))
-    assert (await r.json())["share_home_default"] is True
+    assert r.json()["share_home_default"] is True
 
 
 # ── The code ──────────────────────────────────────────────────────────
@@ -99,8 +99,8 @@ async def test_household_default_is_on(client):
 async def test_code_carries_home_by_default(client):
     await _set_home(client)
     r = await _initiate(client)
-    assert r.status == 201
-    data = await r.json()
+    assert r.status_code == 201
+    data = r.json()
     assert data["home_lat"] == _SHARED[0]
     assert data["home_lon"] == _SHARED[1]
 
@@ -108,7 +108,7 @@ async def test_code_carries_home_by_default(client):
 async def test_code_has_no_home_when_the_household_default_is_off(client):
     await _set_home(client)
     await _set_default(client, False)
-    data = await (await _initiate(client)).json()
+    data = (await _initiate(client)).json()
     assert "home_lat" not in data
     assert "home_lon" not in data
     session = await client.server.app[federation_repo_key].get_pairing(data["token"])
@@ -117,16 +117,16 @@ async def test_code_has_no_home_when_the_household_default_is_off(client):
 
 async def test_code_follows_the_dialogs_switch_over_the_default(client):
     await _set_home(client)
-    data = await (await _initiate(client, {"share_home": False})).json()
+    data = (await _initiate(client, {"share_home": False})).json()
     assert "home_lat" not in data
     await _set_default(client, False)
-    data = await (await _initiate(client, {"share_home": True})).json()
+    data = (await _initiate(client, {"share_home": True})).json()
     assert data["home_lat"] == _SHARED[0]
 
 
 async def test_code_rejects_a_non_boolean_switch(client):
     r = await _initiate(client, {"share_home": "yes"})
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ── The scanner's peer-accept ─────────────────────────────────────────
@@ -137,7 +137,7 @@ async def test_accept_shares_home_by_default(client):
     rec = _recorder(client)
     code, iid = _code("tok-default-on")
     r = await client.post("/api/pairing/accept", json=code, headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert rec.bodies[0]["home_lat"] == _SHARED[0]
     inst = await client.server.app[federation_repo_key].get_instance(iid)
     assert inst.share_home is True
@@ -152,7 +152,7 @@ async def test_accept_has_no_home_when_switched_off(client):
         json={**code, "share_home": False},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert "home_lat" not in rec.bodies[0]
     assert "share_home" not in rec.bodies[0]
     inst = await client.server.app[federation_repo_key].get_instance(iid)
@@ -165,7 +165,7 @@ async def test_accept_has_no_home_when_the_household_default_is_off(client):
     rec = _recorder(client)
     code, iid = _code("tok-default-off")
     r = await client.post("/api/pairing/accept", json=code, headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert "home_lat" not in rec.bodies[0]
     inst = await client.server.app[federation_repo_key].get_instance(iid)
     assert inst.share_home is False
@@ -179,6 +179,6 @@ async def test_accept_rejects_a_non_boolean_switch(client):
         json={**code, "share_home": 1},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     assert rec.bodies == []
     assert await client.server.app[federation_repo_key].get_instance(iid) is None

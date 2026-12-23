@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from aiohttp.web_request import BaseRequest
+from wirehawk import web
+from wirehawk.http import Address
 
 from socialhome.login_throttle import (
     LOGIN_IP_MAX_FAILURES,
@@ -23,16 +24,16 @@ async def _seed_platform_user(client, username: str, password: str):
 
 async def test_token_missing_credentials_422(client):
     r = await client.post("/api/auth/token", json={})
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_token_bad_json_400(client):
     r = await client.post(
         "/api/auth/token",
-        data="oops",
+        content="oops",
         headers={"Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_token_unknown_user_401(client):
@@ -40,7 +41,7 @@ async def test_token_unknown_user_401(client):
         "/api/auth/token",
         json={"username": "ghost", "password": "x"},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_token_wrong_password_401(client):
@@ -49,7 +50,7 @@ async def test_token_wrong_password_401(client):
         "/api/auth/token",
         json={"username": "alice", "password": "wrong"},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_token_correct_password_returns_token(client):
@@ -58,8 +59,8 @@ async def test_token_correct_password_returns_token(client):
         "/api/auth/token",
         json={"username": "alice", "password": "hunter2"},
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     token = data["token"]
     assert isinstance(token, str) and len(token) > 20
 
@@ -70,7 +71,7 @@ async def test_token_is_stored_as_sha256(client):
         "/api/auth/token",
         json={"username": "alice", "password": "hunter2"},
     )
-    data = await r.json()
+    data = r.json()
     row = await client._db.fetchone(
         "SELECT token_hash FROM platform_tokens WHERE username=?",
         ("alice",),
@@ -104,9 +105,11 @@ def test_verify_password_rejects_non_scrypt_stored():
 def _peer_from_header(monkeypatch) -> None:
     """Let a test pick the socket peer per request (``X-Test-Peer``)."""
     monkeypatch.setattr(
-        BaseRequest,
-        "remote",
-        property(lambda self: self.headers.get("X-Test-Peer", "127.0.0.1")),
+        web.AsyncRequest,
+        "remote_address",
+        property(
+            lambda self: Address(self.headers.get("X-Test-Peer", "127.0.0.1"), 1234)
+        ),
     )
 
 
@@ -127,7 +130,7 @@ async def test_successful_logins_do_not_count(client, monkeypatch):
         await _seed_platform_user(client, name, "right-password")
     for i in range(LOGIN_IP_MAX_FAILURES * 2):
         r = await _login(client, ("anna", "ben", "cleo")[i % 3], "right-password")
-        assert r.status == 200, i
+        assert r.status_code == 200, i
 
 
 @pytest.mark.security
@@ -135,17 +138,17 @@ async def test_ten_failures_per_ip_lock_out_with_retry_after(client, monkeypatch
     _peer_from_header(monkeypatch)
     for i in range(LOGIN_IP_MAX_FAILURES):
         r = await _login(client, f"ghost{i}", "wrong")
-        assert r.status == 401
+        assert r.status_code == 401
     r = await _login(client, "someone", "wrong")
-    assert r.status == 429
+    assert r.status_code == 429
     retry_after = int(r.headers["Retry-After"])
     assert 0 < retry_after <= 15 * 60
-    body = await r.json()
+    body = r.json()
     assert body["error"]["code"] == "RATE_LIMITED"
     assert body["error"]["retry_after"] == retry_after
     # Another client address is unaffected.
     r = await _login(client, "someone", "wrong", peer="198.51.100.7")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 @pytest.mark.security
@@ -157,13 +160,13 @@ async def test_five_failures_per_username_lock_out_across_addresses(
     await _seed_platform_user(client, "anna", "right-password")
     for i in range(LOGIN_USER_MAX_FAILURES):
         r = await _login(client, "anna", "wrong", peer=f"198.51.100.{i + 1}")
-        assert r.status == 401
+        assert r.status_code == 401
     r = await _login(client, "Anna", "wrong", peer="203.0.113.9")
-    assert r.status == 429
+    assert r.status_code == 429
     assert int(r.headers["Retry-After"]) > 0
     # Locked out means locked out: the right password waits too.
     r = await _login(client, "anna", "right-password", peer="203.0.113.10")
-    assert r.status == 429
+    assert r.status_code == 429
 
 
 @pytest.mark.security
@@ -172,14 +175,14 @@ async def test_success_clears_that_usernames_failures(client, monkeypatch):
     await _seed_platform_user(client, "anna", "right-password")
     for i in range(LOGIN_USER_MAX_FAILURES - 1):
         r = await _login(client, "anna", "wrong", peer=f"198.51.100.{i + 1}")
-        assert r.status == 401
+        assert r.status_code == 401
     r = await _login(client, "anna", "right-password", peer="198.51.100.50")
-    assert r.status == 200
+    assert r.status_code == 200
     for i in range(LOGIN_USER_MAX_FAILURES):
         r = await _login(client, "anna", "wrong", peer=f"203.0.113.{i + 1}")
-        assert r.status == 401, i
+        assert r.status_code == 401, i
     r = await _login(client, "anna", "wrong", peer="203.0.113.99")
-    assert r.status == 429
+    assert r.status_code == 429
 
 
 @pytest.mark.security
@@ -193,9 +196,9 @@ async def test_unknown_and_known_usernames_answer_identically(client, monkeypatc
         seen = []
         for i in range(LOGIN_USER_MAX_FAILURES + 2):
             r = await _login(client, name, "wrong", peer=f"{net}.{i + 1}")
-            body = await r.json()
+            body = r.json()
             body["error"].pop("retry_after", None)
-            seen.append((r.status, body))
+            seen.append((r.status_code, body))
         return seen
 
     assert await run("anna", "198.51.100") == await run("ghost", "203.0.113")
@@ -209,18 +212,18 @@ async def test_auth_token_rate_limit_buckets_ipv6_by_64(client, monkeypatch):
     statuses = []
     for i in range(LOGIN_IP_MAX_FAILURES + 1):
         r = await _login(client, f"ghost{i}", "wrong", peer=f"2001:db8:1:2::{i + 1:x}")
-        statuses.append(r.status)
+        statuses.append(r.status_code)
     assert statuses[:-1] == [401] * LOGIN_IP_MAX_FAILURES
     assert statuses[-1] == 429
     r = await _login(client, "ghost-other", "wrong", peer="2001:db8:1:3::1")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_missing_fields_do_not_count(client):
     for _ in range(LOGIN_IP_MAX_FAILURES * 2):
         r = await client.post("/api/auth/token", json={"username": "anna"})
-        assert r.status == 422
+        assert r.status_code == 422
     r = await client.post(
         "/api/auth/token", json={"username": "ghost", "password": "wrong"}
     )
-    assert r.status == 401
+    assert r.status_code == 401

@@ -12,11 +12,8 @@ import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
-from multidict import CIMultiDict, CIMultiDictProxy
-from yarl import URL
+from wirehawk import ConnectError, WirehawkError
 
 from socialhome.authority_cert import verify_authority_cert
 from socialhome.capabilities_sig import (
@@ -46,6 +43,7 @@ from socialhome.global_server import create_gfs_app
 from socialhome.global_server.app_keys import (
     gfs_token_service_key,
 )
+from socialhome.http_client import new_client
 from socialhome.outbound_fetch import OutboundFetchRefused
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.space_repo import SqliteSpaceRepo
@@ -59,51 +57,24 @@ from socialhome.services.gfs_connection_service import (
     _remote_detail,
 )
 from socialhome.services.gfs_server_targets import listing_target, listing_target_id
+from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import AsyncTestClient
 
 # ─── Helpers ────────────────────────────────────────────────────────────
 
 
-class _Content:
-    """Minimal stand-in for ``aiohttp``'s streaming body reader."""
+class _StubResp(FakeResponse):
+    """A canned GFS answer: a JSON *body*, or raw *text* when given."""
 
-    __slots__ = ("_raw",)
-
-    def __init__(self, raw: bytes):
-        self._raw = raw
-
-    async def read(self, n: int = -1) -> bytes:
-        # Consumes, like aiohttp's StreamReader (the reader loops to EOF).
-        size = len(self._raw) if n < 0 else n
-        out, self._raw = self._raw[:size], self._raw[size:]
-        return out
+    def __init__(self, status: int, body: dict | list | None = None, text: str = ""):
+        if text:
+            super().__init__(status, text=text)
+        else:
+            super().__init__(status, json=body if body is not None else {})
 
 
-class _StubResp:
-    __slots__ = ("_body", "_text", "content", "content_length", "headers", "status")
-
-    def __init__(self, status: int, body: dict | None = None, text: str = ""):
-        self.status = status
-        self.headers: dict[str, str] = {}
-        self._body = body or {}
-        self._text = text
-        self.content = _Content(text.encode())
-        self.content_length = len(text.encode())
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    async def json(self):
-        return self._body
-
-    async def text(self):
-        return self._text
-
-
-class _StubSession:
-    """Stub aiohttp session.
+class _StubSession(StreamFromVerbs):
+    """Stub client.
 
     Per-method overrides land in ``method_responses`` (keyed by ``"GET"``
     / ``"POST"`` / etc.); fall back to the default ``status`` / ``body``
@@ -337,7 +308,7 @@ async def test_refresh_connection_metadata_swallows_transport_error(env):
 
     class _BoomSession:
         def get(self, url, **kw):
-            raise aiohttp.ClientError("boom")
+            raise WirehawkError("boom")
 
     svc = GfsConnectionService(repo, http_client=_BoomSession())  # type: ignore[arg-type]
     # Best-effort: never raises.
@@ -489,9 +460,7 @@ async def test_publish_space_raises_on_non_2xx_and_skips_local_row(env):
 async def test_publish_space_raises_on_network_error_and_skips_local_row(env):
     class _RaisingSession:
         def post(self, *a, **kw):
-            import aiohttp
-
-            raise aiohttp.ClientError("unreachable")
+            raise WirehawkError("unreachable")
 
     svc = await _publishable_svc(env, _RaisingSession(), "pub-4", space_id="space-n")
     _, repo = env
@@ -500,12 +469,11 @@ async def test_publish_space_raises_on_network_error_and_skips_local_row(env):
     assert await repo.list_publications_for_space("space-n") == []
 
 
-class _TimeoutSession:
+class _TimeoutSession(StreamFromVerbs):
     """Stub session whose request raises a *bare* ``asyncio.TimeoutError``.
 
-    Mirrors what aiohttp's ``ClientTimeout(total=...)`` raises when the
-    request hangs — NOT an ``aiohttp.ClientError`` subclass. The transport
-    guard must still map it to ``GfsConnectionError``.
+    NOT a ``WirehawkError``: what ``asyncio.timeout`` around a request
+    that hangs raises. The transport guard must still map it to ``GfsConnectionError``.
     """
 
     def post(self, *a, **kw):
@@ -544,20 +512,9 @@ async def test_publish_space_handles_non_dict_json_body(env):
     must not crash the status parse — coerce to ``{}`` and default to
     ``active``."""
 
-    class _NonDictResp:
-        status = 200
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-        async def json(self):
-            return []  # valid JSON, but not an object
-
-        async def text(self):
-            return ""
+    class _NonDictResp(FakeResponse):
+        def __init__(self) -> None:
+            super().__init__(200, json=[])  # valid JSON, but not an object
 
     class _NonDictSession:
         def post(self, *a, **kw):
@@ -1044,14 +1001,14 @@ async def test_pair_no_public_key_in_info(env):
         )
 
 
-class _UnreachableSession:
+class _UnreachableSession(StreamFromVerbs):
     """A GFS that never answers: every call raises at the transport."""
 
     def get(self, *a, **kw):
-        raise aiohttp.ClientConnectionError("connection refused")
+        raise ConnectError("connection refused")
 
     def post(self, *a, **kw):
-        raise aiohttp.ClientConnectionError("connection refused")
+        raise ConnectError("connection refused")
 
 
 _PAIR_INFO = {
@@ -1128,7 +1085,7 @@ async def test_pair_classifies_a_non_gfs_answer_as_identity_mismatch(env, answer
     assert [m for m, _ in session.calls] == ["GET"]
 
 
-class _HtmlSession:
+class _HtmlSession(StreamFromVerbs):
     """A plain web server at the pairing code's address: 200, text/html."""
 
     def __init__(self):
@@ -1143,16 +1100,10 @@ class _HtmlSession:
         return _HtmlResp()
 
 
-class _HtmlResp(_StubResp):
+class _HtmlResp(FakeResponse):
     def __init__(self):
-        super().__init__(200, {})
-
-    async def json(self):
-        url = URL("https://gfs.example.com/gfs/info")
-        raise aiohttp.ContentTypeError(
-            aiohttp.RequestInfo(url, "GET", CIMultiDictProxy(CIMultiDict()), url),
-            (),
-            message="Attempt to decode JSON with unexpected mimetype: text/html",
+        super().__init__(
+            200, content=b"<html></html>", headers={"Content-Type": "text/html"}
         )
 
 
@@ -1623,7 +1574,7 @@ async def test_update_display_name_skips_transport_errors(env):
         def post(self, url, **kw):
             self.calls.append(("POST", url))
             if "err.example" in url:
-                raise aiohttp.ClientError("boom")
+                raise WirehawkError("boom")
             if "slow.example" in url:
                 raise TimeoutError
             return _StubResp(200, {"status": "ok"})
@@ -1725,7 +1676,7 @@ async def test_push_display_name_returns_false_on_transport_error(env):
 
         def post(self, url, **kw):
             self.calls.append(("POST", url))
-            raise aiohttp.ClientError("boom")
+            raise WirehawkError("boom")
 
     session = _ErrSession()
     svc = GfsConnectionService(repo, http_client=session, publish_client=session)  # type: ignore[arg-type]
@@ -1841,8 +1792,8 @@ async def test_unpublish_space_raises_without_signing_key(env):
 # ─── The signed capability block (envelope_relay) ──────────────────────
 
 
-class _RecordingSession:
-    """aiohttp-session stub that records EVERY POST body + url.
+class _RecordingSession(StreamFromVerbs):
+    """Client stub that records EVERY POST body + url.
 
     The shared :class:`_StubSession` keeps only the last body; the
     fan-out tests need every (url, body) pair to assert the relay hit
@@ -1969,8 +1920,8 @@ def _stripped_info(server_name: str = "GFS g1") -> dict:
     return {"server_name": server_name, "envelope_relay": True}
 
 
-class _AnonSession:
-    """aiohttp-session stub with a scriptable ``GET /gfs/info``.
+class _AnonSession(StreamFromVerbs):
+    """Client stub with a scriptable ``GET /gfs/info``.
 
     ``info`` is the body ``/gfs/info`` returns; ``raise_on_get`` makes the GET
     raise a transport error (the "GFS unreachable at publish time" case).
@@ -1996,7 +1947,7 @@ class _AnonSession:
     def get(self, url, **_kw):
         self.gets.append(url)
         if self.raise_on_get:
-            raise aiohttp.ClientError("boom")
+            raise WirehawkError("boom")
         return _StubResp(self.info_status, self.info)
 
     def post(self, url, *, json=None, **_kw):
@@ -2372,7 +2323,7 @@ async def test_heal_space_pins_noops_without_publish_context(env):
 
 # ─── End-to-end against a REAL GFS (both-ways compatibility) ──────────────
 #
-# These boot an actual ``create_gfs_app`` behind an aiohttp ``TestServer``
+# These boot an actual ``create_gfs_app`` behind a test server
 # plus a recording "subscriber inbox" server, and drive the real household
 # service against them, so the household and GFS halves of the signed
 # capability block and the push socket are checked against each other.
@@ -2414,7 +2365,7 @@ def _ws_hello(instance_id: str, seed: bytes) -> dict:
 @pytest.fixture
 async def real_gfs(tmp_path):
     app = create_gfs_app(db_path=tmp_path / "gfs-e2e.db")
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 
@@ -2433,13 +2384,13 @@ async def test_e2e_pair_learns_envelope_relay_from_a_real_signed_block(
         "127.0.0.55"
     )
     assert token is not None
-    gfs_base = str(real_gfs.make_url("")).rstrip("/")
+    gfs_base = real_gfs.server.base_url
 
     db = AsyncDatabase(tmp_dir / "hfs-pair-e2e.db", batch_timeout_ms=10)
     await db.startup()
     try:
         conn_repo = SqliteGfsConnectionRepo(db)
-        async with aiohttp.ClientSession() as session:
+        async with new_client() as session:
             svc = GfsConnectionService(
                 conn_repo, http_client=session, publish_client=session
             )
@@ -2620,7 +2571,7 @@ async def test_envelope_relay_known_ignores_an_unsigned_flag(env):
 _INVITE_BLOB = "eyJ0b2tlbiI6ICJhYmMxMjMifQ"
 
 
-class _InviteSession(_AnonSession):
+class _InviteSession(_AnonSession, StreamFromVerbs):
     """``_AnonSession`` whose POST answers like the invite mint/revoke routes."""
 
     def __init__(self, *, post_status: int = 201, post_body=None, **kw) -> None:
@@ -2766,7 +2717,7 @@ async def test_publish_invite_maps_a_transport_error(env):
 
     class _Boom(_InviteSession):
         def post(self, url, **kw):
-            raise aiohttp.ClientError("down")
+            raise WirehawkError("down")
 
     session = _Boom(info=_invite_capable_info(conn))
     svc, _conn, _pub = await _invite_svc(repo, session, "inv-7")
@@ -2859,7 +2810,7 @@ async def test_revoke_invite_maps_a_transport_error(env):
 
     class _Boom(_InviteSession):
         def post(self, url, **kw):
-            raise aiohttp.ClientError("down")
+            raise WirehawkError("down")
 
     svc, _conn, _pub = await _invite_svc(repo, _Boom(), "inv-12")
     with pytest.raises(GfsConnectionError, match="Could not reach GFS"):
@@ -3005,8 +2956,8 @@ async def test_republish_space_targets_only_the_gfs_it_is_published_to(env):
 # ─── A known "no" stays known ─────────────────────────────────────────────
 
 
-class _ScriptedPublishSession:
-    """aiohttp-session stub whose ``POST /gfs/publish`` answers from a
+class _ScriptedPublishSession(StreamFromVerbs):
+    """Client stub whose ``POST /gfs/publish`` answers from a
     script: an ``int`` status (with optional ``Retry-After``), or an
     exception to raise. ``GET /gfs/info`` returns ``info`` (or raises while
     ``info_down``). Every POST body is recorded as sent."""
@@ -3021,7 +2972,7 @@ class _ScriptedPublishSession:
     def get(self, url, **_kw):
         self.gets.append(url)
         if self.info_down:
-            raise aiohttp.ClientError("info down")
+            raise WirehawkError("info down")
         return _StubResp(200, self.info or {})
 
     def post(self, url, *, json=None, **_kw):
@@ -3890,7 +3841,7 @@ def _listed(gid: str, *, kp=None, url: str = "") -> GfsServer:
     )
 
 
-class _ListingSession:
+class _ListingSession(StreamFromVerbs):
     """A session a listing target is reached through: serves a ``/gfs/info``
     signed for its id, records everything, knows whether it was closed."""
 
@@ -4107,7 +4058,7 @@ async def test_a_listing_target_offering_the_proof_must_prove_the_listed_url(env
     [(proof_url, body, kw)] = session.posts
     assert proof_url == f"{url}/gfs/proof"
     assert set(body) == {"nonce"}
-    assert kw.get("allow_redirects") is False
+    assert kw.get("follow_redirects") is False
     assert target.id in svc._listing_proven_at
     # The proof never touches the persisted ratchet (nothing is stored).
     assert await svc._repo.list_all() == []
@@ -4379,7 +4330,7 @@ _REPIN_CAPS = {
 }
 
 
-class _PinSession(_AnonSession):
+class _PinSession(_AnonSession, StreamFromVerbs):
     """A GFS that answers every publish with the key it pins.
 
     ``pins`` scripts what it claims per call (``"echo"`` — the offered key,
@@ -4527,10 +4478,10 @@ async def test_the_pinned_key_is_compared_case_insensitively(env):
 
     def upper(url, *, json=None, **kw):
         resp = real_post(url, json=json, **kw)
-        if "identity_public_key" in resp._body:
-            resp._body["identity_public_key"] = resp._body[
-                "identity_public_key"
-            ].upper()
+        body = resp.json()
+        if "identity_public_key" in body:
+            body["identity_public_key"] = body["identity_public_key"].upper()
+            return _StubResp(resp.status_code, body)
         return resp
 
     session.post = upper

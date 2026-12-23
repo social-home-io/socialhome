@@ -36,7 +36,7 @@ def test_html_response_carries_the_public_page_csp():
     css = "body{color:red}"
     resp = html_response(f"<style>{css}</style>", inline_styles=[css], status=404)
     assert resp.status == 404
-    assert resp.content_type == "text/html"
+    assert resp.content_type == "text/html; charset=utf-8"
     header = resp.headers["Content-Security-Policy"]
     assert header == build_public_page_csp([css])
     assert style_hash(css) in header

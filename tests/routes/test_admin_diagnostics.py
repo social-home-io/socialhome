@@ -20,13 +20,13 @@ async def test_diagnostics_requires_admin(client):
     await add_spare_admin(db)
     await db.enqueue("UPDATE users SET is_admin=0 WHERE user_id=?", (client._uid,))
     resp = await client.get("/api/admin/diagnostics", headers=_auth(client._tok))
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_diagnostics_has_the_sections_a_bug_report_needs(client):
     resp = await client.get("/api/admin/diagnostics", headers=_auth(client._tok))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
 
     # Each of these answered a real question while debugging a production
     # federation outage from a log alone.
@@ -52,7 +52,7 @@ async def test_diagnostics_contains_no_sensitive_field_name(client):
     private key or a push endpoint fails here.
     """
     resp = await client.get("/api/admin/diagnostics", headers=_auth(client._tok))
-    raw = await resp.text()
+    raw = resp.text
     body = json.loads(raw)
 
     def _keys(node):
@@ -96,12 +96,12 @@ async def test_diagnostics_omits_peer_inbox_paths_and_names(client):
     )
 
     resp = await client.get("/api/admin/diagnostics", headers=_auth(client._tok))
-    raw = await resp.text()
+    raw = resp.text
 
     assert "SECRETINBOXID" not in raw, "per-pair inbox secret leaked"
     assert "Auntie Mabel" not in raw, "household name leaked"
     # The useful half survives.
-    body = await resp.json()
+    body = resp.json()
     peer = next(p for p in body["peers"] if p["instance_id"] == "p" * 32)
     assert peer["inbox_host"] == "https://peer.example"
     assert peer["status"] == "confirmed"
@@ -123,10 +123,10 @@ async def test_diagnostics_redacts_turn_credentials(client):
         ],
     )
     resp = await client.get("/api/admin/diagnostics", headers=_auth(client._tok))
-    raw = await resp.text()
+    raw = resp.text
     assert "SUPER-SECRET-HMAC" not in raw
     assert "1780000000:iid" not in raw
-    body = await resp.json()
+    body = resp.json()
     assert body["webrtc"]["turn_usable"] is True
 
 
@@ -150,7 +150,7 @@ async def test_diagnostics_reports_the_outbox_backlog(client):
         ),
     )
     resp = await client.get("/api/admin/diagnostics", headers=_auth(client._tok))
-    body = await resp.json()
+    body = resp.json()
     row = next(r for r in body["outbox"] if r["instance_id"] == "q" * 32)
     assert row["count"] == 1
     assert row["max_attempts"] == 9
@@ -161,7 +161,7 @@ async def test_diagnostics_download_sets_a_filename(client):
     resp = await client.get(
         "/api/admin/diagnostics?download=1", headers=_auth(client._tok)
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     cd = resp.headers.get("Content-Disposition", "")
     assert "attachment" in cd
     assert "socialhome-diagnostics-" in cd
@@ -201,7 +201,7 @@ async def test_diagnostics_distinguishes_relay_acceptance_from_delivery(client):
     client.app[federation_service_key].note_relay_accepted("r" * 32)
 
     resp = await client.get("/api/admin/diagnostics", headers=_auth(client._tok))
-    body = await resp.json()
+    body = resp.json()
     peer = next(p for p in body["peers"] if p["instance_id"] == "r" * 32)
     assert peer["relay_only"] is True
     assert peer["last_relay_accepted_at"]

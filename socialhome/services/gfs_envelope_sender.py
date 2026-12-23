@@ -51,7 +51,8 @@ import math
 from collections.abc import AsyncIterator
 from typing import Any
 
-import aiohttp
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..domain.federation import GfsConnection
 from ..domain.gfs_mailbox import ENVELOPE_MULTI_PATH
@@ -59,6 +60,7 @@ from ..domain.space import SpacePermissionError
 from ..federation.gfs_relay_transport import normalize_gfs_base
 from ..federation.invite_bootstrap import EnvelopeRelayThrottled
 from ..gfs_proof import normalize_gfs_base_url
+from ..http_client import total_timeout
 from ..outbound_fetch import OutboundFetchRefused
 from ..repositories.gfs_connection_repo import AbstractGfsConnectionRepo
 from .gfs_connection_service import GfsConnectionService
@@ -105,7 +107,7 @@ class GfsEnvelopeSender:
     """:class:`RelayEnvelopeSender` over a paired connection server.
 
     Reuses :class:`GfsConnectionService` for both the shared
-    :class:`aiohttp.ClientSession` and the verified ``/gfs/info``
+    :class:`AsyncClient` and the verified ``/gfs/info``
     capability cache — a second HTTP client (or a second capability
     probe) would double this household's footprint on a server whose
     whole job is to learn as little as possible about it.
@@ -124,9 +126,9 @@ class GfsEnvelopeSender:
         #: v_88 — the cookie-less, no-keep-alive session mailbox frames
         #: ride (shared with the mailbox service); ``None`` → the connection
         #: service's anonymous session.
-        self._mailbox_session: aiohttp.ClientSession | None = None
+        self._mailbox_session: AsyncClient | None = None
 
-    def attach_mailbox_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_mailbox_session(self, session: AsyncClient) -> None:
         """Send mailbox frames over *session* (no pooled connection may
         carry two mailboxes' traffic)."""
         self._mailbox_session = session
@@ -164,37 +166,37 @@ class GfsEnvelopeSender:
         body = {"to_instance": to_instance_id, "sealed": sealed}
         url = f"{conn.inbox_url.rstrip('/')}{GFS_ENVELOPE_PATH}"
         try:
-            async with self._gfs.client().post(
+            resp = await self._gfs.client().post(
                 url,
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=GFS_ENVELOPE_TIMEOUT_S),
-            ) as resp:
-                if resp.status < 300:
-                    return True
-                if resp.status == 429:
-                    # Back-pressure, not a failure: the relay is up, the
-                    # blob is fine, we are simply over the per-minute
-                    # window. Raised rather than returned as ``False``
-                    # because the two want opposite handling — the relay
-                    # transport waits this out and re-ships the same
-                    # frame, where a plain ``False`` counted a strike and
-                    # (three of them in) abandoned a space-sync catch-up
-                    # over a few seconds of throttling.
-                    raise EnvelopeRelayThrottled(
-                        "the GFS is busy — try again in a moment",
-                    )
-                # Never log the body or the blob — a relay's rejection is
-                # about shape and budget, and the payload is somebody's
-                # invite. The server's name is what an operator needs.
-                log.info(
-                    "gfs.envelope: %r (%s) rejected a relayed envelope — HTTP %d",
-                    conn.display_name,
-                    conn.inbox_url,
-                    resp.status,
+                timeout=total_timeout(GFS_ENVELOPE_TIMEOUT_S),
+            )
+            if resp.status_code < 300:
+                return True
+            if resp.status_code == 429:
+                # Back-pressure, not a failure: the relay is up, the
+                # blob is fine, we are simply over the per-minute
+                # window. Raised rather than returned as ``False``
+                # because the two want opposite handling — the relay
+                # transport waits this out and re-ships the same
+                # frame, where a plain ``False`` counted a strike and
+                # (three of them in) abandoned a space-sync catch-up
+                # over a few seconds of throttling.
+                raise EnvelopeRelayThrottled(
+                    "the GFS is busy — try again in a moment",
                 )
-                return False
-        except (TimeoutError, aiohttp.ClientError, RuntimeError) as exc:
+            # Never log the body or the blob — a relay's rejection is
+            # about shape and budget, and the payload is somebody's
+            # invite. The server's name is what an operator needs.
+            log.info(
+                "gfs.envelope: %r (%s) rejected a relayed envelope — HTTP %d",
+                conn.display_name,
+                conn.inbox_url,
+                resp.status_code,
+            )
+            return False
+        except (TimeoutError, WirehawkError, RuntimeError) as exc:
             log.info(
                 "gfs.envelope: could not reach %r (%s): %s",
                 conn.display_name,
@@ -239,27 +241,27 @@ class GfsEnvelopeSender:
             )
         url = f"{conn.inbox_url.rstrip('/')}{GFS_ENVELOPE_PATH}"
         try:
-            async with self._gfs.client().post(
+            resp = await self._gfs.client().post(
                 url,
-                allow_redirects=False,
-                data=body,
+                follow_redirects=False,
+                content=body,
                 headers={"Content-Type": "application/octet-stream"},
-                timeout=aiohttp.ClientTimeout(total=GFS_MEDIA_TIMEOUT_S),
-            ) as resp:
-                if resp.status < 300:
-                    return True
-                if resp.status == 429:
-                    raise EnvelopeRelayThrottled(
-                        "the GFS is busy — try again in a moment",
-                    )
-                log.info(
-                    "gfs.envelope: %r (%s) rejected a relayed media frame — HTTP %d",
-                    conn.display_name,
-                    conn.inbox_url,
-                    resp.status,
+                timeout=total_timeout(GFS_MEDIA_TIMEOUT_S),
+            )
+            if resp.status_code < 300:
+                return True
+            if resp.status_code == 429:
+                raise EnvelopeRelayThrottled(
+                    "the GFS is busy — try again in a moment",
                 )
-                return False
-        except (TimeoutError, aiohttp.ClientError, RuntimeError) as exc:
+            log.info(
+                "gfs.envelope: %r (%s) rejected a relayed media frame — HTTP %d",
+                conn.display_name,
+                conn.inbox_url,
+                resp.status_code,
+            )
+            return False
+        except (TimeoutError, WirehawkError, RuntimeError) as exc:
             log.info(
                 "gfs.envelope: could not reach %r (%s) with a media frame: %s",
                 conn.display_name,
@@ -358,9 +360,9 @@ class GfsEnvelopeSender:
         url = f"{conn.inbox_url.rstrip('/')}{GFS_ENVELOPE_PATH}"
         if media_body is not None:
             kwargs: dict[str, Any] = {
-                "data": media_body,
+                "content": media_body,
                 "headers": {"Content-Type": "application/octet-stream"},
-                "timeout": aiohttp.ClientTimeout(total=GFS_MEDIA_TIMEOUT_S),
+                "timeout": total_timeout(GFS_MEDIA_TIMEOUT_S),
             }
         else:
             if not isinstance(sealed, dict):
@@ -368,7 +370,7 @@ class GfsEnvelopeSender:
             # Rebuilt, two fields only — like :meth:`send_sealed_envelope`.
             kwargs = {
                 "json": {"to_instance": mailbox_id, "sealed": sealed},
-                "timeout": aiohttp.ClientTimeout(total=GFS_ENVELOPE_TIMEOUT_S),
+                "timeout": total_timeout(GFS_ENVELOPE_TIMEOUT_S),
             }
         return await self._post_anon(conn, url, kwargs, what="a mailbox frame")
 
@@ -423,7 +425,7 @@ class GfsEnvelopeSender:
                 "to": [{"mailbox": m, "wrap": w} for m, w in entries],
                 "body": body,
             },
-            "timeout": aiohttp.ClientTimeout(total=GFS_ENVELOPE_TIMEOUT_S),
+            "timeout": total_timeout(GFS_ENVELOPE_TIMEOUT_S),
         }
         return await self._post_anon_status(
             conn, url, kwargs, what="a multi-recipient frame"
@@ -451,27 +453,25 @@ class GfsEnvelopeSender:
                         what,
                     )
                     return None
-                async with session.post(url, allow_redirects=False, **kwargs) as resp:
-                    if resp.status < 300:
-                        return resp.status
-                    if resp.status == 429:
-                        raise EnvelopeRelayThrottled(
-                            "the GFS is busy — try again in a moment",
-                            retry_after_s=_retry_after_s(
-                                resp.headers.get("Retry-After")
-                            ),
-                        )
-                    log.info(
-                        "gfs.envelope: %r (%s) rejected %s — HTTP %d",
-                        conn.display_name,
-                        conn.inbox_url,
-                        what,
-                        resp.status,
+                resp = await session.post(url, follow_redirects=False, **kwargs)
+                if resp.status_code < 300:
+                    return resp.status_code
+                if resp.status_code == 429:
+                    raise EnvelopeRelayThrottled(
+                        "the GFS is busy — try again in a moment",
+                        retry_after_s=_retry_after_s(resp.headers.get("Retry-After")),
                     )
-                    return resp.status
+                log.info(
+                    "gfs.envelope: %r (%s) rejected %s — HTTP %d",
+                    conn.display_name,
+                    conn.inbox_url,
+                    what,
+                    resp.status_code,
+                )
+                return resp.status_code
         except (
             TimeoutError,
-            aiohttp.ClientError,
+            WirehawkError,
             RuntimeError,
             OutboundFetchRefused,
         ) as exc:
@@ -487,7 +487,7 @@ class GfsEnvelopeSender:
     @contextlib.asynccontextmanager
     async def _mailbox_anon(
         self, conn: GfsConnection
-    ) -> AsyncIterator[aiohttp.ClientSession | None]:
+    ) -> AsyncIterator[AsyncClient | None]:
         """The shared mailbox session for a GFS we are registered on; a
         listing target's own pinned, cookie-less session otherwise."""
         if conn.registered and self._mailbox_session is not None:

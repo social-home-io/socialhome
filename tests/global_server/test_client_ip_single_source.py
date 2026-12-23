@@ -15,17 +15,19 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
+from wirehawk.http.headers import Headers
+
 from socialhome.global_server import app_keys as K
 from socialhome.global_server.public import ClientIpResolver
 from socialhome.global_server.routes.base import GfsBaseView
 
 _GFS_DIR = Path(__file__).resolve().parents[2] / "socialhome" / "global_server"
 
-#: Matches an actual header READ (``headers.get("X-Forwarded-For")`` /
-#: ``headers["X-Forwarded-For"]``) — prose mentioning the header in a
+#: Matches an actual header READ (``headers.get("X-Forwarded-For")``,
+#: ``headers.get_all(...)`` / ``headers["X-Forwarded-For"]``) — prose mentioning the header in a
 #: docstring or comment is fine and deliberately not flagged.
 _HEADER_READ = re.compile(
-    r"""headers\s*(?:\.get\(|\[)\s*["']X-Forwarded-For["']""",
+    r"""headers\s*(?:\.get(?:_all)?\(|\[)\s*["']X-Forwarded-For["']""",
 )
 
 
@@ -43,11 +45,10 @@ def test_client_ip_resolver_is_the_only_forwarded_for_reader():
 
 
 def _view(peer: str, xff: str | None, resolver: ClientIpResolver) -> GfsBaseView:
-    headers: dict[str, str] = {} if xff is None else {"X-Forwarded-For": xff}
+    headers = Headers([] if xff is None else [("X-Forwarded-For", xff)])
     request = SimpleNamespace(
         headers=headers,
-        transport=SimpleNamespace(get_extra_info=lambda _k: (peer, 40000)),
-        remote=peer,
+        remote_address=SimpleNamespace(host=peer, port=40000),
         app={K.gfs_client_ip_key: resolver},
     )
     return GfsBaseView(request)  # type: ignore[arg-type]

@@ -8,7 +8,6 @@ household reads it there and nobody looks anything up."""
 from __future__ import annotations
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import generate_identity_keypair
 from socialhome.global_server import create_gfs_app
@@ -20,12 +19,13 @@ from tests.global_server.test_space_publish_routes import (
     _register_owner,
     _sign_publish_body,
 )
+from tests.http_harness import AsyncTestClient
 
 
 @pytest.fixture
 async def gfs_client(tmp_path):
     app = create_gfs_app(db_path=tmp_path / "gfs.db")
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 
@@ -61,11 +61,11 @@ def _contact(space_seed: bytes, space_id: str, instance_id: str) -> dict:
 async def _publish(client, owner_seed, body) -> int:
     signed = _sign_publish_body(body, seed=owner_seed)
     resp = await client.post(f"/gfs/spaces/{body['space_id']}/publish", json=signed)
-    return resp.status
+    return resp.status_code
 
 
 async def _listed(client, space_id: str) -> dict:
-    listing = await (await client.get("/gfs/spaces")).json()
+    listing = (await client.get("/gfs/spaces")).json()
     return next(s for s in listing["spaces"] if s["space_id"] == space_id)
 
 
@@ -144,7 +144,7 @@ async def test_the_contact_is_inside_the_owners_signature(gfs_client):
     )
     signed["join_contact"] = _contact(space.private_key, "sp-3", "owner.home")
     resp = await gfs_client.post("/gfs/spaces/sp-3/publish", json=signed)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_the_contact_travels_with_cluster_gossip(gfs_client):
@@ -165,7 +165,7 @@ async def test_the_contact_travels_with_cluster_gossip(gfs_client):
 
 
 async def test_the_server_says_it_serves_join_contacts(gfs_client):
-    info = await (await gfs_client.get("/gfs/info")).json()
+    info = (await gfs_client.get("/gfs/info")).json()
     caps = info.get("capabilities") or {}
     if caps:  # only when a signing key is wired
         assert caps["join_contact"] is True

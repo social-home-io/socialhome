@@ -4641,7 +4641,7 @@ def test_only_a_minted_route_id_is_claimed_durably():
 class _InboxLikeFederationService(_LinkedFederationService):
     """``send_event`` the way an HTTPS-inbox POST behaves: it answers only
     once the receiver's handler returned, and each household has ONE
-    outbound connection (a full aiohttp pool), held for the whole POST."""
+    outbound connection (a full connection pool), held for the whole POST."""
 
     def __init__(self, *, own_instance_id: str) -> None:
         super().__init__(own_instance_id=own_instance_id)

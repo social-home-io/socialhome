@@ -1,4 +1,4 @@
-"""HTTP API integration tests using aiohttp TestClient.
+"""HTTP API integration tests using the server test client.
 
 Creates a real ``create_app()`` with a temp database, provisions users, and
 hits the HTTP routes. This covers route handlers + auth middleware + services
@@ -21,7 +21,7 @@ from socialhome.crypto import (
 
 
 @pytest.fixture
-async def client(aiohttp_client, tmp_dir):
+async def client(app_client, tmp_dir):
     """Authenticated TestClient with admin + non-admin user."""
     cfg = Config(
         data_dir=str(tmp_dir),
@@ -33,7 +33,7 @@ async def client(aiohttp_client, tmp_dir):
     )
     app = create_app(cfg)
 
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[_db_key]
 
     _row = await db.fetchone(
@@ -92,8 +92,8 @@ def _auth(token: str) -> dict:
 
 async def test_healthz(client):
     resp = await client.get("/healthz")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["status"] == "ok"
 
 
@@ -102,22 +102,22 @@ async def test_healthz(client):
 
 async def test_auth_no_auth_returns_401(client):
     resp = await client.get("/api/me")
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_auth_bad_token_returns_401(client):
     resp = await client.get("/api/me", headers=_auth("wrong"))
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_auth_good_token(client):
     resp = await client.get("/api/me", headers=_auth(client._admin_token))
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_auth_query_token(client):
     resp = await client.get(f"/api/me?token={client._admin_token}")
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 # ─── Users ────────────────────────────────────────────────────────────────
@@ -125,7 +125,7 @@ async def test_auth_query_token(client):
 
 async def test_users_get_me(client):
     resp = await client.get("/api/me", headers=_auth(client._admin_token))
-    body = await resp.json()
+    body = resp.json()
     assert body["username"] == "pascal"
     assert body["is_admin"] is True
     # Sensitive fields stripped
@@ -139,15 +139,15 @@ async def test_users_patch_me(client):
         json={"display_name": "Pascal V."},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["display_name"] == "Pascal V."
 
 
 async def test_users_list_users(client):
     resp = await client.get("/api/users", headers=_auth(client._admin_token))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert len(body) >= 2
 
 
@@ -157,8 +157,8 @@ async def test_users_create_and_revoke_token(client):
         json={"label": "laptop"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert "token" in body
     assert "token_id" in body
     # Revoke
@@ -166,7 +166,7 @@ async def test_users_create_and_revoke_token(client):
         f"/api/me/tokens/{body['token_id']}",
         headers=_auth(client._admin_token),
     )
-    assert resp2.status in (200, 204)
+    assert resp2.status_code in (200, 204)
 
 
 # ─── Feed ─────────────────────────────────────────────────────────────────
@@ -178,13 +178,13 @@ async def test_feed_create_and_list_post(client):
         json={"type": "text", "content": "Hello world!"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    post = await resp.json()
+    assert resp.status_code == 201
+    post = resp.json()
     assert post["content"] == "Hello world!"
 
     resp2 = await client.get("/api/feed", headers=_auth(client._admin_token))
-    assert resp2.status == 200
-    feed = await resp2.json()
+    assert resp2.status_code == 200
+    feed = resp2.json()
     assert any(p["id"] == post["id"] for p in feed)
 
 
@@ -194,21 +194,21 @@ async def test_feed_edit_and_delete(client):
         json={"type": "text", "content": "v1"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
 
     r2 = await client.patch(
         f"/api/feed/posts/{post_id}",
         json={"content": "v2"},
         headers=_auth(client._admin_token),
     )
-    assert r2.status == 200
-    assert (await r2.json())["content"] == "v2"
+    assert r2.status_code == 200
+    assert r2.json()["content"] == "v2"
 
     r3 = await client.delete(
         f"/api/feed/posts/{post_id}",
         headers=_auth(client._admin_token),
     )
-    assert r3.status == 204
+    assert r3.status_code == 204
 
 
 async def test_feed_reaction_add_remove(client):
@@ -217,20 +217,20 @@ async def test_feed_reaction_add_remove(client):
         json={"type": "text", "content": "react me"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
 
     r2 = await client.post(
         f"/api/feed/posts/{post_id}/reactions",
         json={"emoji": "👍"},
         headers=_auth(client._admin_token),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
 
     r3 = await client.delete(
         f"/api/feed/posts/{post_id}/reactions/👍",
         headers=_auth(client._admin_token),
     )
-    assert r3.status == 200
+    assert r3.status_code == 200
 
 
 async def test_feed_comment_add_list(client):
@@ -239,21 +239,21 @@ async def test_feed_comment_add_list(client):
         json={"type": "text", "content": "comment me"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
 
     r2 = await client.post(
         f"/api/feed/posts/{post_id}/comments",
         json={"content": "nice post!"},
         headers=_auth(client._admin_token),
     )
-    assert r2.status == 201
+    assert r2.status_code == 201
 
     r3 = await client.get(
         f"/api/feed/posts/{post_id}/comments",
         headers=_auth(client._admin_token),
     )
-    assert r3.status == 200
-    comments = await r3.json()
+    assert r3.status_code == 200
+    comments = r3.json()
     assert len(comments) == 1
 
 
@@ -263,14 +263,14 @@ async def test_feed_non_author_cannot_edit(client):
         json={"type": "text", "content": "mine"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
 
     r2 = await client.patch(
         f"/api/feed/posts/{post_id}",
         json={"content": "hijack"},
         headers=_auth(client._bob_token),
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 # ─── Notifications ────────────────────────────────────────────────────────
@@ -289,15 +289,15 @@ async def test_notifications_list_and_unread(client):
         "/api/notifications",
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert len(body) >= 1
 
     resp2 = await client.get(
         "/api/notifications/unread-count",
         headers=_auth(client._bob_token),
     )
-    body2 = await resp2.json()
+    body2 = resp2.json()
     assert body2["unread"] >= 1
 
 
@@ -313,12 +313,12 @@ async def test_notifications_mark_all_read(client):
         "/api/notifications/read-all",
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     resp2 = await client.get(
         "/api/notifications/unread-count",
         headers=_auth(client._bob_token),
     )
-    assert (await resp2.json())["unread"] == 0
+    assert resp2.json()["unread"] == 0
 
 
 # ─── Conversations ────────────────────────────────────────────────────────
@@ -330,22 +330,22 @@ async def test_conversations_create_dm_and_send(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    conv = await resp.json()
+    assert resp.status_code == 201
+    conv = resp.json()
 
     resp2 = await client.post(
         f"/api/conversations/{conv['id']}/messages",
         json={"content": "hello bob"},
         headers=_auth(client._admin_token),
     )
-    assert resp2.status == 201
+    assert resp2.status_code == 201
 
     resp3 = await client.get(
         f"/api/conversations/{conv['id']}/messages",
         headers=_auth(client._admin_token),
     )
-    assert resp3.status == 200
-    msgs = await resp3.json()
+    assert resp3.status_code == 200
+    msgs = resp3.json()
     assert len(msgs) == 1
 
 
@@ -355,7 +355,7 @@ async def test_conversations_mark_read(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    conv_id = (await resp.json())["id"]
+    conv_id = resp.json()["id"]
     await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": "hi"},
@@ -365,7 +365,7 @@ async def test_conversations_mark_read(client):
         f"/api/conversations/{conv_id}/read",
         headers=_auth(client._bob_token),
     )
-    assert resp2.status == 200
+    assert resp2.status_code == 200
 
 
 async def test_conversations_list_conversations(client):
@@ -378,8 +378,8 @@ async def test_conversations_list_conversations(client):
         "/api/conversations",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert len(body) >= 1
 
 
@@ -392,15 +392,15 @@ async def test_spaces_create_and_get(client):
         json={"name": "Family", "emoji": "🏠"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    space = await resp.json()
+    assert resp.status_code == 201
+    space = resp.json()
     assert space["name"] == "Family"
 
     resp2 = await client.get(
         f"/api/spaces/{space['id']}",
         headers=_auth(client._admin_token),
     )
-    assert resp2.status == 200
+    assert resp2.status_code == 200
 
 
 async def test_spaces_update_and_dissolve(client):
@@ -409,21 +409,21 @@ async def test_spaces_update_and_dissolve(client):
         json={"name": "Temp"},
         headers=_auth(client._admin_token),
     )
-    sid = (await resp.json())["id"]
+    sid = resp.json()["id"]
 
     resp2 = await client.patch(
         f"/api/spaces/{sid}",
         json={"name": "Updated"},
         headers=_auth(client._admin_token),
     )
-    assert resp2.status == 200
-    assert (await resp2.json())["name"] == "Updated"
+    assert resp2.status_code == 200
+    assert resp2.json()["name"] == "Updated"
 
     resp3 = await client.delete(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    assert resp3.status == 200
+    assert resp3.status_code == 200
 
 
 async def test_spaces_member_management(client):
@@ -432,7 +432,7 @@ async def test_spaces_member_management(client):
         json={"name": "S"},
         headers=_auth(client._admin_token),
     )
-    sid = (await resp.json())["id"]
+    sid = resp.json()["id"]
 
     # ``POST /members`` now creates a pending invite (PR #470 — local
     # invites require the invitee's consent, parity with the §D1b
@@ -444,27 +444,27 @@ async def test_spaces_member_management(client):
         json={"user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    assert resp2.status == 202
-    invitation_id = (await resp2.json())["invitation_id"]
+    assert resp2.status_code == 202
+    invitation_id = resp2.json()["invitation_id"]
     resp2b = await client.post(
         f"/api/local_invites/{invitation_id}/accept",
         json={},
         headers=_auth(client._bob_token),
     )
-    assert resp2b.status == 200
+    assert resp2b.status_code == 200
 
     resp3 = await client.get(
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    members = await resp3.json()
+    members = resp3.json()
     assert len(members) == 2
 
     resp4 = await client.delete(
         f"/api/spaces/{sid}/members/{client._bob_uid}",
         headers=_auth(client._admin_token),
     )
-    assert resp4.status == 200
+    assert resp4.status_code == 200
 
 
 async def test_spaces_space_post(client):
@@ -473,21 +473,21 @@ async def test_spaces_space_post(client):
         json={"name": "PostSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await resp.json())["id"]
+    sid = resp.json()["id"]
 
     resp2 = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "space hello"},
         headers=_auth(client._admin_token),
     )
-    assert resp2.status == 201
+    assert resp2.status_code == 201
 
     resp3 = await client.get(
         f"/api/spaces/{sid}/feed",
         headers=_auth(client._admin_token),
     )
-    assert resp3.status == 200
-    feed = await resp3.json()
+    assert resp3.status_code == 200
+    feed = resp3.json()
     assert len(feed) == 1
 
 
@@ -497,21 +497,21 @@ async def test_spaces_invite_token_flow(client):
         json={"name": "InviteSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await resp.json())["id"]
+    sid = resp.json()["id"]
 
     resp2 = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={"uses": 1},
         headers=_auth(client._admin_token),
     )
-    assert resp2.status == 201
-    token = (await resp2.json())["token"]
+    assert resp2.status_code == 201
+    token = resp2.json()["token"]
 
     resp3 = await client.post(
         "/api/spaces/join",
         json={"token": token},
         headers=_auth(client._bob_token),
     )
-    assert resp3.status == 200
-    body = await resp3.json()
+    assert resp3.status_code == 200
+    body = resp3.json()
     assert body["role"] == "member"

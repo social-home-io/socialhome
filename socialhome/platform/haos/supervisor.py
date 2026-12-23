@@ -37,7 +37,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-import aiohttp
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
+
+from ...http_client import response_json
 
 log = logging.getLogger(__name__)
 
@@ -227,7 +230,7 @@ class SupervisorClient:
 
     def __init__(
         self,
-        session: aiohttp.ClientSession,
+        session: AsyncClient,
         base_url: str,
         token: str,
     ) -> None:
@@ -256,13 +259,13 @@ class SupervisorClient:
         without further substitution.
         """
         try:
-            async with self._session.get(
+            resp = await self._session.get(
                 f"{self._base_url}/addons/self/info",
                 headers=self._headers(),
-            ) as resp:
-                resp.raise_for_status()
-                data = await resp.json()
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            )
+            resp.raise_for_status()
+            data = response_json(resp)
+        except (WirehawkError, TimeoutError, ValueError) as exc:
             # ValueError covers a body that isn't JSON.
             log.warning("supervisor: /addons/self/info failed: %s", exc)
             return None
@@ -281,13 +284,13 @@ class SupervisorClient:
         call failed or the answer carried no data object (logged at
         WARNING)."""
         try:
-            async with self._session.get(
+            resp = await self._session.get(
                 f"{self._base_url}/network/info",
                 headers=self._headers(),
-            ) as resp:
-                resp.raise_for_status()
-                body = await resp.json()
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            )
+            resp.raise_for_status()
+            body = response_json(resp)
+        except (WirehawkError, TimeoutError, ValueError) as exc:
             # ValueError covers a body that isn't JSON.
             log.warning("supervisor: /network/info failed: %s", exc)
             return None
@@ -305,19 +308,19 @@ class SupervisorClient:
         :class:`HaBootstrap` builds it.
         """
         try:
-            async with self._session.post(
+            resp = await self._session.post(
                 f"{self._base_url}/discovery",
                 headers=self._headers(),
                 json=payload,
-            ) as resp:
-                if 200 <= resp.status < 300:
-                    return True
-                log.warning(
-                    "supervisor: discovery push returned HTTP %d",
-                    resp.status,
-                )
-                return False
-        except aiohttp.ClientError as exc:
+            )
+            if 200 <= resp.status_code < 300:
+                return True
+            log.warning(
+                "supervisor: discovery push returned HTTP %d",
+                resp.status_code,
+            )
+            return False
+        except WirehawkError as exc:
             log.warning("supervisor: discovery push failed: %s", exc)
             return False
 

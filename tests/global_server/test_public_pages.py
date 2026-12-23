@@ -11,8 +11,8 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
+from wirehawk.http.headers import Headers
 
 from socialhome.crypto import derive_instance_id, ed25519_public_key
 from socialhome.global_server import public
@@ -34,6 +34,7 @@ from socialhome.global_server.public import (
     node_share,
 )
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import AsyncTestClient, mime
 
 from .conftest import assert_strict_public_page
 
@@ -62,7 +63,7 @@ def _config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 
@@ -72,8 +73,8 @@ async def client(tmp_dir):
 
 async def test_landing_renders_server_name(client):
     resp = await client.get("/")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert "My Global Server" in text
     # QR img tag in Connect section.
     assert 'src="data:image/png;base64,' in text
@@ -83,7 +84,7 @@ async def test_landing_loads_self_hosted_fonts(client):
     """Manrope + Fraunces come from the GFS's own /static/fonts/, never
     Google Fonts — an anonymous visitor's browser reaches no third party."""
     resp = await client.get("/")
-    text = await resp.text()
+    text = resp.text
     assert '<link rel="stylesheet" href="/static/fonts/fonts.css" />' in text
     assert "fonts.googleapis.com" not in text
     assert "fonts.gstatic.com" not in text
@@ -92,9 +93,9 @@ async def test_landing_loads_self_hosted_fonts(client):
 
 async def test_static_fonts_are_served_with_font_types(client):
     css_resp = await client.get("/static/fonts/fonts.css")
-    assert css_resp.status == 200
-    assert css_resp.content_type == "text/css"
-    css = await css_resp.text()
+    assert css_resp.status_code == 200
+    assert mime(css_resp) == "text/css"
+    css = css_resp.text
     urls = re.findall(r"url\('([^']+)'\)", css)
     assert any(u.startswith("manrope-latin-") for u in urls)
     assert any(u.startswith("fraunces-latin-") for u in urls)
@@ -102,12 +103,12 @@ async def test_static_fonts_are_served_with_font_types(client):
         # Relative to the stylesheet — no absolute path, no other origin.
         assert re.fullmatch(r"[a-z0-9-]+\.woff2", url), url
         resp = await client.get(f"/static/fonts/{url}")
-        assert resp.status == 200, url
-        assert resp.content_type == "font/woff2", url
+        assert resp.status_code == 200, url
+        assert mime(resp) == "font/woff2", url
     for licence in ("Manrope-OFL.txt", "Fraunces-OFL.txt"):
         resp = await client.get(f"/static/fonts/{licence}")
-        assert resp.status == 200
-        assert "SIL Open Font License" in await resp.text()
+        assert resp.status_code == 200
+        assert "SIL Open Font License" in resp.text
 
 
 async def test_landing_renders_updated_server_name_from_db(client):
@@ -117,7 +118,7 @@ async def test_landing_renders_updated_server_name_from_db(client):
         "Pascal's GFS",
     )
     resp = await client.get("/")
-    text = await resp.text()
+    text = resp.text
     assert "Pascal&#x27;s GFS" in text or "Pascal's GFS" in text
 
 
@@ -151,7 +152,7 @@ async def test_landing_lists_active_spaces_only(client):
         )
     )
     resp = await client.get("/")
-    text = await resp.text()
+    text = resp.text
     assert "Active Space" in text
     assert "Pending Space" not in text
 
@@ -159,7 +160,7 @@ async def test_landing_lists_active_spaces_only(client):
 async def test_landing_hides_the_space_list_when_turned_off(tmp_dir):
     cfg = replace(_config(tmp_dir), landing_space_list=False)
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         fed_repo = app[gfs_fed_repo_key]
         await fed_repo.upsert_instance(
             ClientInstance(
@@ -178,8 +179,8 @@ async def test_landing_hides_the_space_list_when_turned_off(tmp_dir):
             )
         )
         resp = await tc.get("/?search=Active")
-        assert resp.status == 200
-        text = await resp.text()
+        assert resp.status_code == 200
+        text = resp.text
         # The pairing section stays; the directory is gone entirely.
         assert 'src="data:image/png;base64,' in text
         assert "Active Space" not in text
@@ -188,7 +189,7 @@ async def test_landing_hides_the_space_list_when_turned_off(tmp_dir):
         assert 'href="/?category=' not in text
         # The space's own page still answers.
         page = await tc.get("/spaces/sp-active")
-        assert page.status == 200
+        assert page.status_code == 200
 
 
 async def test_landing_search_filters(client):
@@ -219,7 +220,7 @@ async def test_landing_search_filters(client):
         )
     )
     resp = await client.get("/?search=makers")
-    text = await resp.text()
+    text = resp.text
     assert "Makers Space" in text
     assert "Garden Club" not in text
 
@@ -255,7 +256,7 @@ async def test_landing_category_filter(client):
     )
     # ?category=gaming keeps only the gaming space.
     resp = await client.get("/?category=gaming")
-    text = await resp.text()
+    text = resp.text
     assert "Gaming Guild" in text
     assert "Tech Talk" not in text
 
@@ -281,7 +282,7 @@ async def test_landing_shows_category_label(client):
         )
     )
     resp = await client.get("/")
-    text = await resp.text()
+    text = resp.text
     assert "Sports &amp; outdoors" in text or "Sports & outdoors" in text
 
 
@@ -315,7 +316,7 @@ async def test_landing_no_filter_shows_all_active(client):
         )
     )
     resp = await client.get("/")
-    text = await resp.text()
+    text = resp.text
     assert "Gaming Guild" in text
     assert "Tech Talk" in text
 
@@ -348,7 +349,7 @@ async def test_landing_renders_category_tabs(client):
             )
         )
     resp = await client.get("/")
-    text = await resp.text()
+    text = resp.text
     assert 'href="/?category=gaming"' in text
     assert 'href="/?category=non_profit"' in text
     # Assert a tab *label* that isn't also a plausible space name — the
@@ -362,7 +363,7 @@ async def test_landing_renders_category_tabs(client):
 
 async def test_landing_keeps_the_selected_category_tab_without_spaces(client):
     resp = await client.get("/?category=community")
-    text = await resp.text()
+    text = resp.text
     assert '<a href="/?category=community" class="active">Community</a>' in text
     assert 'href="/?category=gaming"' not in text
 
@@ -387,7 +388,7 @@ async def test_landing_shows_new_category_labels(client):
         )
     )
     resp = await client.get("/?category=community")
-    text = await resp.text()
+    text = resp.text
     assert "Repair Café" in text
     assert "· Community</div>" in text
 
@@ -424,8 +425,8 @@ async def test_landing_unknown_category_shows_all_with_all_tab_active(client):
         )
     )
     resp = await client.get("/?category=bogus")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     # All spaces remain visible regardless of the bogus filter value.
     assert "Gaming Guild" in text
     assert "Tech Talk" in text
@@ -440,15 +441,16 @@ async def test_landing_listing_rate_limit(client):
     assert LISTING_MAX_PER_MINUTE == 120
     paths = ["/", "/spaces/sp-none", "/join/tok-none"]
     statuses = [
-        (await client.get(paths[i % 3])).status for i in range(LISTING_MAX_PER_MINUTE)
+        (await client.get(paths[i % 3])).status_code
+        for i in range(LISTING_MAX_PER_MINUTE)
     ]
     assert 429 not in statuses
     resp = await client.get("/join/tok-none")
-    assert resp.status == 429
-    assert resp.content_type == "text/html"
+    assert resp.status_code == 429
+    assert mime(resp) == "text/html"
     retry = int(resp.headers["Retry-After"])
     assert 1 <= retry <= 60
-    text = await resp.text()
+    text = resp.text
     assert "Busy right now" in text
     assert f"try again in {retry} seconds" in text
     # A plain reload link — no script, works on any phone.
@@ -461,13 +463,13 @@ async def test_the_viewer_json_is_not_a_second_hit(client):
     JSON has its own equal window, so the visitor costs one hit of each
     and 120 visitors behind one address all get in."""
     for _ in range(LISTING_MAX_PER_MINUTE):
-        assert (await client.get("/join/tok-none")).status != 429
+        assert (await client.get("/join/tok-none")).status_code != 429
         resp = await client.post("/gfs/pages/invite", json={"token": "tok-none"})
-        assert resp.status != 429
+        assert resp.status_code != 429
     # The JSON's own window is spent now — and it stays JSON for the viewer.
     resp = await client.post("/gfs/pages/invite", json={"token": "tok-none"})
-    assert resp.status == 429
-    assert await resp.json() == {"error": "rate_limited"}
+    assert resp.status_code == 429
+    assert resp.json() == {"error": "rate_limited"}
     assert 1 <= int(resp.headers["Retry-After"]) <= 60
 
 
@@ -508,8 +510,8 @@ async def test_space_page_renders_connect_cta(client):
         )
     )
     resp = await client.get("/spaces/sp-deep")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     # The CTA sends a visitor to this server's landing page, where the
     # pairing code lives. It used to be an ``sh://join-space/…`` URL — a
     # scheme no client has ever registered, so the button did nothing
@@ -547,8 +549,8 @@ async def test_space_page_renders_icon_and_brand_colors(client):
         )
     )
     resp = await client.get("/spaces/sp-brand")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert 'class="space-avatar"' in text
     assert "data:image/webp;base64,aWNvbg==" in text  # icon
     assert "data:image/webp;base64,Y292ZXI=" in text  # cover
@@ -575,7 +577,7 @@ async def test_space_page_404_for_pending_or_banned(client):
         )
     )
     resp = await client.get("/spaces/sp-pending")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ─── Invite page ──────────────────────────────────────────────────────
@@ -615,8 +617,8 @@ async def test_invite_page_known_token(client):
         ),
     )
     resp = await client.get("/join/invtok-1")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert "Invite Me" in text
     # The page hands over the opaque blob as the code the SPA decodes. The
     # ``sh://gfs-invite/…`` URL it used to render was a dead scheme. Full
@@ -674,8 +676,8 @@ async def test_invite_page_qr_is_the_short_link_not_the_code(client, monkeypatch
 
     monkeypatch.setattr(public, "_render_qr_png_data_uri", spy)
     resp = await client.get("/join/invtok-qr")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert seen == ["http://gfs.test/join/invtok-qr"]
     assert f"socialhome://invite#{_REAL_SIZE_BLOB}" in text
     qr = re.search(r'<img class="qr" src="(data:image/png;base64,[^"]+)"', text)
@@ -685,7 +687,7 @@ async def test_invite_page_qr_is_the_short_link_not_the_code(client, monkeypatch
 
 async def test_invite_page_unknown_token_404(client):
     resp = await client.get("/join/no-such-token")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ─── Pairing tokens: one fresh code per view (spec §24.7.4) ────────────
@@ -707,8 +709,8 @@ async def test_every_landing_view_from_one_address_gets_its_own_code(client):
     tokens = []
     for _ in range(10):
         resp = await client.get("/")
-        assert resp.status == 200
-        text = await resp.text()
+        assert resp.status_code == 200
+        text = resp.text
         assert "please-wait" not in text
         tokens.append(_pair_token(text))
     assert None not in tokens
@@ -717,7 +719,7 @@ async def test_every_landing_view_from_one_address_gets_its_own_code(client):
     # same network, each with their own code).
     for i, token in enumerate(tokens[:2]):
         reg = await client.post("/gfs/register", json=_register_body(token, f"n{i}"))
-        assert reg.status == 200, await reg.text()
+        assert reg.status_code == 200, reg.text
 
 
 async def test_landing_says_so_when_the_address_has_too_many_live_codes(
@@ -727,10 +729,10 @@ async def test_landing_says_so_when_the_address_has_too_many_live_codes(
     QR, no code, and never a fake token."""
     monkeypatch.setattr(public, "PAIR_TOKEN_MAX_LIVE_PER_CLIENT", 3)
     for _ in range(3):
-        assert _pair_token(await (await client.get("/")).text()) is not None
+        assert _pair_token((await client.get("/")).text) is not None
     resp = await client.get("/")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert _pair_token(text) is None
     assert "please-wait" not in text
     assert "socialhome://gfs-pair/" not in text
@@ -740,17 +742,17 @@ async def test_landing_says_so_when_the_address_has_too_many_live_codes(
     assert "Connect your Social Home" in text
     # Another address is unaffected.
     other = await client.get("/", headers={"X-Forwarded-For": "198.51.100.77"})
-    assert _pair_token(await other.text()) is not None
+    assert _pair_token(other.text) is not None
 
 
 async def test_a_used_code_frees_its_slot(client, monkeypatch):
     """The cap counts LIVE codes: one registered with frees its place."""
     monkeypatch.setattr(public, "PAIR_TOKEN_MAX_LIVE_PER_CLIENT", 1)
-    token = _pair_token(await (await client.get("/")).text())
-    assert _pair_token(await (await client.get("/")).text()) is None
+    token = _pair_token((await client.get("/")).text)
+    assert _pair_token((await client.get("/")).text) is None
     reg = await client.post("/gfs/register", json=_register_body(token, "used"))
-    assert reg.status == 200
-    assert _pair_token(await (await client.get("/")).text()) is not None
+    assert reg.status_code == 200
+    assert _pair_token((await client.get("/")).text) is not None
 
 
 async def test_landing_says_so_when_the_server_has_too_many_live_codes(
@@ -762,10 +764,10 @@ async def test_landing_says_so_when_the_server_has_too_many_live_codes(
     monkeypatch.setattr(public, "PAIR_TOKEN_GUARANTEED_PER_CLIENT", 1)
     for n in (1, 2):
         resp = await client.get("/", headers={"X-Forwarded-For": f"198.51.100.{n}"})
-        assert _pair_token(await resp.text()) is not None
+        assert _pair_token(resp.text) is not None
     # 198.51.100.1 already holds its guaranteed one: the full server says no.
     resp = await client.get("/", headers={"X-Forwarded-For": "198.51.100.1"})
-    text = await resp.text()
+    text = resp.text
     assert _pair_token(text) is None
     assert "please-wait" not in text
     assert "This GFS is handing out too many pairing codes right now" in text
@@ -781,7 +783,7 @@ async def test_a_full_server_still_gives_a_fresh_address_a_code(client, monkeypa
         await client.get("/", headers={"X-Forwarded-For": "203.0.113.66"})
     for n in range(1, 4):
         resp = await client.get("/", headers={"X-Forwarded-For": f"198.51.100.{n}"})
-        assert _pair_token(await resp.text()) is not None
+        assert _pair_token(resp.text) is not None
 
 
 # ─── Pairing-code copy/paste fallback (socialhome:// scheme) ──────────
@@ -793,8 +795,8 @@ async def test_landing_renders_socialhome_pair_code(client):
     QR, plus a Copy-code button. Replaces the old ``sh://`` scheme
     that the SPA doesn't recognise."""
     resp = await client.get("/")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     # New scheme present in the rendered HTML.
     assert "socialhome://gfs-pair/http://gfs.test?token=" in text
     # Old scheme is gone — operators who script against the landing
@@ -810,20 +812,22 @@ async def test_landing_pair_code_carries_token_in_data_attr(client):
     inline JS shim — so screen-scraper tooling can extract the raw
     token without parsing the full URL."""
     resp = await client.get("/")
-    text = await resp.text()
+    text = resp.text
     assert "data-pair-token=" in text
 
 
 # ─── Client-IP resolution / trusted proxies ──────────────────────────
 
 
-def _fake_request(peer: str, xff: str | None = None):
-    """Minimal stand-in for ``web.Request`` — headers + transport peername."""
-    headers: dict[str, str] = {} if xff is None else {"X-Forwarded-For": xff}
+def _fake_request(peer: str, xff: str | None | list[str] = None):
+    """Minimal stand-in for ``web.Request`` — headers + peer address.
+
+    *xff* as a list sends one ``X-Forwarded-For`` line per entry.
+    """
+    lines = [] if xff is None else [xff] if isinstance(xff, str) else xff
+    headers = Headers([("X-Forwarded-For", line) for line in lines])
     return SimpleNamespace(
-        headers=headers,
-        transport=SimpleNamespace(get_extra_info=lambda _k: (peer, 40000)),
-        remote=peer,
+        headers=headers, remote_address=SimpleNamespace(host=peer, port=40000)
     )
 
 
@@ -832,6 +836,16 @@ def test_client_ip_ignores_forwarded_for_from_untrusted_peer():
     it would let one attacker mint an unlimited number of rate-limit buckets."""
     resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
     assert resolve(_fake_request("203.0.113.9", "1.2.3.4")) == "203.0.113.9"
+
+
+def test_client_ip_uses_the_last_entry_across_forwarded_for_lines():
+    """Two ``X-Forwarded-For`` lines: the proxy appends to the last one, so
+    a client-sent second line must not choose the address."""
+    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
+    req = _fake_request("127.0.0.1", ["9.9.9.9", "198.51.100.7"])
+    assert resolve(req) == "198.51.100.7"
+    req = _fake_request("127.0.0.1", ["9.9.9.9, 1.1.1.1", "198.51.100.8, 203.0.113.4"])
+    assert resolve(req) == "203.0.113.4"
 
 
 def test_client_ip_uses_last_forwarded_entry_from_trusted_peer():
@@ -881,8 +895,8 @@ def test_client_ip_falls_back_to_peer_on_garbage_forwarded_for():
     assert resolve(_fake_request("127.0.0.1", "")) == "127.0.0.1"
 
 
-def test_client_ip_without_transport_is_unknown():
-    req = SimpleNamespace(headers={}, transport=None, remote=None)
+def test_client_ip_without_a_peer_address_is_unknown():
+    req = SimpleNamespace(headers={}, remote_address=SimpleNamespace(host="", port=0))
     assert ClientIpResolver(DEFAULT_TRUSTED_PROXIES)(req) == "unknown"
 
 
@@ -1022,7 +1036,7 @@ async def test_publish_limiter_cannot_be_bypassed_by_spoofed_forwarded_for(
     shed a flood even when every request carries a fresh ``X-Forwarded-For``."""
     cfg = replace(_config(tmp_dir), trusted_proxies=())
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         body = {
             "channel_id": "0f" * 16,
             "payload": "x",
@@ -1034,7 +1048,7 @@ async def test_publish_limiter_cannot_be_bypassed_by_spoofed_forwarded_for(
                 json=body,
                 headers={"X-Forwarded-For": f"10.9.{i // 256}.{i % 256}"},
             )
-            statuses.append(resp.status)
+            statuses.append(resp.status_code)
         assert 429 in statuses
         assert statuses[-1] == 429
 
@@ -1042,10 +1056,10 @@ async def test_publish_limiter_cannot_be_bypassed_by_spoofed_forwarded_for(
 async def test_publish_limiter_buckets_per_client_behind_a_trusted_proxy(
     tmp_dir,
 ):
-    """With the loopback TestServer peer trusted, each distinct LAST entry is
+    """With the loopback AsyncTestServer peer trusted, each distinct LAST entry is
     its own bucket — a real reverse-proxy deployment keeps per-client limits."""
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         body = {
             "channel_id": "0f" * 16,
             "payload": "x",
@@ -1056,21 +1070,21 @@ async def test_publish_limiter_buckets_per_client_behind_a_trusted_proxy(
                 json=body,
                 headers={"X-Forwarded-For": "198.51.100.1"},
             )
-            assert resp.status != 429
+            assert resp.status_code != 429
         # Same client → shed.
         resp = await tc.post(
             "/gfs/channels/publish-anon",
             json=body,
             headers={"X-Forwarded-For": "198.51.100.1"},
         )
-        assert resp.status == 429
+        assert resp.status_code == 429
         # A DIFFERENT client behind the same proxy is unaffected.
         resp = await tc.post(
             "/gfs/channels/publish-anon",
             json=body,
             headers={"X-Forwarded-For": "198.51.100.2"},
         )
-        assert resp.status != 429
+        assert resp.status_code != 429
         # A client-supplied prefix does not buy a fresh bucket — the proxy's
         # appended last entry is what counts.
         resp = await tc.post(
@@ -1078,7 +1092,7 @@ async def test_publish_limiter_buckets_per_client_behind_a_trusted_proxy(
             json=body,
             headers={"X-Forwarded-For": "1.1.1.1, 198.51.100.1"},
         )
-        assert resp.status == 429
+        assert resp.status_code == 429
 
 
 def test_resolver_bucket_collapses_ipv6_to_its_64():
@@ -1113,7 +1127,7 @@ async def test_publish_limiter_buckets_ipv6_clients_by_64(tmp_dir):
     """Rotating through a /64 behind a trusted proxy hits ONE bucket; a
     different /64 keeps its own budget."""
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         body = {
             "channel_id": "0f" * 16,
             "payload": "x",
@@ -1125,7 +1139,7 @@ async def test_publish_limiter_buckets_ipv6_clients_by_64(tmp_dir):
                 json=body,
                 headers={"X-Forwarded-For": f"2001:db8:9:9::{i + 1:x}"},
             )
-            statuses.append(resp.status)
+            statuses.append(resp.status_code)
         assert 429 not in statuses[:-1]
         assert statuses[-1] == 429
         resp = await tc.post(
@@ -1133,7 +1147,7 @@ async def test_publish_limiter_buckets_ipv6_clients_by_64(tmp_dir):
             json=body,
             headers={"X-Forwarded-For": "2001:db8:9:a::1"},
         )
-        assert resp.status != 429
+        assert resp.status_code != 429
 
 
 # ─── Strict CSP on every public page ──────────────────────────────────
@@ -1159,8 +1173,8 @@ async def test_landing_has_strict_csp(client):
         client._app, space_id="sp-csp", name="CSP", accent_color="#123456"
     )
     resp = await client.get("/")
-    text = await resp.text()
-    assert resp.status == 200
+    text = resp.text
+    assert resp.status_code == 200
     assert "sp-csp" in text
     assert_strict_public_page(resp, text)
 
@@ -1170,7 +1184,7 @@ async def test_landing_space_accent_survives_without_style_attribute(client):
     await _seed_listed_space(
         client._app, space_id="sp-acc", name="Acc", accent_color="#a1b2c3"
     )
-    text = await (await client.get("/")).text()
+    text = (await client.get("/")).text
     assert "border-left: 6px solid #a1b2c3" in text
 
 
@@ -1185,8 +1199,8 @@ async def test_space_page_has_strict_csp(client):
         primary_color="#112233",
     )
     resp = await client.get("/spaces/sp-csp2")
-    text = await resp.text()
-    assert resp.status == 200
+    text = resp.text
+    assert resp.status_code == 200
     assert_strict_public_page(resp, text)
 
 
@@ -1211,7 +1225,7 @@ async def test_space_colours_must_be_hex(client, evil):
     )
     for path in ("/", "/spaces/sp-evil"):
         resp = await client.get(path)
-        text = await resp.text()
+        text = resp.text
         assert "evil.example" not in text
         assert "expression(" not in text
         assert "alert(1)" not in text
@@ -1232,15 +1246,15 @@ async def _seed_invite(app, token: str = "invtok-csp") -> None:
 async def test_invite_page_has_strict_csp(client):
     await _seed_invite(client._app)
     resp = await client.get("/join/invtok-csp")
-    text = await resp.text()
-    assert resp.status == 200
+    text = resp.text
+    assert resp.status_code == 200
     assert_strict_public_page(resp, text)
 
 
 async def test_dead_invite_page_has_strict_csp(client):
     resp = await client.get("/join/no-such-token")
-    text = await resp.text()
-    assert resp.status == 404
+    text = resp.text
+    assert resp.status_code == 404
     assert_strict_public_page(resp, text)
 
 
@@ -1249,13 +1263,13 @@ async def test_copy_buttons_load_the_static_script(client):
     'self'``), not an inline script — on the landing and the invite page."""
     await _seed_invite(client._app)
     for path in ("/", "/join/invtok-csp"):
-        text = await (await client.get(path)).text()
+        text = (await client.get(path)).text
         assert 'src="/static/copy_button.js"' in text
         assert "data-copy-target=" in text
     js = await client.get("/static/copy_button.js")
-    assert js.status == 200
-    assert "javascript" in js.content_type
-    body = await js.text()
+    assert js.status_code == 200
+    assert "javascript" in js.headers["Content-Type"]
+    body = js.text
     assert "data-copy-target" in body
     assert "clipboard" in body
 
@@ -1266,7 +1280,7 @@ async def test_landing_header_image_is_same_origin(client):
     the src is root-relative."""
     await client._app[gfs_admin_repo_key].set_config("header_image_file", "hero.webp")
     resp = await client.get("/")
-    text = await resp.text()
+    text = resp.text
     assert 'src="/media/hero.webp"' in text
     assert "http://gfs.test/media/" not in text
     assert_strict_public_page(resp, text)
@@ -1299,12 +1313,13 @@ async def test_the_listing_limit_is_shared_across_live_nodes(tmp_dir, monkeypatc
     app = create_gfs_app(
         GfsConfig(host="127.0.0.1", port=0, base_url="", data_dir=str(tmp_dir))
     )
-    tc = TestClient(TestServer(app))
-    await tc.start_server()
+    tc = AsyncTestClient(app)
+    await tc.start()
     try:
         share = node_share(LISTING_MAX_PER_MINUTE, 4)
         statuses = [
-            (await tc.get("/gfs/pages/spaces/nope")).status for _ in range(share + 1)
+            (await tc.get("/gfs/pages/spaces/nope")).status_code
+            for _ in range(share + 1)
         ]
         assert statuses[:share] == [404] * share
         assert statuses[share] == 429

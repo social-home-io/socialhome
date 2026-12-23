@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import logging
 from datetime import UTC, datetime, timedelta
 
 import aiofiles
@@ -19,15 +20,18 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from PIL import Image
+from wirehawk import web
 
 from socialhome.crypto import b64url_encode
 from socialhome.domain.highlight import HighlightAudience, HighlightFrameType
+from socialhome.http_client import new_client, total_timeout
 from socialhome.media import profile_picture as profile_picture_mod
 from socialhome.media.profile_picture import PublicPictureCache
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.highlight_repo import SqliteHighlightRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.services import highlight_public_framing as framing
+from socialhome.services import highlight_signaling_handler as hsh
 from socialhome.services.highlight_public_profile import open_profile, parse_viewer_key
 from socialhome.services.highlight_public_seal import (
     MAX_TOKEN_LEN,
@@ -42,6 +46,7 @@ from socialhome.services.highlight_signaling_handler import (
     _default_peer_factory,
 )
 from socialhome.webrtc_ice import build_ice_servers
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 #: The share token the viewer opened, and its ephemeral key (sent as ``vk``).
 TOKEN = "tok-1"
@@ -115,25 +120,26 @@ class _StubPeer:
         self.closed = True
 
 
-class _StubResp:
+class _StubResp(FakeResponse):
     def __init__(self, status: int = 200, body: dict | None = None):
-        self.status = status
-        self._body = body or {}
+        super().__init__(status, json=body or {})
+
+
+class _RelaySession:
+    """The relay upload's own client: here whatever stub the test put on
+    ``handler._http_client``."""
+
+    def __init__(self, handler) -> None:
+        self._handler = handler
 
     async def __aenter__(self):
-        return self
+        return self._handler._http_client
 
     async def __aexit__(self, *a):
         return False
 
-    async def json(self):
-        return self._body
 
-    async def text(self):
-        return ""
-
-
-class _StubSession:
+class _StubSession(StreamFromVerbs):
     def __init__(self):
         self.posts: list[tuple[str, dict]] = []
 
@@ -143,19 +149,18 @@ class _StubSession:
 
 
 class _RecordingRelayPost:
-    """Async-CM that drains the streamed ``data`` body into bytes."""
+    """Async-CM that drains the streamed ``content`` body into bytes."""
 
-    def __init__(self, sess, url, data, headers):
+    def __init__(self, sess, url, content, headers):
         self._sess = sess
         self._url = url
-        self._data = data
+        self._content = content
         self._headers = headers
 
     async def __aenter__(self):
         body = b""
-        if hasattr(self._data, "__aiter__"):
-            async for chunk in self._data:
-                body += chunk
+        async for chunk in self._content:
+            body += chunk
         self._sess.relay_calls.append((self._url, dict(self._headers), body))
         return _StubResp(200, {"status": "ok"})
 
@@ -163,14 +168,14 @@ class _RecordingRelayPost:
         return False
 
 
-class _RecordingSession:
+class _RecordingSession(StreamFromVerbs):
     """Captures the relay streaming POST (url, headers, drained body)."""
 
     def __init__(self):
         self.relay_calls: list[tuple[str, dict, bytes]] = []
 
-    def post(self, url, *, data=None, headers=None, **_kw):
-        return _RecordingRelayPost(self, url, data, headers or {})
+    def post(self, url, *, content=None, headers=None, **_kw):
+        return _RecordingRelayPost(self, url, content, headers or {})
 
 
 # ─── Fixtures ────────────────────────────────────────────────────────────
@@ -257,6 +262,7 @@ def _make_handler(repos, *, peer_factory=None):
         peer_factory=peer_factory or _factory,
     )
     handler.attach_session(_StubSession())
+    handler._relay_client_factory = lambda: _RelaySession(handler)
     handler.attach_identity(own_instance_id="inst-self", signing_key=b"\x00" * 32)
     handler.attach_ice_servers([{"urls": ["stun:stun.example"]}])
     return handler, last_peer
@@ -506,14 +512,11 @@ async def test_stop_cancels_in_flight_relay_tasks(repos, published_highlight):
     started = asyncio.Event()
     release = asyncio.Event()
 
-    class _BlockingSession:
-        def post(self, url, *, data=None, headers=None, **_kw):
-            return _BlockingPost(data)
+    class _BlockingSession(StreamFromVerbs):
+        def post(self, url, **_kw):
+            return _BlockingPost()
 
     class _BlockingPost:
-        def __init__(self, data):
-            self._data = data
-
         async def __aenter__(self):
             started.set()
             await release.wait()  # hold the stream open
@@ -793,7 +796,7 @@ async def test_post_answer_logs_on_http_error(repos, published_highlight):
     """A 500 from the GFS is logged but doesn't crash the serve task."""
     highlight_id, *_ = published_highlight
 
-    class _ErrSession(_StubSession):
+    class _ErrSession(_StubSession, StreamFromVerbs):
         def post(self, url, *, json=None, **_kw):
             self.posts.append((url, json or {}))
             return _StubResp(500, {"error": "down"})
@@ -1471,3 +1474,170 @@ async def test_aiolib_answerer_peer_send_goes_out_once_the_viewer_drains():
     await asyncio.wait_for(nxt, timeout=1.0)
     assert ch.sent == [b"f0", b"f1"]
     await peer.close()
+
+
+# ─── The relay upload on the wire ───────────────────────────────────────
+
+
+def _wire_relay(repos, server, monkeypatch):
+    """A handler whose relay uploads go to *server* with the production
+    client, and the closing of its stream observed."""
+    handler, _ = _make_handler(repos)
+    handler._relay_client_factory = new_client
+    closed = asyncio.Event()
+
+    async def _gfs_url(path, _highlight_id):
+        return server.url(path)
+
+    monkeypatch.setattr(HighlightSignalingHandler, "_gfs_url", staticmethod(_gfs_url))
+
+    def stream(chunks):
+        async def _iter(*_a, **_kw):
+            try:
+                async for chunk in chunks():
+                    yield chunk
+            finally:
+                closed.set()
+
+        monkeypatch.setattr(
+            HighlightSignalingHandler, "_iter_sealed_stream", staticmethod(_iter)
+        )
+
+    return handler, stream, closed
+
+
+async def _endless():
+    while True:
+        yield b"x" * 1024
+        await asyncio.sleep(0)
+
+
+def _relay_app(post, path="/gfs/highlight_rtc/relay-stream/{relay_id}"):
+    app = web.Application()
+    app.add_route("POST", path, post)
+    return app
+
+
+async def test_the_relay_upload_reaches_the_gfs_chunk_by_chunk(
+    repos, wirehawk_async_server, monkeypatch
+):
+    """The GFS has the first chunk while the next one is not made yet, and
+    no proxy from the environment is asked."""
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    got: list[bytes] = []
+    first = asyncio.Event()
+    headers: dict[str, str] = {}
+
+    async def post(request):
+        headers.update(request.headers)
+        async for chunk in request.content.iter_any():
+            got.append(chunk)
+            first.set()
+        return web.json_response({"status": "ok"})
+
+    async def chunks():
+        yield b"one"
+        await asyncio.wait_for(first.wait(), 5)
+        yield b"two"
+
+    server = await wirehawk_async_server(_relay_app(post))
+    handler, stream, closed = _wire_relay(repos, server, monkeypatch)
+    stream(chunks)
+    await handler._serve_relay("r-1", "h-1")
+    assert got == [b"one", b"two"]
+    assert closed.is_set()
+    assert headers["Transfer-Encoding"] == "chunked"
+    assert headers["Content-Type"] == "application/octet-stream"
+    assert headers["X-SH-Instance"] == "inst-self"
+
+
+@pytest.mark.parametrize("status", [404, 307])
+async def test_an_early_answer_ends_the_relay_upload(
+    repos, wirehawk_async_server, monkeypatch, caplog, status
+):
+    """The GFS answers while the stream still runs (the viewer left, a
+    redirect): the upload stops, its stream is closed, the status is logged
+    and a redirect is not followed."""
+    posts: list[str] = []
+
+    async def post(request):
+        posts.append(request.path)
+        return web.Response(status=status, headers={"Location": "/elsewhere"})
+
+    app = _relay_app(post)
+    app.add_route("POST", "/elsewhere", post)
+    server = await wirehawk_async_server(app)
+    handler, stream, closed = _wire_relay(repos, server, monkeypatch)
+    stream(_endless)
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(handler._serve_relay("r-1", "h-1"), 5)
+    assert closed.is_set()
+    assert posts == ["/gfs/highlight_rtc/relay-stream/r-1"]
+    assert f"returned HTTP {status}" in caplog.text
+
+
+async def test_a_relay_upload_that_fails_is_a_warning(
+    repos, wirehawk_async_server, monkeypatch, caplog
+):
+    """A dropped connection, a stream that raises, the deadline and an
+    unreachable GFS: one WARNING each, never an escaping exception, and the
+    stream is closed."""
+
+    async def drop(request):
+        await request.content.readany()
+        request.abort()
+        return web.Response()
+
+    async def drain(request):
+        await request.read()
+        return web.Response()
+
+    async def broken():
+        yield b"one"
+        raise OSError("media file gone")
+
+    dropping = await wirehawk_async_server(_relay_app(drop))
+    draining = await wirehawk_async_server(_relay_app(drain))
+    monkeypatch.setattr(hsh, "RELAY_UPLOAD_TIMEOUT", total_timeout(0.3))
+    for server, chunks, text in (
+        (dropping, _endless, "failed"),
+        (draining, broken, "media file gone"),
+        (draining, _endless, "total timeout"),
+    ):
+        caplog.clear()
+        handler, stream, closed = _wire_relay(repos, server, monkeypatch)
+        stream(chunks)
+        await asyncio.wait_for(handler._serve_relay("r-1", "h-1"), 5)
+        assert closed.is_set()
+        assert text in caplog.text
+
+    await draining.close()
+    caplog.clear()
+    monkeypatch.setattr(draining, "url", lambda path: "http://127.0.0.1:1" + path)
+    handler, stream, _closed = _wire_relay(repos, draining, monkeypatch)
+    stream(_endless)
+    await handler._serve_relay("r-1", "h-1")
+    assert "failed" in caplog.text
+
+
+async def test_stopping_closes_the_stream_of_a_running_relay_upload(
+    repos, published_highlight, wirehawk_async_server, monkeypatch
+):
+    highlight_id, *_ = published_highlight
+    started = asyncio.Event()
+
+    async def post(request):
+        async for _chunk in request.content.iter_any():
+            started.set()
+        return web.Response()
+
+    server = await wirehawk_async_server(_relay_app(post))
+    handler, stream, closed = _wire_relay(repos, server, monkeypatch)
+    stream(_endless)
+    await handler.handle_signal(_relay(highlight_id, TOKEN))
+    await asyncio.wait_for(started.wait(), 5)
+    await handler.stop()
+    await asyncio.wait_for(closed.wait(), 5)

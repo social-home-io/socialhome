@@ -160,23 +160,21 @@ class _Outbound:
         self.sent.append((to_instance_id, event_type, payload))
 
 
-async def _household(aiohttp_client, tmp_dir, name: str) -> Household:
+async def _household(app_client, tmp_dir, name: str) -> Household:
     app = create_app(_config(tmp_dir, name))
-    await aiohttp_client(app)
+    await app_client(app)
     outbound = _Outbound()
     app[calendar_service_key]._federation = outbound
     return Household(app=app, db=app[db_key], sent=outbound.sent)
 
 
-async def _households(
-    aiohttp_client, tmp_dir, *, relay_via: str | None, kiki_hidden: bool
-):
+async def _households(app_client, tmp_dir, *, relay_via: str | None, kiki_hidden: bool):
     """Anna's household and Kiki's. Kiki (10) is protected; Mum is the
     household admin and her guardian. ``relay_via``: how Kiki's household
     paired with Anna's; ``kiki_hidden``: whether Kiki's admin hid her from
     Anna's household."""
-    anna = await _household(aiohttp_client, tmp_dir, "org")
-    kiki = await _household(aiohttp_client, tmp_dir, "kid")
+    anna = await _household(app_client, tmp_dir, "org")
+    kiki = await _household(app_client, tmp_dir, "kid")
     await anna.db.enqueue(
         "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
         ("anna", "u-anna", "Anna"),
@@ -227,16 +225,16 @@ async def _hide_kiki(kiki: Household) -> None:
 
 
 @pytest.fixture
-async def refused(aiohttp_client, tmp_dir):
+async def refused(app_client, tmp_dir):
     """Paired by QR, but Kiki is hidden from Anna's household."""
-    return await _households(aiohttp_client, tmp_dir, relay_via=None, kiki_hidden=True)
+    return await _households(app_client, tmp_dir, relay_via=None, kiki_hidden=True)
 
 
 @pytest.fixture
-async def allowed(aiohttp_client, tmp_dir):
+async def allowed(app_client, tmp_dir):
     """Introduced by the §11 trust relay, and Kiki is visible to it."""
     return await _households(
-        aiohttp_client, tmp_dir, relay_via=INTRODUCER, kiki_hidden=False
+        app_client, tmp_dir, relay_via=INTRODUCER, kiki_hidden=False
     )
 
 

@@ -35,7 +35,7 @@ class _StubWs:
         self.closed = False
         self.sent: list[str] = []
 
-    async def send_str(self, msg: str) -> None:
+    async def send_text(self, msg: str) -> None:
         self.sent.append(msg)
 
 

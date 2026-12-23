@@ -14,14 +14,14 @@ has (``409 APP_ENGINE_UNSUPPORTED``):
 
 Every route needs the app's ``people`` permission; the engine checks the
 caller is seated at the table. Refusals are coded domain errors mapped by
-``BaseView._iter``.
+``BaseView.dispatch``.
 """
 
 from __future__ import annotations
 
 import re
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_engines import AppEngineActionError, EngineCall
 from ..app_keys import app_engine_registry_key
@@ -48,7 +48,7 @@ class _EngineView(AppPermissionView):
                 actor_user_id=self.user.user_id,
                 method=method,
                 action=action,
-                body=body if isinstance(body, dict) else {},
+                body=body,
             )
         )
         return self._json(result)

@@ -30,7 +30,8 @@ from collections import defaultdict
 from typing import Any
 
 import nbjson
-from aiohttp import WSCloseCode, web
+from wirehawk import WebSocketClosed, web
+from wirehawk.websocket import CloseCode
 
 from ..security import sanitise_for_api
 
@@ -44,7 +45,7 @@ class WebSocketManager:
 
     def __init__(self) -> None:
         # ``set`` so duplicate registrations are idempotent.
-        self._by_user: dict[str, set[web.WebSocketResponse]] = defaultdict(set)
+        self._by_user: dict[str, set[web.AsyncWebSocket]] = defaultdict(set)
         # Per-session "I have this DM thread open right now" marker. The
         # SPA emits ``{type: 'dm.active', data: {conversation_id}}`` on
         # mount of a DM thread and ``conversation_id=null`` on unmount /
@@ -53,18 +54,18 @@ class WebSocketManager:
         # actively watching the thread — the message itself still
         # renders via the regular DM broadcast, but the notification
         # noise that the user would have to clear manually is gone.
-        self._active_conv: dict[web.WebSocketResponse, str | None] = {}
+        self._active_conv: dict[web.AsyncWebSocket, str | None] = {}
         self._lock = asyncio.Lock()
 
     # ─── Lifecycle ────────────────────────────────────────────────────────
 
-    async def register(self, user_id: str, ws: web.WebSocketResponse) -> None:
+    async def register(self, user_id: str, ws: web.AsyncWebSocket) -> None:
         async with self._lock:
             self._by_user[user_id].add(ws)
             self._active_conv.setdefault(ws, None)
         log.debug("ws.register: user=%s total=%d", user_id, self.connection_count())
 
-    async def unregister(self, user_id: str, ws: web.WebSocketResponse) -> None:
+    async def unregister(self, user_id: str, ws: web.AsyncWebSocket) -> None:
         async with self._lock:
             sessions = self._by_user.get(user_id)
             if sessions is not None:
@@ -90,7 +91,7 @@ class WebSocketManager:
     async def set_active_conversation(
         self,
         user_id: str,
-        ws: web.WebSocketResponse,
+        ws: web.AsyncWebSocket,
         conversation_id: str | None,
     ) -> None:
         """Mark *ws* as actively viewing *conversation_id* (or clear).
@@ -162,11 +163,10 @@ class WebSocketManager:
     async def close_all(self, *, timeout: float = 5.0) -> None:
         """Close every registered WebSocket with a GOING_AWAY frame.
 
-        Wired into the app's ``on_shutdown`` hook. aiohttp doesn't
-        cancel pending request handlers on shutdown — without this,
-        each handler sits in ``async for msg in ws`` forever and the
-        process hangs on Ctrl-C until every browser tab is closed by
-        hand. Sending the close frame unblocks the iterator, the
+        Wired into the app's ``on_shutdown`` hook. The server
+        waits for running handlers on shutdown — without this, each one
+        sits in ``async for msg in ws`` until the grace period is over and
+        its tab sees the connection drop instead of a close frame. Sending the close frame unblocks the iterator, the
         handler's ``finally`` runs (which calls
         :meth:`unregister`), and the task exits.
 
@@ -179,7 +179,7 @@ class WebSocketManager:
             return
         log.info("ws.close_all: closing %d sockets", len(sockets))
         await _close_sockets(
-            sockets, WSCloseCode.GOING_AWAY, b"server shutting down", timeout
+            sockets, CloseCode.GOING_AWAY, "server shutting down", timeout
         )
 
     async def close_user(self, user_id: str, *, timeout: float = 5.0) -> int:
@@ -191,7 +191,7 @@ class WebSocketManager:
             sockets = list(self._by_user.get(user_id, set()))
         if sockets:
             await _close_sockets(
-                sockets, WSCloseCode.POLICY_VIOLATION, b"signed out", timeout
+                sockets, CloseCode.POLICY_VIOLATION, "signed out", timeout
             )
         return len(sockets)
 
@@ -200,7 +200,7 @@ class WebSocketManager:
     async def _send_many(
         self,
         user_id: str,
-        sessions: list[web.WebSocketResponse],
+        sessions: list[web.AsyncWebSocket],
         payload: dict[str, Any],
     ) -> int:
         msg = nbjson.dumps(
@@ -209,15 +209,15 @@ class WebSocketManager:
             option=nbjson.OPT_PASSTHROUGH_DATETIME,
         ).decode()
         delivered = 0
-        dead: list[web.WebSocketResponse] = []
+        dead: list[web.AsyncWebSocket] = []
         for ws in sessions:
             if ws.closed:
                 dead.append(ws)
                 continue
             try:
-                await ws.send_str(msg)
+                await ws.send_text(msg)
                 delivered += 1
-            except ConnectionResetError, RuntimeError, asyncio.CancelledError:
+            except WebSocketClosed, RuntimeError, asyncio.CancelledError:
                 dead.append(ws)
             except Exception as exc:  # defensive
                 log.debug("ws send failed user=%s: %s", user_id, exc, exc_info=True)
@@ -233,16 +233,16 @@ class WebSocketManager:
 
 
 async def _close_sockets(
-    sockets: list[web.WebSocketResponse],
-    code: WSCloseCode,
-    message: bytes,
+    sockets: list[web.AsyncWebSocket],
+    code: CloseCode,
+    reason: str,
     timeout: float,
 ) -> None:
     """Close *sockets* with *code*, bounded by *timeout*; never raises."""
 
-    async def _close(ws: web.WebSocketResponse) -> None:
+    async def _close(ws: web.AsyncWebSocket) -> None:
         try:
-            await ws.close(code=code, message=message)
+            await ws.close(code=code, reason=reason)
         except Exception as exc:  # defensive — closing should not raise
             log.debug("ws close failed: %s", exc, exc_info=True)
 

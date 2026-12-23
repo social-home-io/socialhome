@@ -11,7 +11,7 @@ import os
 import time
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.crypto import (
     b64url_encode,
@@ -344,19 +344,14 @@ class _FixedIp:
         return "203.0.113.9"
 
 
-class _Resource:
-    def __init__(self, canonical):
-        self.canonical = canonical
-
-
 class _Route:
-    def __init__(self, canonical):
-        self.resource = _Resource(canonical) if canonical is not None else None
+    def __init__(self, path):
+        self.path = path
 
 
 class _MatchInfo:
-    def __init__(self, canonical):
-        self.route = _Route(canonical)
+    def __init__(self, path):
+        self.route = _Route(path) if path is not None else None
 
 
 class _RoutedRequest:

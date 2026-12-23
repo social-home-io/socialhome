@@ -39,7 +39,7 @@ import html
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from aiohttp import web
+from wirehawk import web
 
 from ..csp import render_csp
 from .page_models import (

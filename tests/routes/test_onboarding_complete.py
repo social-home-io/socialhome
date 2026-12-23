@@ -20,7 +20,7 @@ async def test_onboarding_complete_clears_is_new_member_flag(client):
         "/api/me/onboarding-complete",
         headers=_auth(client._tok),
     )
-    assert r.status == 204, await r.text()
+    assert r.status_code == 204, r.text
 
     row = await client._db.fetchone(
         "SELECT is_new_member FROM users WHERE username='admin'",
@@ -37,10 +37,10 @@ async def test_onboarding_complete_is_idempotent(client):
         "/api/me/onboarding-complete",
         headers=_auth(client._tok),
     )
-    assert r1.status == 204
-    assert r2.status == 204
+    assert r1.status_code == 204
+    assert r2.status_code == 204
 
 
 async def test_onboarding_complete_requires_auth(client):
     r = await client.post("/api/me/onboarding-complete")
-    assert r.status == 401
+    assert r.status_code == 401

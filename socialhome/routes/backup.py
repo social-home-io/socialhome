@@ -27,11 +27,12 @@ the host filesystem and can use ``sqlite3`` / ``rsync`` directly.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..auth import require_admin
-from ..hardening import DEFAULT_MEDIA_MAX_BYTES, read_body_capped
+from ..hardening import DEFAULT_MEDIA_MAX_BYTES, expect_upload, read_body_capped
+from ..http_server import keep_while_paused
 from ..security import error_response
 from ..services.backup_service import (
     BackupError,
@@ -42,8 +43,8 @@ from .base import BaseView
 #: Cap on an uploaded archive. Equals the non-JSON ``Content-Length`` cap of
 #: ``build_body_size_middleware`` so the two never disagree;
 #: ``restore_from_bytes`` buffers the archive in memory anyway. Enforced
-#: while streaming — ``request.read()`` would stop at aiohttp's 1 MiB
-#: ``client_max_size``, which no real archive (DB + media) fits in.
+#: while streaming — ``request.read()`` would stop at the server's 1 MiB
+#: ceiling, which no real archive (DB + media) fits in.
 BACKUP_IMPORT_MAX_BYTES: int = DEFAULT_MEDIA_MAX_BYTES
 
 
@@ -81,13 +82,15 @@ class BackupExportView(BaseView):
         await db.checkpoint("TRUNCATE")
         svc = self.svc(K.backup_service_key)
         body = await svc.export_to_bytes()
-        return web.Response(
+        response = web.Response(
             body=body,
             content_type="application/gzip",
             headers={
                 "Content-Disposition": 'attachment; filename="socialhome-backup.tar.gz"',
             },
         )
+        keep_while_paused(response)
+        return response
 
 
 class BackupImportView(BaseView):
@@ -95,6 +98,7 @@ class BackupImportView(BaseView):
 
     async def post(self) -> web.Response:
         require_admin(self.request)
+        expect_upload(self.request, BACKUP_IMPORT_MAX_BYTES)
         body = await read_body_capped(self.request, BACKUP_IMPORT_MAX_BYTES)
         if not body:
             return error_response(422, "BACKUP_INVALID", "empty body")

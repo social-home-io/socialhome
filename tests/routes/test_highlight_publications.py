@@ -100,8 +100,8 @@ async def test_publish_returns_url_and_token(client, seeded_highlight, stub_serv
         json={"gfs_id": "gfs-abc", "label": "twitter"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["token"] == "tok-A"
     assert body["url"].startswith("https://gfs.example/")
     assert body["label"] == "twitter"
@@ -118,7 +118,7 @@ async def test_publish_without_gfs_id_returns_422(
         json={"label": "twitter"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     assert stub_service.publish_calls == []
 
 
@@ -127,22 +127,22 @@ async def test_publish_unauthenticated_returns_401(client, seeded_highlight):
         f"/api/highlights/{seeded_highlight}/publish",
         json={"gfs_id": "gfs-abc"},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_get_publish_unauthenticated_returns_401(client, seeded_highlight):
     r = await client.get(f"/api/highlights/{seeded_highlight}/publish")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_delete_publish_unauthenticated_returns_401(client, seeded_highlight):
     r = await client.delete(f"/api/highlights/{seeded_highlight}/publish")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_revoke_token_unauthenticated_returns_401(client, seeded_highlight):
     r = await client.delete(f"/api/highlights/{seeded_highlight}/publish/tok-A")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_publish_other_users_highlight_returns_404(
@@ -156,7 +156,7 @@ async def test_publish_other_users_highlight_returns_404(
         json={"gfs_id": "gfs-abc"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_publish_gfs_failure_maps_to_502(
@@ -170,8 +170,8 @@ async def test_publish_gfs_failure_maps_to_502(
         json={"gfs_id": "gfs-abc"},
         headers=_auth(client._tok),
     )
-    assert r.status == 502
-    body = await r.json()
+    assert r.status_code == 502
+    body = r.json()
     assert body["error"]["code"] == "GFS_UNAVAILABLE"
 
 
@@ -188,8 +188,8 @@ async def test_publish_to_a_gfs_without_the_sealed_viewer_maps_to_409(
         json={"gfs_id": "gfs-abc"},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
-    body = await r.json()
+    assert r.status_code == 409
+    body = r.json()
     assert body["error"]["code"] == "GFS_TOO_OLD"
     assert body["error"]["params"] == {"feature": "public_highlight"}
 
@@ -217,8 +217,8 @@ async def test_get_publish_state_when_published(client, seeded_highlight):
         f"/api/highlights/{seeded_highlight}/publish",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["published"] is True
     assert body["gfs_id"] == "gfs-abc"
     assert body["published_at"]
@@ -229,8 +229,8 @@ async def test_get_publish_state_when_unpublished(client, seeded_highlight):
         f"/api/highlights/{seeded_highlight}/publish",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["published"] is False
 
 
@@ -250,7 +250,7 @@ async def test_get_publish_for_other_user_returns_404(client):
         f"/api/highlights/{other_id}/publish",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ── DELETE publish + token revoke ───────────────────────────────────────
@@ -261,8 +261,8 @@ async def test_unpublish_returns_ok(client, seeded_highlight, stub_service):
         f"/api/highlights/{seeded_highlight}/publish",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["unpublished"] is True
+    assert r.status_code == 200
+    assert r.json()["unpublished"] is True
     assert stub_service.unpublish_calls == [(seeded_highlight, client._uid)]
 
 
@@ -271,8 +271,8 @@ async def test_revoke_token(client, seeded_highlight, stub_service):
         f"/api/highlights/{seeded_highlight}/publish/tok-A",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["revoked"] is True
+    assert r.status_code == 200
+    assert r.json()["revoked"] is True
     assert stub_service.revoke_calls == [(seeded_highlight, client._uid, "tok-A")]
 
 
@@ -286,7 +286,7 @@ async def test_revoke_token_failure_maps_to_502(
         f"/api/highlights/{seeded_highlight}/publish/tok-A",
         headers=_auth(client._tok),
     )
-    assert r.status == 502
+    assert r.status_code == 502
 
 
 # ── Wiring ──────────────────────────────────────────────────────────────

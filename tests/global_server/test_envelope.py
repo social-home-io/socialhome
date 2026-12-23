@@ -1,6 +1,6 @@
 """Integration tests for ``POST /gfs/envelope`` (§D2b opaque relay).
 
-Real GFS app, real SQLite, real aiohttp client + WebSocket. The
+Real GFS app, real SQLite, real HTTP client + WebSocket. The
 security-marked tests pin the two properties the endpoint exists for: the
 response is a byte-identical ``202`` no matter who (or whether) the
 recipient is, and the sealed blob never reaches a log line.
@@ -15,7 +15,6 @@ import os
 import time
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -44,6 +43,7 @@ from socialhome.global_server.envelope_relay import (
     GfsEnvelopeRelay,
 )
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import AsyncTestClient
 
 CIPHERTEXT = "bm9uY2U:Y2lwaGVydGV4dC1ieXRlcw"
 EPH_PK = "ZXBoZW1lcmFsLXB1YmxpYy1rZXktYnl0ZXM"
@@ -99,7 +99,7 @@ async def gfs(tmp_dir):
     )
     app = create_gfs_app(cfg)
     seed, pub_hex = _gen_ed25519()
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(
                 instance_id="recipient2home2222222222222222aa",
@@ -136,14 +136,14 @@ async def _wait_connected(app, instance_id: str) -> None:
 
 
 async def test_online_recipient_receives_exactly_type_and_sealed(gfs):
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(_hello("recipient2home2222222222222222aa", gfs._seed))
         await _wait_connected(gfs._app, "recipient2home2222222222222222aa")
 
         resp = await gfs.post(
             "/gfs/envelope", json=_envelope("recipient2home2222222222222222aa")
         )
-        assert resp.status == 202
+        assert resp.status_code == 202
 
         frame = await asyncio.wait_for(ws.receive_json(), timeout=5)
 
@@ -156,13 +156,13 @@ async def test_offline_recipient_is_queued_then_drained_in_order_on_hello(gfs):
             "/gfs/envelope",
             json=_envelope("recipient2home2222222222222222aa", f"ct-{i}"),
         )
-        assert resp.status == 202
+        assert resp.status_code == 202
 
     await _settle(gfs._app)
     queue_repo = gfs._app[gfs_envelope_queue_repo_key]
     assert await queue_repo.count_for("recipient2home2222222222222222aa") == 3
 
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(_hello("recipient2home2222222222222222aa", gfs._seed))
         frames = [
             await asyncio.wait_for(ws.receive_json(), timeout=5) for _ in range(3)
@@ -184,7 +184,7 @@ async def test_unknown_recipient_is_accepted_and_stores_nothing(gfs):
     resp = await gfs.post(
         "/gfs/envelope", json=_envelope("stranger2home2222222222222222abc")
     )
-    assert resp.status == 202
+    assert resp.status_code == 202
 
     await _settle(gfs._app)
     rows = await gfs._app[gfs_db_key].fetchall("SELECT * FROM gfs_envelope_queue", ())
@@ -202,22 +202,22 @@ async def test_response_is_byte_identical_online_offline_and_unknown(gfs):
     offline = await gfs.post(
         "/gfs/envelope", json=_envelope("recipient2home2222222222222222aa")
     )
-    offline_body = await offline.read()
+    offline_body = offline.content
 
     unknown = await gfs.post(
         "/gfs/envelope", json=_envelope("stranger2home2222222222222222abc")
     )
-    unknown_body = await unknown.read()
+    unknown_body = unknown.content
 
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(_hello("recipient2home2222222222222222aa", gfs._seed))
         await _wait_connected(gfs._app, "recipient2home2222222222222222aa")
         online = await gfs.post(
             "/gfs/envelope", json=_envelope("recipient2home2222222222222222aa")
         )
-        online_body = await online.read()
+        online_body = online.content
 
-    assert online.status == offline.status == unknown.status == 202
+    assert online.status_code == offline.status_code == unknown.status_code == 202
     assert online_body == offline_body == unknown_body
     assert json.loads(online_body) == {"status": "accepted"}
 
@@ -240,8 +240,8 @@ async def test_response_does_not_wait_for_the_recipient_lookup(gfs, monkeypatch)
         gfs.post("/gfs/envelope", json=_envelope("recipient2home2222222222222222aa")),
         timeout=2,
     )
-    assert resp.status == 202
-    assert await resp.json() == {"status": "accepted"}
+    assert resp.status_code == 202
+    assert resp.json() == {"status": "accepted"}
     await asyncio.wait_for(started.wait(), timeout=2)
     assert gfs._app[gfs_envelope_relay_key].in_flight == 1
     release.set()
@@ -255,8 +255,8 @@ async def test_a_saturated_relay_still_answers_the_uniform_202(gfs, monkeypatch)
     resp = await gfs.post(
         "/gfs/envelope", json=_envelope("recipient2home2222222222222222aa")
     )
-    assert resp.status == 202
-    assert await resp.json() == {"status": "accepted"}
+    assert resp.status_code == 202
+    assert resp.json() == {"status": "accepted"}
     await _settle(gfs._app)
     queue_repo = gfs._app[gfs_envelope_queue_repo_key]
     assert await queue_repo.count_for("recipient2home2222222222222222aa") == 0
@@ -305,11 +305,11 @@ async def test_shutdown_settles_in_flight_envelope_work(tmp_dir, monkeypatch):
     monkeypatch.setattr(GfsEnvelopeRelay, "accept", _forever)
     monkeypatch.setattr(envelope_relay_mod, "ENVELOPE_CLOSE_TIMEOUT_S", 0.05)
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         resp = await tc.post(
             "/gfs/envelope", json=_envelope("recipient2home2222222222222222aa")
         )
-        assert resp.status == 202
+        assert resp.status_code == 202
         assert app[gfs_envelope_relay_key].in_flight == 1
     assert app[gfs_envelope_relay_key].in_flight == 0
 
@@ -339,17 +339,17 @@ async def test_shutdown_settles_in_flight_envelope_work(tmp_dir, monkeypatch):
 )
 async def test_malformed_body_is_400(gfs, body):
     resp = await gfs.post("/gfs/envelope", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_non_json_body_is_400(gfs):
-    resp = await gfs.post("/gfs/envelope", data=b"{not json")
-    assert resp.status == 400
+    resp = await gfs.post("/gfs/envelope", content=b"{not json")
+    assert resp.status_code == 400
 
 
 async def test_json_array_body_is_400(gfs):
-    resp = await gfs.post("/gfs/envelope", data=b"[1,2,3]")
-    assert resp.status == 400
+    resp = await gfs.post("/gfs/envelope", content=b"[1,2,3]")
+    assert resp.status_code == 400
 
 
 async def test_oversize_body_is_413(gfs):
@@ -365,10 +365,10 @@ async def test_oversize_body_is_413(gfs):
     ).encode()
     resp = await gfs.post(
         "/gfs/envelope",
-        data=oversized,
+        content=oversized,
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 async def test_rate_limiter_sheds_a_flood_from_one_ip(gfs):
@@ -377,7 +377,7 @@ async def test_rate_limiter_sheds_a_flood_from_one_ip(gfs):
         resp = await gfs.post(
             "/gfs/envelope", json=_envelope("recipient2home2222222222222222aa")
         )
-        statuses.append(resp.status)
+        statuses.append(resp.status_code)
     assert statuses[:ENVELOPE_MAX_PER_MINUTE] == [202] * ENVELOPE_MAX_PER_MINUTE
     assert statuses[-1] == 429
 
@@ -395,7 +395,7 @@ async def test_no_log_record_carries_the_sealed_material(gfs, caplog):
             "/gfs/envelope", json=_envelope("stranger2home2222222222222222abc")
         )
         await _settle(gfs._app)
-        async with gfs.ws_connect("/gfs/ws") as ws:
+        async with await gfs.websocket("/gfs/ws") as ws:
             await ws.send_json(_hello("recipient2home2222222222222222aa", gfs._seed))
             await asyncio.wait_for(ws.receive_json(), timeout=5)
 
@@ -411,8 +411,8 @@ async def test_no_log_record_carries_the_sealed_material(gfs, caplog):
 @pytest.mark.security
 async def test_gfs_info_advertises_envelope_relay_inside_the_signed_block(gfs):
     resp = await gfs.get("/gfs/info")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
 
     assert body["capabilities"]["envelope_relay"] is True
     assert verify_capabilities(
@@ -444,7 +444,7 @@ async def test_a_newline_in_to_instance_is_a_400_and_forges_no_log_line(gfs, cap
             "/gfs/envelope",
             json={"to_instance": FORGED_ID, "sealed": _sealed()},
         )
-    assert resp.status == 400
+    assert resp.status_code == 400
     for record in caplog.records:
         assert "forged line" not in record.getMessage()
 
@@ -465,29 +465,29 @@ def _media_body(n: int = 200 * 1024, to: str = RECIPIENT) -> bytes:
 
 async def test_media_frame_reaches_a_labelled_socket_byte_identical(gfs):
     body = _media_body(516 * 1024)
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(
             {**_hello(RECIPIENT, gfs._seed), "accepts": ["envelope_media"]}
         )
         await _wait_connected(gfs._app, RECIPIENT)
-        resp = await gfs.post("/gfs/envelope", data=body)
-        assert resp.status == 202
-        assert await resp.json() == {"status": "accepted"}
+        resp = await gfs.post("/gfs/envelope", content=body)
+        assert resp.status_code == 202
+        assert resp.json() == {"status": "accepted"}
         msg = await asyncio.wait_for(ws.receive_bytes(), timeout=5)
     assert msg == body
 
 
 async def test_offline_media_is_drained_as_binary_on_a_labelled_hello(gfs):
     body = _media_body()
-    resp = await gfs.post("/gfs/envelope", data=body)
-    assert resp.status == 202
+    resp = await gfs.post("/gfs/envelope", content=body)
+    assert resp.status_code == 202
     for _ in range(500):
         if gfs._app[gfs_envelope_relay_key].media_inflight_bytes == 0:
             break
         await asyncio.sleep(0.01)
     queue = gfs._app[gfs_envelope_queue_repo_key]
     assert await queue.media_bytes_for(RECIPIENT, now=0) == len(body)
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(
             {**_hello(RECIPIENT, gfs._seed), "accepts": ["envelope_media"]}
         )
@@ -497,30 +497,30 @@ async def test_offline_media_is_drained_as_binary_on_a_labelled_hello(gfs):
 
 @pytest.mark.security
 async def test_media_answer_is_the_uniform_202_for_an_unknown_recipient(gfs):
-    known = await gfs.post("/gfs/envelope", data=_media_body())
+    known = await gfs.post("/gfs/envelope", content=_media_body())
     unknown = await gfs.post(
         "/gfs/envelope",
-        data=_media_body(to="stranger2home2222222222222222abc"),
+        content=_media_body(to="stranger2home2222222222222222abc"),
     )
-    assert known.status == unknown.status == 202
-    assert await known.read() == await unknown.read()
+    assert known.status_code == unknown.status_code == 202
+    assert known.content == unknown.content
 
 
 @pytest.mark.security
 async def test_media_body_over_528_kib_is_413(gfs):
     body = build_relay_media_body(RECIPIENT, b"\x00" * (528 * 1024))
-    resp = await gfs.post("/gfs/envelope", data=body)
-    assert resp.status == 413
+    resp = await gfs.post("/gfs/envelope", content=body)
+    assert resp.status_code == 413
 
 
 @pytest.mark.security
 async def test_a_json_body_keeps_its_320_kib_cap(gfs):
     resp = await gfs.post(
         "/gfs/envelope",
-        data=b"{" + b" " * (ENVELOPE_MAX_BODY_BYTES + 10) + b"}",
+        content=b"{" + b" " * (ENVELOPE_MAX_BODY_BYTES + 10) + b"}",
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 @pytest.mark.parametrize(
@@ -532,8 +532,8 @@ async def test_a_json_body_keeps_its_320_kib_cap(gfs):
     ],
 )
 async def test_malformed_media_body_is_400(gfs, body):
-    resp = await gfs.post("/gfs/envelope", data=body)
-    assert resp.status == 400
+    resp = await gfs.post("/gfs/envelope", content=body)
+    assert resp.status_code == 400
 
 
 @pytest.mark.security
@@ -542,17 +542,17 @@ async def test_per_ip_media_byte_budget_sheds_with_429(gfs, monkeypatch):
     monkeypatch.setattr(
         relay, "_media_budget", envelope_relay_mod.SlidingByteBudget(600 * 1024)
     )
-    first = await gfs.post("/gfs/envelope", data=_media_body(400 * 1024))
-    second = await gfs.post("/gfs/envelope", data=_media_body(400 * 1024))
-    assert (first.status, second.status) == (202, 429)
+    first = await gfs.post("/gfs/envelope", content=_media_body(400 * 1024))
+    second = await gfs.post("/gfs/envelope", content=_media_body(400 * 1024))
+    assert (first.status_code, second.status_code) == (202, 429)
     # JSON envelopes are not charged to the media byte budget.
     third = await gfs.post("/gfs/envelope", json=_envelope(RECIPIENT))
-    assert third.status == 202
+    assert third.status_code == 202
 
 
 @pytest.mark.security
 async def test_gfs_info_signs_envelope_media(gfs):
-    body = await (await gfs.get("/gfs/info")).json()
+    body = (await gfs.get("/gfs/info")).json()
     assert body["capabilities"]["envelope_media"] is True
     assert verify_capabilities(
         body["public_key"],
@@ -575,8 +575,8 @@ async def test_media_off_drops_the_capability_and_refuses_the_body(tmp_dir):
         cluster_peers=(),
         envelope_media=EnvelopeMediaConfig(enabled=False),
     )
-    async with TestClient(TestServer(create_gfs_app(cfg))) as tc:
-        info = await (await tc.get("/gfs/info")).json()
+    async with AsyncTestClient(create_gfs_app(cfg)) as tc:
+        info = (await tc.get("/gfs/info")).json()
         assert "envelope_media" not in info["capabilities"]
-        resp = await tc.post("/gfs/envelope", data=_media_body())
-        assert resp.status == 400
+        resp = await tc.post("/gfs/envelope", content=_media_body())
+        assert resp.status_code == 400

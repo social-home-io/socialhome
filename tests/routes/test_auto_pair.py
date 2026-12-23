@@ -11,7 +11,7 @@ async def test_auto_pair_via_requires_fields(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_auto_pair_via_unknown_peer(client):
@@ -23,7 +23,7 @@ async def test_auto_pair_via_unknown_peer(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_auto_pair_requests_empty_inbox(client):
@@ -31,8 +31,8 @@ async def test_auto_pair_requests_empty_inbox(client):
         "/api/pairing/auto-pair-requests",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_auto_pair_approve_missing_returns_404(client):
@@ -41,7 +41,7 @@ async def test_auto_pair_approve_missing_returns_404(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_auto_pair_decline_missing_returns_404(client):
@@ -50,4 +50,4 @@ async def test_auto_pair_decline_missing_returns_404(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404

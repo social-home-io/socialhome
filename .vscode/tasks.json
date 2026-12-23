@@ -8,7 +8,7 @@
 	"tasks": [
 		{
 			"label": "Run backend (standalone)",
-			"detail": "Start the aiohttp backend in standalone mode with a throwaway data dir under /tmp/sh-dev. First request lands on /setup.",
+			"detail": "Start the backend in standalone mode with a throwaway data dir under /tmp/sh-dev. First request lands on /setup.",
 			"type": "shell",
 			"command": "${workspaceFolder}/.venv/bin/python",
 			"args": ["-m", "socialhome"],

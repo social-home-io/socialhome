@@ -13,7 +13,7 @@ from __future__ import annotations
 from types import MappingProxyType
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key
@@ -25,7 +25,7 @@ pytestmark = pytest.mark.security
 
 
 @pytest.fixture
-async def spy_gfs(aiohttp_server):
+async def spy_gfs(wirehawk_async_server):
     """A stand-in GFS that records every request it receives."""
     seen: list[str] = []
 
@@ -39,13 +39,13 @@ async def spy_gfs(aiohttp_server):
         return web.json_response({}, status=404)
 
     app = web.Application()
-    app.router.add_route("*", "/{tail:.*}", record)
-    server = await aiohttp_server(app)
+    app.add_route("*", "/{tail:.*}", record)
+    server = await wirehawk_async_server(app)
     server.seen = seen  # type: ignore[attr-defined]
     return server
 
 
-async def _household(aiohttp_client, tmp_dir, default_url: str):
+async def _household(app_client, tmp_dir, default_url: str):
     cfg = Config(
         data_dir=str(tmp_dir),
         db_path=str(tmp_dir / "test.db"),
@@ -59,7 +59,7 @@ async def _household(aiohttp_client, tmp_dir, default_url: str):
             {"standalone": MappingProxyType({"external_url": "https://home.example"})}
         ),
     )
-    tc = await aiohttp_client(create_app(cfg))
+    tc = await app_client(create_app(cfg))
     db = tc.app[db_key]
     row = await db.fetchone(
         "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -81,30 +81,30 @@ AUTH = {"Authorization": "Bearer admin-tok"}
 
 
 async def test_declining_the_gfs_step_sends_nothing_to_any_gfs(
-    aiohttp_client, tmp_dir, spy_gfs
+    app_client, tmp_dir, spy_gfs
 ):
-    default_url = str(spy_gfs.make_url("")).rstrip("/")
-    home = await _household(aiohttp_client, tmp_dir, default_url)
+    default_url = spy_gfs.base_url
+    home = await _household(app_client, tmp_dir, default_url)
 
     # The onboarding walk as the SPA performs it when the admin declines.
-    assert (await home.get("/api/me", headers=AUTH)).status == 200
-    offer = await (await home.get("/api/gfs/connections/default", headers=AUTH)).json()
+    assert (await home.get("/api/me", headers=AUTH)).status_code == 200
+    offer = (await home.get("/api/gfs/connections/default", headers=AUTH)).json()
     assert offer["available"] is True
     assert offer["url"] == default_url
     done = await home.post("/api/me/onboarding-complete", headers=AUTH)
-    assert done.status in (200, 204)
-    assert (await home.get("/api/gfs/connections", headers=AUTH)).status == 200
+    assert done.status_code in (200, 204)
+    assert (await home.get("/api/gfs/connections", headers=AUTH)).status_code == 200
 
     assert spy_gfs.seen == []
 
 
-async def test_saying_yes_is_what_contacts_the_gfs(aiohttp_client, tmp_dir, spy_gfs):
+async def test_saying_yes_is_what_contacts_the_gfs(app_client, tmp_dir, spy_gfs):
     """The control: the spy does see the household once the admin opts in —
     so the empty list above is a real negative, not a broken spy."""
-    default_url = str(spy_gfs.make_url("")).rstrip("/")
-    home = await _household(aiohttp_client, tmp_dir, default_url)
+    default_url = spy_gfs.base_url
+    home = await _household(app_client, tmp_dir, default_url)
     r = await home.post("/api/gfs/connections/default", headers=AUTH)
     # The spy offers no signed capability block, so sign-up is "closed" — and
     # the household stopped after the descriptor fetch.
-    assert r.status == 409
+    assert r.status_code == 409
     assert spy_gfs.seen == ["GET /gfs/info"]

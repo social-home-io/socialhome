@@ -14,7 +14,7 @@ or ``?version=N`` on DELETE) for the service's compare-and-swap, and
 answers with the full timetable: the wire dict plus ``active_this_week``
 and ``valid_today`` computed in the timetable's own tz.
 
-Errors are mapped centrally by ``BaseView._iter``: 404 unknown id,
+Errors are mapped centrally by ``BaseView.dispatch``: 404 unknown id,
 422 ``TimetableValidationError``, 409 ``TIMETABLE_CONFLICT`` (with
 ``current_version``) / ``DAY_HAS_ENTRIES`` / ``DAYS_ORPHAN_ENTRIES``
 (with ``count``) / ``TIMETABLE_LIMIT``, 403 when ``feat_timetable`` is
@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     space_repo_key,
@@ -107,10 +107,7 @@ class _TimetableView(BaseView):
     async def _body(self, *, optional: bool = False) -> dict:
         if optional and not self.request.can_read_body:
             return {}
-        body = await self.body()
-        if not isinstance(body, dict):
-            raise TimetableValidationError("body must be a JSON object")
-        return body
+        return await self.body()
 
     async def _delete_version(self) -> int:
         """``?version=N`` (preferred) or ``{"version": N}`` in the body."""

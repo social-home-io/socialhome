@@ -48,17 +48,18 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-import aiohttp
 import nbjson
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..domain.errors import CodedError, NotFoundError
 from ..domain.federation import GfsConnection
 from ..gfs_proof import normalize_gfs_base_url
+from ..http_client import declared_length, read_capped
 from ..outbound_fetch import (
     PINNED_SESSION_USER_AGENT,
     OutboundFetchRefused,
     open_pinned_session,
-    read_capped,
 )
 from ..pinned_viewer import viewer_safe_id
 
@@ -155,9 +156,7 @@ class InviteLinkService:
         self,
         gfs: GfsConnectionService,
         *,
-        open_session: Callable[[str], Awaitable[aiohttp.ClientSession]] = (
-            open_pinned_session
-        ),
+        open_session: Callable[[str], Awaitable[AsyncClient]] = (open_pinned_session),
     ) -> None:
         self._gfs = gfs
         #: Opens the address-pinned session for a GFS we are not connected
@@ -177,7 +176,7 @@ class InviteLinkService:
             if exc.reason in _UNREACHABLE_REASONS:
                 raise InviteLinkUnreachableError() from exc
             raise InviteLinkRefusedError() from exc
-        except (TimeoutError, aiohttp.ClientError, OSError, ValueError) as exc:
+        except (TimeoutError, WirehawkError, OSError, ValueError) as exc:
             log.warning("invite link to %s: no answer (%s)", host, type(exc).__name__)
             raise InviteLinkUnreachableError() from exc
 
@@ -214,30 +213,31 @@ class InviteLinkService:
         return None
 
     @staticmethod
-    async def _ask(session: aiohttp.ClientSession, base: str, token: str) -> str:
-        async with session.post(
+    async def _ask(session: AsyncClient, base: str, token: str) -> str:
+        async with session.stream(
+            "POST",
             f"{base}/gfs/pages/invite",
-            data=nbjson.dumps({"token": token}),
+            content=nbjson.dumps({"token": token}),
             headers={
                 "Content-Type": "application/json",
                 # Neutral on every path (the shared GFS session's default
-                # names the aiohttp version), and no compression, so the
+                # names the HTTP library), and no compression, so the
                 # byte cap counts what is actually received.
                 "User-Agent": PINNED_SESSION_USER_AGENT,
                 "Accept-Encoding": "identity",
             },
-            allow_redirects=False,
+            follow_redirects=False,
         ) as resp:
-            if resp.status == 404:
+            if resp.status_code == 404:
                 raise InviteLinkExpiredError()
-            if resp.status != 200:
-                raise OutboundFetchRefused("network", f"status {resp.status}")
-            declared = resp.content_length
+            if resp.status_code != 200:
+                raise OutboundFetchRefused("network", f"status {resp.status_code}")
+            declared = declared_length(resp)
             if declared is not None and declared > MAX_ANSWER_BYTES:
                 raise OutboundFetchRefused("too_large")
-            raw, _cut = await read_capped(
-                resp.content, max_bytes=MAX_ANSWER_BYTES, truncate=False
-            )
+            raw, over = await read_capped(resp.iter_bytes(), MAX_ANSWER_BYTES)
+            if over:
+                raise OutboundFetchRefused("too_large")
         body = nbjson.loads(raw)
         code = body.get("invite_code") if isinstance(body, dict) else None
         if (

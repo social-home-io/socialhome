@@ -11,25 +11,22 @@ from socialhome.federation.inbox_reply import (
 )
 
 
-class _Stream:
-    """A response's ``content``: ``read(n)`` hands out at most ``n`` bytes."""
+class _Resp:
+    """A streamed answer whose ``iter_bytes()`` hands out 64-byte chunks and
+    records how many bytes were pulled."""
 
-    def __init__(self, body) -> None:
+    def __init__(self, status: int, body: str | bytes | Exception) -> None:
+        self.status_code = status
         self._body = body
-        self.asked: list[int] = []
+        self.pulled = 0
 
-    async def read(self, n: int = -1) -> bytes:
-        self.asked.append(n)
+    async def iter_bytes(self):
         if isinstance(self._body, Exception):
             raise self._body
         raw = self._body if isinstance(self._body, bytes) else self._body.encode()
-        return raw if n < 0 else raw[:n]
-
-
-class _Resp:
-    def __init__(self, status: int, body: str | bytes | Exception) -> None:
-        self.status = status
-        self.content = _Stream(body)
+        for i in range(0, len(raw), 64):
+            self.pulled += len(raw[i : i + 64])
+            yield raw[i : i + 64]
 
 
 async def test_a_410_with_the_code_is_an_envelope_the_peer_holds():
@@ -68,10 +65,11 @@ async def test_only_the_head_of_a_body_is_read():
     one bounded read, and a body that does not fit is not that answer."""
     padded = _Resp(410, '{"code": "REPLAY", "pad": "' + "x" * 10_000 + '"}')
     assert not await inbox_holds_envelope(padded)
-    assert padded.content.asked == [200]
+    # The 200-byte head and no more than the chunk that crossed it.
+    assert padded.pulled <= 200 + 64
 
 
 async def test_a_body_is_not_read_for_another_status():
     resp = _Resp(403, '{"code": "REPLAY"}')
     assert not await inbox_holds_envelope(resp)
-    assert resp.content.asked == []
+    assert resp.pulled == 0

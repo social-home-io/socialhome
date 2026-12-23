@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 
+from wirehawk import WebSocketClosed
+from wirehawk.websocket import CloseCode
+
 from socialhome.infrastructure.ws_manager import WebSocketManager
 
 
 class _FakeWS:
-    """Minimal stand-in for aiohttp.web.WebSocketResponse."""
+    """Minimal stand-in for wirehawk.web.AsyncWebSocket."""
 
     def __init__(self, *, fail: bool = False, closed: bool = False):
         self.fail = fail
@@ -16,13 +19,13 @@ class _FakeWS:
         self.sent: list[str] = []
         self.close_calls: list[tuple] = []
 
-    async def send_str(self, msg: str) -> None:
+    async def send_text(self, msg: str) -> None:
         if self.fail:
-            raise ConnectionResetError("boom")
+            raise WebSocketClosed(CloseCode.ABNORMAL)
         self.sent.append(msg)
 
-    async def close(self, *, code: int = 1000, message: bytes = b"") -> None:
-        self.close_calls.append((code, message))
+    async def close(self, *, code: int = 1000, reason: str = "") -> None:
+        self.close_calls.append((code, reason))
         self.closed = True
 
 
@@ -124,8 +127,6 @@ async def test_close_all_sends_going_away_to_every_socket():
     """The shutdown path must close every socket so the WS handler's
     `async for msg in ws` loop unblocks. Without it, Ctrl-C hangs as
     long as any browser tab still has the SPA open."""
-    from aiohttp import WSCloseCode
-
     mgr = WebSocketManager()
     a = _FakeWS()
     b = _FakeWS()
@@ -138,9 +139,9 @@ async def test_close_all_sends_going_away_to_every_socket():
 
     for ws in (a, b, c):
         assert len(ws.close_calls) == 1
-        code, message = ws.close_calls[0]
-        assert code == WSCloseCode.GOING_AWAY
-        assert message == b"server shutting down"
+        code, reason = ws.close_calls[0]
+        assert code == CloseCode.GOING_AWAY
+        assert reason == "server shutting down"
 
 
 async def test_close_all_no_op_when_empty():
@@ -153,8 +154,8 @@ async def test_close_all_swallows_close_failures():
     """A broken socket whose close() raises must not block the rest."""
 
     class _ExplodingWS(_FakeWS):
-        async def close(self, *, code=1000, message=b""):  # type: ignore[override]
-            raise ConnectionResetError("boom")
+        async def close(self, *, code=1000, reason=""):  # type: ignore[override]
+            raise WebSocketClosed(CloseCode.ABNORMAL)
 
     mgr = WebSocketManager()
     bad = _ExplodingWS()

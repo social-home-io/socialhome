@@ -10,8 +10,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
-from aiohttp import web
-from aiohttp.multipart import BodyPartReader
+from wirehawk import web
 
 from ..app_keys import (
     alias_resolver_key,
@@ -50,7 +49,7 @@ from ..app_keys import (
 )
 from ..csp import MEDIA_CSP
 from ..domain.child_protection import name_only
-from ..domain.errors import CodedError, ImageTooLargeError
+from ..domain.errors import CodedError, ImageTooLargeError, PayloadTooLargeError
 from ..domain.link_preview import link_preview_to_dict
 from ..domain.local_community import local_area_of, local_area_wire
 from ..domain.media_constraints import PROFILE_PICTURE_MAX_UPLOAD_BYTES
@@ -76,6 +75,7 @@ from ..domain.space_proposal import ProposalAction
 from ..domain.user import SYSTEM_AUTHOR
 from ..domain.zone_geo import match_zone
 from ..federation.invite_bootstrap import InviteBootstrapHint
+from ..hardening import next_part, open_multipart, read_part_capped
 from ..media_signer import sign_media_urls_in, strip_signature_query
 from ..rate_limiter import RateLimiter, client_bucket
 from ..security import error_response, sanitise_for_api
@@ -152,7 +152,7 @@ class SpaceCollectionView(BaseView):
         ctx = self.user
         listings = await self.svc(space_repo_key).list_member_listings(ctx.user_id)
         rows = [await self._row(listing) for listing in listings]
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(rows, signer)
         return web.json_response(rows)
@@ -223,11 +223,11 @@ class SpaceCollectionView(BaseView):
         )
 
     def _new_activity(self, space_id: str) -> bool:
-        ring = self.request.app.get(channel_ring_client_key)
+        ring = self.request.app.state.get(channel_ring_client_key)
         return ring is not None and ring.has_activity(space_id)
 
     async def _may_be_missing(self, space_id: str) -> bool:
-        status_svc = self.request.app.get(space_sync_status_key)
+        status_svc = self.request.app.state.get(space_sync_status_key)
         if status_svc is None:
             return False
         return await status_svc.may_be_missing(space_id)
@@ -245,7 +245,7 @@ class SpaceCollectionView(BaseView):
             space_service=self.svc(space_service_key),
             approvals=self.svc(space_approval_service_key),
             reports=self.svc(report_service_key),
-            moderation=self.request.app.get(space_moderation_service_key),
+            moderation=self.request.app.state.get(space_moderation_service_key),
         )
         return needs_you_count(attention, seat.role)
 
@@ -457,11 +457,11 @@ class SpaceDetailView(BaseView):
                     space_service=svc,
                     approvals=self.svc(space_approval_service_key),
                     reports=self.svc(report_service_key),
-                    moderation=self.request.app.get(space_moderation_service_key),
+                    moderation=self.request.app.state.get(space_moderation_service_key),
                 ),
             }
         )
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer)
         return web.json_response(payload)
@@ -471,21 +471,21 @@ class SpaceDetailView(BaseView):
         included (P10), and, on the owner household, the household admins
         (who manage its GFS connections). Anyone else gets ``(None, False)``:
         which servers list a space is the seats' business."""
-        selection = self.request.app.get(gfs_server_selection_service_key)
+        selection = self.request.app.state.get(gfs_server_selection_service_key)
         if selection is None:
             return None, False
         ctx = self.user
         member = await self.svc(space_repo_key).get_member(space.id, ctx.user_id)
         is_member = member is not None
         owner_household_admin = bool(ctx.is_admin) and (
-            space.owner_instance_id == self.request.app.get(instance_id_key)
+            space.owner_instance_id == self.request.app.state.get(instance_id_key)
         )
         if not (is_member or owner_household_admin):
             return None, False
         return await selection.describe(space)
 
     async def _sync_status(self, space_id: str) -> dict | None:
-        status_svc = self.request.app.get(space_sync_status_key)
+        status_svc = self.request.app.state.get(space_sync_status_key)
         if status_svc is None:
             return None
         status = await status_svc.status(space_id)
@@ -495,7 +495,7 @@ class SpaceDetailView(BaseView):
         # When "Check now" works again (UTC ISO 8601), from the per-space
         # limit "Sync now" keeps for the whole household — so a reload
         # shows the countdown at once; absent while it is allowed.
-        wait = sync_now_wait_s(self.request.app.get(rate_limiter_key), space_id)
+        wait = sync_now_wait_s(self.request.app.state.get(rate_limiter_key), space_id)
         if wait:
             wire["next_check_at"] = (
                 datetime.now(UTC) + timedelta(seconds=wait)
@@ -507,7 +507,7 @@ class SpaceDetailView(BaseView):
         return ready.gfs_space and not ready.connected
 
     async def _has_remote_households(self, space_id: str) -> bool:
-        moderation = self.request.app.get(space_moderation_service_key)
+        moderation = self.request.app.state.get(space_moderation_service_key)
         if moderation is None:
             return False
         return bool(await moderation.has_remote_households(space_id))
@@ -650,7 +650,7 @@ class SpaceUnsentView(BaseView):
     household has no durable item queue."""
 
     def _outbox(self):
-        return self.request.app.get(space_item_outbox_key)
+        return self.request.app.state.get(space_item_outbox_key)
 
     async def get(self) -> web.Response:
         outbox = self._outbox()
@@ -937,7 +937,7 @@ def _remote_member_to_dict(
 
 
 def _remote_member_to_dict_signed(
-    request: web.Request,
+    request: web.AsyncRequest,
     rm,
     *,
     display_name_override: str | None = None,
@@ -961,23 +961,23 @@ def _remote_member_to_dict_signed(
         mention=mention,
         household_name=household_name,
     )
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload
 
 
-def _signed(request: web.Request, payload: dict) -> dict:
+def _signed(request: web.AsyncRequest, payload: dict) -> dict:
     """Sign every ``picture_url`` in ``payload`` for direct ``<img src>``
     use — the picture route answers 401 to an unsigned URL."""
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload
 
 
 def _member_to_dict_signed(
-    request: web.Request,
+    request: web.AsyncRequest,
     m,
     space_id: str,
     *,
@@ -999,7 +999,7 @@ def _member_to_dict_signed(
         last_seen_at=last_seen_at,
         mention=mention,
     )
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload
@@ -1020,7 +1020,7 @@ class SpaceMembersView(BaseView):
         # Merge them in here or the admin who invited them will look at
         # their member list and not see the person they just invited
         # (the friend joined "into thin air" from Pascal's perspective).
-        remote_repo = self.request.app.get(space_remote_member_repo_key)
+        remote_repo = self.request.app.state.get(space_remote_member_repo_key)
         remote_members = (
             await remote_repo.list_for_space(space_id) if remote_repo else []
         )
@@ -1055,7 +1055,7 @@ class SpaceMembersView(BaseView):
             [m.user_id for m in members] + [rm.user_id for rm in remote_members],
         )
         # Session-presence snapshot — single call, applied per-row below.
-        online_svc = self.request.app.get(online_status_service_key)
+        online_svc = self.request.app.state.get(online_status_service_key)
         online_ids = online_svc.online_user_ids() if online_svc else set()
         idle_ids = online_svc.idle_user_ids() if online_svc else set()
         mention_tokens = await self.svc(space_service_key).mention_tokens(space_id)
@@ -1090,7 +1090,7 @@ class SpaceMembersView(BaseView):
         #   inbound USER_ONLINE / USER_OFFLINE federation events, so
         #   the lookup just works without an extra repo call.
         remote_rows = []
-        fed_repo = self.request.app.get(federation_repo_key)
+        fed_repo = self.request.app.state.get(federation_repo_key)
         household_names: dict[str, str | None] = {}
         for rm in remote_members:
             if rm.instance_id not in household_names:
@@ -1193,24 +1193,17 @@ class SpaceMembersView(BaseView):
         )
 
 
-async def _read_multipart_image_bytes(request: web.Request) -> bytes:
+async def _read_multipart_image_bytes(request: web.AsyncRequest) -> bytes:
     if not request.content_type.startswith("multipart/"):
         raise ValueError("Expected multipart/form-data.")
-    reader = await request.multipart()
-    field = await reader.next()
-    if field is None or not isinstance(field, BodyPartReader):
+    reader = await open_multipart(request, _PROFILE_PICTURE_MAX_UPLOAD_BYTES)
+    field = await next_part(reader)
+    if field is None:
         raise ValueError("No file part in upload.")
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await field.read_chunk(64 * 1024)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > _PROFILE_PICTURE_MAX_UPLOAD_BYTES:
-            raise ImageTooLargeError(_PROFILE_PICTURE_MAX_UPLOAD_BYTES)
-        chunks.append(chunk)
-    return b"".join(chunks)
+    try:
+        return await read_part_capped(field, _PROFILE_PICTURE_MAX_UPLOAD_BYTES)
+    except PayloadTooLargeError as exc:
+        raise ImageTooLargeError(_PROFILE_PICTURE_MAX_UPLOAD_BYTES) from exc
 
 
 class SpaceMemberMeProfileView(BaseView):
@@ -1502,7 +1495,7 @@ class SpaceCoverView(BaseView):
             "cover_hash": updated.cover_hash,
             "cover_url": f"api/spaces/{space_id}/cover?v={updated.cover_hash}",
         }
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer)
         return web.json_response(payload)
@@ -1566,7 +1559,7 @@ class SpaceIconView(BaseView):
             "icon_hash": updated.icon_hash,
             "icon_url": f"api/spaces/{space_id}/icon?v={updated.icon_hash}",
         }
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer)
         return web.json_response(payload)
@@ -1952,7 +1945,7 @@ class LocalInviteCollectionView(BaseView):
         )
         # The invitee is not a member yet: the icon is only reachable
         # through a signed URL, like every other space icon.
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(invites, signer, extra_fields=("space_icon_url",))
         return web.json_response(invites)
@@ -2045,8 +2038,7 @@ class RemoteInviteDecisionView(BaseView):
                 user_id=ctx.user_id,
                 # A local community's host needs the household's home rounded
                 # to ~1 km with the accept; only sent once the person agreed.
-                share_location=isinstance(body, dict)
-                and body.get("share_location") is True,
+                share_location=body.get("share_location") is True,
             )
         elif decision == "decline":
             await svc.decline_remote_invite(token=token, user_id=ctx.user_id)
@@ -2158,9 +2150,9 @@ class InviteLinkCodeView(BaseView):
     """
 
     async def get(self) -> web.Response:
-        limiter = self.request.app.get(rate_limiter_key)
+        limiter = self.request.app.state.get(rate_limiter_key)
         if limiter is not None:
-            client_ip = client_bucket(self.request.remote)
+            client_ip = client_bucket(self.request.remote_address.host)
             if not limiter.is_allowed(
                 f"invite-link-code:{client_ip}",
                 limit=INVITE_CODE_RATE_LIMIT,
@@ -2192,7 +2184,7 @@ class SpaceInviteLinkView(BaseView):
     async def post(self) -> web.Response:
         _ = self.user
         body = await self.body()
-        url = body.get("url") if isinstance(body, dict) else None
+        url = body.get("url")
         code = await self.svc(invite_link_service_key).resolve(url)
         return self._json({"invite_code": code})
 
@@ -2221,7 +2213,7 @@ class SpaceJoinView(BaseView):
         ctx = self.user
         svc = self.svc(space_service_key)
         body = await self.body()
-        issuer_raw = body.get("issuer_instance_id") if isinstance(body, dict) else None
+        issuer_raw = body.get("issuer_instance_id")
         issuer_instance_id = str(issuer_raw).strip() if issuer_raw else None
         bootstrap = (
             _bootstrap_hint(
@@ -2229,7 +2221,7 @@ class SpaceJoinView(BaseView):
                 issuer_instance_id=issuer_instance_id,
                 token=body["token"],
             )
-            if isinstance(body, dict) and issuer_instance_id
+            if issuer_instance_id
             else None
         )
         try:
@@ -2240,8 +2232,7 @@ class SpaceJoinView(BaseView):
                 bootstrap=bootstrap,
                 # The person agreed to send the household's home, rounded to
                 # ~1 km, to a local community's host (after LOCATION_REQUIRED).
-                share_location=isinstance(body, dict)
-                and body.get("share_location") is True,
+                share_location=body.get("share_location") is True,
             )
         except TimeoutError as exc:
             return error_response(504, "ISSUER_TIMEOUT", str(exc))
@@ -2249,7 +2240,7 @@ class SpaceJoinView(BaseView):
         # the issuer wouldn't / couldn't honour the token — map to 422
         # so the SPA can render the issuer's reason verbatim. The local
         # path raises the same exception on a ban (banned=True), which
-        # ``BaseView._iter`` already maps to 403; only catch and remap
+        # ``BaseView.dispatch`` already maps to 403; only catch and remap
         # here when the redeem actually went out over the wire.
         except SpacePermissionError as exc:
             # A coded refusal (a local community's LOCATION_REQUIRED /
@@ -2319,7 +2310,7 @@ class SpaceModerationApproveView(BaseView):
     async def post(self) -> web.Response:
         item_id = self.match("item_id")
         body = await self.body() if self.request.can_read_body else {}
-        force = bool(body.get("force", False)) if isinstance(body, dict) else False
+        force = bool(body.get("force", False))
         result = await self.svc(space_moderation_service_key).approve(
             self.match("id"),
             item_id,
@@ -2348,7 +2339,7 @@ class SpaceModerationRejectView(BaseView):
     async def post(self) -> web.Response:
         item_id = self.match("item_id")
         body = await self.body() if self.request.can_read_body else {}
-        reason = body.get("reason") if isinstance(body, dict) else None
+        reason = body.get("reason")
         if reason is not None and not isinstance(reason, str):
             return error_response(422, "UNPROCESSABLE", "reason must be a string.")
         await self.svc(space_moderation_service_key).reject(
@@ -2490,7 +2481,7 @@ class SpaceSyncTriggerView(BaseView):
         space_id = self.match("id")
         await space_svc._require_space(space_id)
         await space_svc._require_member(space_id, ctx.user_id)
-        limiter = self.request.app.get(rate_limiter_key)
+        limiter = self.request.app.state.get(rate_limiter_key)
         key = _sync_now_key(space_id)
         if limiter is not None and not limiter.is_allowed(
             key,
@@ -2572,7 +2563,7 @@ async def _space_post_payloads(view: BaseView, posts: list[Post]) -> list[dict]:
     # edited_at) needs to ride along.  The previous shape only
     # carried ``content`` + ``media_url`` so location / image /
     # file / event posts in space feeds rendered as bare text.
-    signer = view.request.app.get(media_signer_key)
+    signer = view.request.app.state.get(media_signer_key)
     # Video posts transcode in the background — surface a live
     # ``media_status`` so the SPA renders a "Processing…" placeholder
     # until the ``.webm`` exists. One batched repo read per request.
@@ -2668,7 +2659,7 @@ def _bot_view(
 
 
 async def _remote_member_pin_entries(
-    request: web.Request,
+    request: web.AsyncRequest,
     space_id: str,
     *,
     mode_filter: str = "gps",
@@ -2684,8 +2675,8 @@ async def _remote_member_pin_entries(
     is the authority; rows whose stored mode disagrees are dropped so
     the response matches the host's chosen tier.
     """
-    repo = request.app.get(space_remote_location_repo_key)
-    member_repo = request.app.get(space_remote_member_repo_key)
+    repo = request.app.state.get(space_remote_location_repo_key)
+    member_repo = request.app.state.get(space_remote_member_repo_key)
     if repo is None or member_repo is None:
         return []
     # ``picture_url`` stays unsigned here: the view signs the whole
@@ -2699,7 +2690,7 @@ async def _remote_member_pin_entries(
         for m in await member_repo.list_for_space(space_id)
     }
     user_repo = request.app[user_repo_key]
-    fed_repo = request.app.get(federation_repo_key)
+    fed_repo = request.app.state.get(federation_repo_key)
     # A pin is only sent when it changes, so a household that can't be
     # reached leaves its last pin standing: shown as last known, not as
     # "here since". Unknown (a mesh-only member, no row) reads as reachable.
@@ -2829,7 +2820,7 @@ class SpacePresenceView(BaseView):
         # space roster including remote members from other households
         # (federated via #426 member-list mirror + chunked sync), not
         # just the locals or the active-GPS subset.
-        remote_member_repo = self.request.app.get(space_remote_member_repo_key)
+        remote_member_repo = self.request.app.state.get(space_remote_member_repo_key)
         remote_member_count = 0
         if remote_member_repo is not None:
             remote_member_count = len(
@@ -2842,7 +2833,7 @@ class SpacePresenceView(BaseView):
         # of the row is the cross-household proxy for "opted in to share
         # with this space" — the row only lands when their outbound
         # actually fired with sharing on).
-        remote_loc_repo = self.request.app.get(space_remote_location_repo_key)
+        remote_loc_repo = self.request.app.state.get(space_remote_location_repo_key)
         remote_sharing = 0
         if remote_loc_repo is not None:
             remote_locs = await remote_loc_repo.list_for_space(space_id)
@@ -2952,7 +2943,7 @@ class SpacePostItemView(BaseView):
     the ``space_posts`` table).
 
     Without this view, the SPA's ``api.delete('/api/spaces/.../posts/...')``
-    hit aiohttp's routing-layer 404 (no handler invoked, no server log),
+    hit the routing-layer 404 (no handler invoked, no server log),
     and ``handleDelete``'s async-fn rejection was silently swallowed.
 
     Scope (§24.11): both act only on a post of the PATH space — a post id
@@ -3172,9 +3163,7 @@ class SpaceJoinRequestDetailView(BaseView):
         request_id = self.match("request_id")
         if action == "approve":
             body = await self.body() if self.request.can_read_body else {}
-            via = (
-                body.get("via", APPROVE_VIA_REVIEW) if isinstance(body, dict) else None
-            )
+            via = body.get("via", APPROVE_VIA_REVIEW)
             if not isinstance(via, str) or via not in APPROVE_VIAS:
                 return web.json_response(
                     {
@@ -3281,7 +3270,7 @@ class AdminSpaceCollectionView(BaseView):
             )
         repo = self.svc(space_repo_key)
         users = self.svc(user_repo_key)
-        own_id = self.request.app.get(instance_id_key)
+        own_id = self.request.app.state.get(instance_id_key)
         spaces = await repo.list_all()
         out = []
         for s in spaces:
@@ -3378,7 +3367,7 @@ class SpacePostCommentView(BaseView):
     both verbs since forever; the space twin was POST-only. The SPA
     at ``CommentOverlay.tsx`` fires ``api.get(commentsUrl)`` to render
     the thread on every overlay open + after every POST. Without a
-    GET handler aiohttp returned 405, the SPA's promise rejected, and
+    GET handler the server returned 405, the SPA's promise rejected, and
     the overlay rendered "no comments" even though ``post.comment_count``
     correctly incremented — Pascal's symptom: "I see '1 comment' but
     no comment body".
@@ -3477,7 +3466,7 @@ class SpaceSubscribeView(BaseView):
         ctx = self.user
         space_id = self.match("id")
         body = await self.body() if self.request.can_read_body else {}
-        share_location = isinstance(body, dict) and body.get("share_location") is True
+        share_location = body.get("share_location") is True
         svc = self.svc(space_service_key)
         result = await svc.follow_space(
             ctx.user_id, space_id, share_location=share_location

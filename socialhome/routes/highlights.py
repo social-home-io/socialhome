@@ -36,7 +36,7 @@ stays next to the highlight domain. Internally it routes through
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     dm_service_key,
@@ -70,7 +70,7 @@ from .media_status import READY, media_filename, video_poster_path
 # ─── Serialisation helpers ────────────────────────────────────────────────
 
 
-def _sign_payload(request: web.Request, payload):
+def _sign_payload(request: web.AsyncRequest, payload):
     """Sign every ``media_url`` field nested in ``payload`` so the SPA
     can drop them straight into ``<img src>`` / ``<video src>`` without
     a Bearer token attached. The browser doesn't propagate the
@@ -79,7 +79,7 @@ def _sign_payload(request: web.Request, payload):
     carries its own ``?exp=&sig=`` query that the media route
     accepts in lieu of auth.
     """
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload

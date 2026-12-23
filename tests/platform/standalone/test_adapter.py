@@ -188,7 +188,7 @@ async def test_authenticate_bearer_is_admin_flag(db, adapter):
 
 
 class _FakeRequest:
-    """Minimal stand-in for aiohttp.web.Request."""
+    """Minimal stand-in for a request."""
 
     def __init__(
         self,

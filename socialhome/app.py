@@ -1,4 +1,4 @@
-"""aiohttp application factory (§5.2).
+"""Application factory (§5.2).
 
 ``create_app()`` wires the full dependency graph:
 
@@ -10,7 +10,7 @@
 6. Wire ``NotificationService``
 7. Build auth middleware (``ChainedStrategy``: HA ingress + bearer token)
 8. Build rate-limit middleware
-9. Create ``aiohttp.web.Application`` with middlewares
+9. Create ``wirehawk.web.Application`` with middlewares
 10. Mount routes
 11. Register ``on_startup`` (db.startup, ha_bootstrap) and ``on_cleanup`` (db.shutdown)
 
@@ -26,14 +26,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import aiohttp
 import aiolibdatachannel as rtc
 import nbjson
-from aiohttp import web
+from wirehawk import web
+from wirehawk.client import AsyncClient, Limits
 
 from . import __version__
 from . import app_keys as K
-from .access_log import RedactingAccessLogger
+from .access_log import SECRETS_LOG_FILTER
 from .app_engines import AppEngineRegistry
 from .app_engines.draw import AppDrawService
 from .auth import (
@@ -144,10 +144,13 @@ from .federation.transport import (
 )
 from .hardening import (
     DEFAULT_JSON_MAX_BYTES,
+    SECURITY_HEADERS,
     build_body_size_middleware,
     build_cors_deny_middleware,
     install_security_headers,
 )
+from .http_client import new_client, read_capped, total_timeout
+from .http_server import household_server_config
 from .i18n import Catalog
 from .identity_bootstrap import IdentityMaterial, ensure_instance_identity
 from .infrastructure import (
@@ -204,7 +207,6 @@ from .infrastructure.task_deadline_scheduler import TaskDeadlineScheduler
 from .infrastructure.task_recurrence_scheduler import TaskRecurrenceScheduler
 from .infrastructure.user_identity import ensure_user_identities
 from .infrastructure.user_status_expiry_scheduler import UserStatusExpiryScheduler
-from .json_text import dumps_str
 from .login_throttle import LoginThrottle
 from .media.image_processor import ImageProcessor
 from .media.profile_picture import PublicPictureCache
@@ -589,7 +591,7 @@ def _build_outbox_processor(
 
     def _still_wanted():
         """The moderation queue's check, once its service is wired."""
-        moderation = app.get(K.space_moderation_service_key)
+        moderation = app.state.get(K.space_moderation_service_key)
         return moderation.outbox_entry_wanted if moderation is not None else None
 
     async def _deliver(entry):
@@ -604,7 +606,7 @@ def _build_outbox_processor(
     def _space_changed(space_id: str) -> None:
         """A space's rows were queued or left the queue: the sync status
         frames its "N waiting to send" if it moved (once it is wired)."""
-        status = app.get(K.space_sync_status_key)
+        status = app.state.get(K.space_sync_status_key)
         if status is not None:
             status.outbox_changed(space_id)
 
@@ -791,15 +793,15 @@ async def _redeliver_envelope(
         async with post_to_peer(
             client,
             instance.remote_inbox_url,
-            data=body,
+            content=body,
             headers={"Content-Type": "application/json"},
-            timeout=_aiohttp_timeout(10),
+            timeout=total_timeout(10),
         ) as resp:
-            https_status = resp.status
-            if 200 <= resp.status < 300:
+            https_status = resp.status_code
+            if 200 <= resp.status_code < 300:
                 await federation_repo.mark_reachable(entry.instance_id)
                 return DeliveryOutcome.SUCCESS
-            if 400 <= resp.status < 500:
+            if 400 <= resp.status_code < 500:
                 # 4xx still proves reachability: the peer received the
                 # HTTP request, ran our envelope through their §24.11
                 # pipeline, and returned a deliberate refusal. The most
@@ -811,7 +813,7 @@ async def _redeliver_envelope(
                 # online indicator never goes green even though every
                 # outbox tick is succeeding from the receiver's view.
                 await federation_repo.mark_reachable(entry.instance_id)
-                if resp.status == 429:
+                if resp.status_code == 429:
                     return _throttled_outcome(entry, resp)
                 if await inbox_holds_envelope(resp):
                     # Our earlier POST reached the peer and timed out on
@@ -833,7 +835,7 @@ async def _redeliver_envelope(
                 # catches up. Other 4xx (a 410 without the duplicate code,
                 # 422 ``Malformed`` etc.) stay PERMANENT —
                 # those are genuinely "the peer will never accept this".
-                if resp.status == 404:
+                if resp.status_code == 404:
                     # WHO produced this 404 matters, and the status alone
                     # can't say. Our own inbox answers a rejected inbox id
                     # with ``{"error": "unknown_inbox"}``
@@ -849,7 +851,8 @@ async def _redeliver_envelope(
                     # change at all (an HA restart is enough).
                     peer_rejected = False
                     try:
-                        body_text = (await resp.text())[:200]
+                        head, _cut = await read_capped(resp.iter_bytes(), 200)
+                        body_text = head.decode("utf-8", "replace")
                         peer_rejected = "unknown_inbox" in body_text
                     except Exception:  # pragma: no cover — diagnostics only
                         log.debug(
@@ -918,14 +921,14 @@ async def _redeliver_envelope(
                 log.warning(
                     "outbox: %s returned terminal HTTP %d for %s — dropping",
                     entry.instance_id,
-                    resp.status,
+                    resp.status_code,
                     entry.id,
                 )
                 return DeliveryOutcome.PERMANENT
             log.warning(
                 "outbox: %s returned HTTP %d for %s",
                 entry.instance_id,
-                resp.status,
+                resp.status_code,
                 entry.id,
             )
     except Exception as exc:
@@ -1126,11 +1129,7 @@ def _build_gfs_mailboxes(
     # keep-alive: no pooled connection carries mailbox traffic next to the
     # identified one, and no cookie of the identified session reaches a
     # mailbox. Closed by stop().
-    mailbox_session = aiohttp.ClientSession(
-        connector=aiohttp.TCPConnector(force_close=True),
-        cookie_jar=aiohttp.DummyCookieJar(),
-        json_serialize=dumps_str,
-    )
+    mailbox_session = new_client(cookie_jar=False, limits=Limits(keepalive=False))
     gfs_envelope_sender.attach_mailbox_session(mailbox_session)
     mailboxes = GfsMailboxService(
         mailbox_session=mailbox_session,
@@ -1504,11 +1503,6 @@ def _default_ice_servers(
     )
 
 
-def _aiohttp_timeout(seconds: float):
-    """Return an :class:`aiohttp.ClientTimeout`."""
-    return aiohttp.ClientTimeout(total=seconds)
-
-
 def _build_repos(db: AsyncDatabase):
     """Instantiate every repository for the given database.
 
@@ -1594,7 +1588,7 @@ def _wire_federation_stack(
     config: Config,
     db: AsyncDatabase,
     bus: EventBus,
-    http_session: aiohttp.ClientSession,
+    http_session: AsyncClient,
     key_manager: KeyManager,
     identity,
     federation_repo,
@@ -3017,7 +3011,7 @@ def _build_space_media_gfs(
         media_dir=media_dir,
     )
     responder.attach_federation(federation_service)
-    if (wanted := app.get(K.space_media_wanted_key)) is not None:
+    if (wanted := app.state.get(K.space_media_wanted_key)) is not None:
         # A file this household reads from a GFS media cache is fetched
         # there (prefetch / on view), never asked for by the file check.
         wanted.attach_gfs_refs(repos.space_media_ref.get)
@@ -3676,10 +3670,11 @@ def _build_middleware(
 
 
 def create_app(config: Config | None = None) -> web.Application:
-    """Build and return the configured :class:`aiohttp.web.Application`.
+    """Build and return the configured :class:`wirehawk.web.Application`.
 
     The application is **not** started here — call ``web.run_app()`` or
-    let aiohttp's runner do it. Startup/shutdown hooks are registered so
+    hand it to a test server, with its own ``config``: it holds the server settings
+    (:func:`~socialhome.http_server.household_server_config`). Startup/shutdown hooks are registered so
     the app is self-contained.
 
     Parameters
@@ -3701,12 +3696,13 @@ def create_app(config: Config | None = None) -> web.Application:
     # ``async_enable_logging``).
     logging.captureWarnings(True)
 
-    # Quiet aiohttp's per-request access log — every request was
-    # being emitted at INFO and drowning real signal. Mirrors
-    # ``logging.getLogger("aiohttp.access").setLevel(WARNING)`` in
-    # both home-assistant/core (``homeassistant/bootstrap.py``) and
-    # the Supervisor (``supervisor/bootstrap.py``).
-    logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
+    # Quiet the server's per-request access log — every request was
+    # being emitted at INFO and drowning real signal. Home Assistant
+    # Core (``homeassistant/bootstrap.py``) and the Supervisor
+    # (``supervisor/bootstrap.py``) set theirs to WARNING too.
+    logging.getLogger("wirehawk.access").setLevel(logging.WARNING)
+    # The traceback of a failed request may hold a bearer token.
+    logging.getLogger("wirehawk.web").addFilter(SECRETS_LOG_FILTER)
 
     # Route libdatachannel's native ICE/DTLS/SCTP logs through Python's
     # logging module so operators see them in the same stream they
@@ -4341,7 +4337,7 @@ def create_app(config: Config | None = None) -> web.Application:
     )
     highlight_retention_scheduler = HighlightRetentionScheduler(highlight_service)
     # Public-publish service. ``attach_session`` + ``attach_identity``
-    # are called from the startup hook once the shared aiohttp client
+    # are called from the startup hook once the shared HTTP client
     # and federation signing key are available — same lifecycle as
     # ``ReportService``.
     highlight_publication_service = HighlightPublicationService(
@@ -4667,14 +4663,17 @@ def create_app(config: Config | None = None) -> web.Application:
     # Order matters: hardening runs first (cheap rejects), then auth,
     # then per-route rate limiting.
     #
-    # ``client_max_size`` is the ceiling for every whole-body read —
-    # ``request.read()`` / ``json()`` / ``post()`` and, since aiohttp
-    # 3.13.3 (aio-libs/aiohttp#11889), ``BodyPartReader.read()``. Pinned
-    # at the JSON cap (aiohttp's default); routes that take larger bodies
-    # stream through ``read_body_capped`` / ``read_part_capped`` under
-    # their own cap instead of widening this for every route.
+    # Every body read, whole or streamed, is capped at the server's
+    # ``max_body_size``, pinned at the JSON cap; routes that take larger
+    # bodies raise it on their own request through the capped readers in
+    # ``hardening`` instead of widening this for every route.
     app = web.Application(
-        client_max_size=DEFAULT_JSON_MAX_BYTES,
+        config=household_server_config(
+            host=config.listen_host,
+            port=config.listen_port,
+            max_body_size=DEFAULT_JSON_MAX_BYTES,
+            error_headers=SECURITY_HEADERS,
+        ),
         middlewares=[
             body_size_middleware,
             cors_middleware,
@@ -4941,23 +4940,17 @@ def create_app(config: Config | None = None) -> web.Application:
         # Notification fan-out runs here from now on, off the publisher.
         await notification_delivery.start()
 
-        # Shared aiohttp client session — every HTTP caller in the app
-        # (HA adapter, Supervisor client, federation, GFS, standalone
-        # push) reuses its connection pool. Closed in _on_cleanup.
-        http_session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=30),
-            json_serialize=dumps_str,
-        )
+        # Shared HTTP client — every HTTP caller in the app (HA adapter,
+        # Supervisor client, federation, GFS, standalone push) reuses its
+        # connection pool. Closed in _on_cleanup.
+        http_session = new_client(timeout=total_timeout(30))
         app[K.http_session_key] = http_session
         gfs_connection_service.attach_session(http_session)
         # Anonymous publishes ride their own cookie-less session, so no
         # cookie from the household's authenticated GFS calls can link an
         # anonymous publish back to it. Closed in _on_cleanup.
         gfs_connection_service.attach_publish_session(
-            aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=30),
-                cookie_jar=aiohttp.DummyCookieJar(),
-            )
+            new_client(timeout=total_timeout(30), cookie_jar=False)
         )
         public_space_discovery.attach_session(http_session)
         map_tile_service.attach_session(http_session)
@@ -5058,7 +5051,7 @@ def create_app(config: Config | None = None) -> web.Application:
         )
         # Same identity binding for the public-highlight publish service —
         # needs the signing key for the GFS publish/revoke envelopes
-        # plus the shared aiohttp client for the round-trip itself.
+        # plus the shared HTTP client for the round-trip itself.
         highlight_publication_service.attach_session(http_session)
         highlight_publication_service.attach_identity(
             own_instance_id=real_instance_id,
@@ -5298,7 +5291,7 @@ def create_app(config: Config | None = None) -> web.Application:
                 )
 
         space_item_outbox.attach_notify(_tell_unsent)
-        if (item_status := app.get(K.space_sync_status_key)) is not None:
+        if (item_status := app.state.get(K.space_sync_status_key)) is not None:
             space_item_outbox.attach_changed(item_status.outbox_changed)
             item_status.attach_items_waiting(space_item_outbox.waiting)
         gfs_member_publish.attach_outbox(space_item_outbox)
@@ -5940,7 +5933,7 @@ def create_app(config: Config | None = None) -> web.Application:
         # the hashes of the files it streams.
         app[K.space_sync_service_key].attach_file_hasher(file_hasher)
         if gfs_member_publish is not None:
-            sync_status = app.get(K.space_sync_status_key)
+            sync_status = app.state.get(K.space_sync_status_key)
             space_post_outbound.attach_member_gfs(
                 gfs_member_publish,
                 # A post a GFS took is no longer "Not sent yet".
@@ -6085,7 +6078,7 @@ def create_app(config: Config | None = None) -> web.Application:
         # v_97 — a replay to a cache-only household describes its files.
         app[K.space_sync_resume_key].attach_media_gfs(space_media_uploader)
         app[K.space_sync_receiver_key].attach_gfs_media(space_media_fetcher)
-        if (item_outbox := app.get(K.space_item_outbox_key)) is not None:
+        if (item_outbox := app.state.get(K.space_item_outbox_key)) is not None:
             # v_97 — every space file upload waits in the durable item queue
             # (one row per blob or piece per GFS) and goes from there.
             space_media_uploader.attach_outbox(item_outbox)
@@ -6365,7 +6358,7 @@ def create_app(config: Config | None = None) -> web.Application:
             # that have not seated their person yet (own task, non-blocking).
             gfs_join_requests.resume_soon()
             # v_97 — content items waiting for this GFS go now.
-            if (item_outbox := app.get(K.space_item_outbox_key)) is not None:
+            if (item_outbox := app.state.get(K.space_item_outbox_key)) is not None:
                 try:
                     await item_outbox.expedite(gfs_id)
                 except Exception:
@@ -6497,7 +6490,7 @@ def create_app(config: Config | None = None) -> web.Application:
             on_connected=_on_gfs_connected,
         )
         # v_83 — a GFS asks this household for a space blob a reader missed.
-        if (responder := app.get(K.space_media_gfs_responder_key)) is not None:
+        if (responder := app.state.get(K.space_media_gfs_responder_key)) is not None:
             gfs_ws_supervisor.attach_space_media_request_handler(responder.handle)
         # v_97 — a GFS space's channel ring: watch while viewed (the host
         # always), cursors per GFS, fetch on open, gaps → §25.6 catch-up.
@@ -6600,12 +6593,12 @@ def create_app(config: Config | None = None) -> web.Application:
             await gfs_member_publish.start()
         if gfs_channels is not None:
             await gfs_channels.start()
-        if (item_outbox := app.get(K.space_item_outbox_key)) is not None:
+        if (item_outbox := app.state.get(K.space_item_outbox_key)) is not None:
             await item_outbox.start()
 
         # v_48: page drafts waiting for their host — flushed now, then on a
         # tick and whenever a host answers again.
-        page_forwarder = app.get(K.page_proposal_forwarder_key)
+        page_forwarder = app.state.get(K.page_proposal_forwarder_key)
         if page_forwarder is not None:
             await page_forwarder.start()
 
@@ -6818,7 +6811,7 @@ def create_app(config: Config | None = None) -> web.Application:
         await public_space_discovery.start()
 
         # §25.6 space-sync scheduler (periodic + event-driven).
-        sync_sched = app.get(K.space_sync_scheduler_key)
+        sync_sched = app.state.get(K.space_sync_scheduler_key)
         if sync_sched is not None:
             await sync_sched.start()
 
@@ -6888,7 +6881,7 @@ def create_app(config: Config | None = None) -> web.Application:
         # The outbound this startup wired, taken now — not looked up when the
         # background step gets to it, so the announcement always goes to the
         # same object whatever replaces the app key later.
-        cap_outbound = app.get(K.capabilities_outbound_key)
+        cap_outbound = app.state.get(K.capabilities_outbound_key)
 
         async def _announce_capabilities() -> None:
             if cap_outbound is not None:
@@ -6960,7 +6953,7 @@ def create_app(config: Config | None = None) -> web.Application:
         # The sync status: outcomes still being recorded finish (bounded),
         # its rechecks end — after the outbox (which tells it of rows) and
         # while the database is up.
-        if (sync_status := app.get(K.space_sync_status_key)) is not None:
+        if (sync_status := app.state.get(K.space_sync_status_key)) is not None:
             await sync_status.stop()
         if stale_call_scheduler is not None:
             await stale_call_scheduler.stop()
@@ -6970,28 +6963,28 @@ def create_app(config: Config | None = None) -> web.Application:
             await gfs_info_refresh.stop()
         if gfs_reconcile_retry is not None:
             await gfs_reconcile_retry.stop()
-        if (pins := app.get(K.space_location_outbound_key)) is not None:
+        if (pins := app.state.get(K.space_location_outbound_key)) is not None:
             await pins.stop()
         if gfs_ws_supervisor is not None:
             await gfs_ws_supervisor.stop()
         # After the sockets: no frame moves a cursor after its last flush.
-        if (ring_client := app.get(K.channel_ring_client_key)) is not None:
+        if (ring_client := app.state.get(K.channel_ring_client_key)) is not None:
             await ring_client.stop()
         # v_89 — the anonymous mailbox claim sockets and ticket loops.
-        if (space_mailboxes := app.get(K.space_mailbox_service_key)) is not None:
+        if (space_mailboxes := app.state.get(K.space_mailbox_service_key)) is not None:
             await space_mailboxes.stop()
         # Relayed frames held over a budget: no more retries once the
         # sockets that deliver them are down (before the database closes).
-        if (relay_inbound := app.get(K.gfs_relay_inbound_key)) is not None:
+        if (relay_inbound := app.state.get(K.gfs_relay_inbound_key)) is not None:
             await relay_inbound.stop()
         # Before the HTTP session closes: queued sealed moment keys ride it.
         await moment_public_key_outbound.stop()
         await moment_public_outbound.stop()
         # The totals checkpoint loop (v_69) — before the session closes.
-        if (reaction_counts := app.get(K.moment_reaction_counts_key)) is not None:
+        if (reaction_counts := app.state.get(K.moment_reaction_counts_key)) is not None:
             await reaction_counts.stop()
         # Sends any reaction still waiting for its 3 s debounce (v_67).
-        if (reaction_router := app.get(K.moment_reaction_router_key)) is not None:
+        if (reaction_router := app.state.get(K.moment_reaction_router_key)) is not None:
             await reaction_router.stop()
         await moment_reaction_gfs.stop()
         await moment_public_media_inbound.stop()
@@ -7003,7 +6996,7 @@ def create_app(config: Config | None = None) -> web.Application:
             await gfs_member_publish.stop()
         # The durable item queue keeps what waits on disk: its loop ends
         # before the publish session closes.
-        if (item_outbox := app.get(K.space_item_outbox_key)) is not None:
+        if (item_outbox := app.state.get(K.space_item_outbox_key)) is not None:
             await item_outbox.stop()
         if gfs_channels is not None:
             await gfs_channels.stop()
@@ -7011,7 +7004,7 @@ def create_app(config: Config | None = None) -> web.Application:
         if gfs_publish_session is not None:
             await gfs_publish_session.close()
         # Wind down any in-flight public-viewer sessions before
-        # closing the shared aiohttp client below.
+        # closing the shared HTTP client below.
         await highlight_signaling_handler.stop()
         if replay_cache_scheduler is not None:
             await replay_cache_scheduler.stop()
@@ -7023,7 +7016,7 @@ def create_app(config: Config | None = None) -> web.Application:
         await push_withdraw_service.stop()
         if gfs_route_discovery_scheduler is not None:
             await gfs_route_discovery_scheduler.stop()
-        page_forwarder = app.get(K.page_proposal_forwarder_key)
+        page_forwarder = app.state.get(K.page_proposal_forwarder_key)
         if page_forwarder is not None:
             await page_forwarder.stop()
         if moderation_expiry_scheduler is not None:
@@ -7032,13 +7025,13 @@ def create_app(config: Config | None = None) -> web.Application:
             await join_request_expiry_scheduler.stop()
         if app_pending_session_scheduler is not None:
             await app_pending_session_scheduler.stop()
-        space_app_table_service = app.get(K.space_app_table_service_key)
+        space_app_table_service = app.state.get(K.space_app_table_service_key)
         if space_app_table_service is not None:
             await space_app_table_service.stop()
-        app_engine_registry = app.get(K.app_engine_registry_key)
+        app_engine_registry = app.state.get(K.app_engine_registry_key)
         if app_engine_registry is not None:
             await app_engine_registry.stop()
-        app_group_service = app.get(K.app_group_service_key)
+        app_group_service = app.state.get(K.app_group_service_key)
         if app_group_service is not None:
             await app_group_service.stop()
         if dm_relay_seen_scheduler is not None:
@@ -7051,14 +7044,14 @@ def create_app(config: Config | None = None) -> web.Application:
         await dm_media_sync_service.stop()
         # v_92 — file requests waiting for their window or a provider end
         # without sending more.
-        if (wanted := app.get(K.space_media_wanted_key)) is not None:
+        if (wanted := app.state.get(K.space_media_wanted_key)) is not None:
             await wanted.stop()
         await space_media_sync_service.stop()
-        if (fetcher := app.get(K.space_media_gfs_fetcher_key)) is not None:
+        if (fetcher := app.state.get(K.space_media_gfs_fetcher_key)) is not None:
             await fetcher.stop()
-        if (reaper := app.get(K.seat_link_reaper_key)) is not None:
+        if (reaper := app.state.get(K.seat_link_reaper_key)) is not None:
             await reaper.stop()
-        if (responder := app.get(K.space_media_gfs_responder_key)) is not None:
+        if (responder := app.state.get(K.space_media_gfs_responder_key)) is not None:
             await responder.stop()
         await media_transcode_service.stop()
         if password_reset_cleanup_scheduler is not None:
@@ -7093,7 +7086,7 @@ def create_app(config: Config | None = None) -> web.Application:
             await task_recurrence_scheduler.stop()
         if app_update_scheduler is not None:
             await app_update_scheduler.stop()
-        sync_sched = app.get(K.space_sync_scheduler_key)
+        sync_sched = app.state.get(K.space_sync_scheduler_key)
         if sync_sched is not None:
             await sync_sched.stop()
         # Background sync-page seals, root checks and member fetches (they
@@ -7118,9 +7111,9 @@ def create_app(config: Config | None = None) -> web.Application:
         # the routed handler, so stopping it underneath them would fail them.
         # Pushes to the households a roster snapshot added: ended while the
         # federation stack and the database are still up.
-        if (invites := app.get(K.private_invite_handler_key)) is not None:
+        if (invites := app.state.get(K.private_invite_handler_key)) is not None:
             await invites.stop()
-        fed_svc = app.get(K.federation_service_key)
+        fed_svc = app.state.get(K.federation_service_key)
         if fed_svc is not None:
             await fed_svc.stop()
         if routed_handler is not None:
@@ -7133,7 +7126,7 @@ def create_app(config: Config | None = None) -> web.Application:
         await db.shutdown()
         # Close the shared HTTP session last — every other shutdown step
         # above may still want to issue a final HTTP call.
-        http_session = app.get(K.http_session_key)
+        http_session = app.state.get(K.http_session_key)
         if http_session is not None:
             await http_session.close()
 
@@ -7145,10 +7138,5 @@ def create_app(config: Config | None = None) -> web.Application:
 
 
 if __name__ == "__main__":
-    cfg = Config.from_env()
-    web.run_app(
-        create_app(cfg),
-        host=cfg.listen_host,
-        port=cfg.listen_port,
-        access_log_class=RedactingAccessLogger,
-    )
+    app = create_app()
+    web.run_app(app, config=app.config)

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import asyncio
 
-import aiohttp
 import pytest
+from wirehawk.client import Timeout
 
 from socialhome.services.map_tile_service import (
     MapTileService,
@@ -18,6 +18,7 @@ from socialhome.services.map_tile_service import (
     TileCoordinateError,
     TileUnavailableError,
 )
+from tests.http_fakes import StreamFromVerbs
 
 TEMPLATE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 UA = "SocialHome/1.0 (+https://social-home.io)"
@@ -26,24 +27,11 @@ UA = "SocialHome/1.0 (+https://social-home.io)"
 # ─── Stub upstream ───────────────────────────────────────────────────────
 
 
-class _StubContent:
-    """Minimal stand-in for ``aiohttp`` ``resp.content``.
-
-    Counts how many chunks the consumer actually pulled, so a test can
-    tell a streaming cap from a read-it-all-then-check implementation.
-    """
-
-    def __init__(self, body: bytes) -> None:
-        self._body = body
-        self.chunks_consumed = 0
-
-    async def iter_chunked(self, n: int):
-        for i in range(0, len(self._body), n):
-            self.chunks_consumed += 1
-            yield self._body[i : i + n]
-
-
 class _StubResp:
+    """A streamed upstream answer. Counts how many chunks the consumer
+    actually pulled, so a test can tell a streaming cap from a
+    read-it-all-then-check implementation."""
+
     def __init__(
         self,
         *,
@@ -52,13 +40,19 @@ class _StubResp:
         body: bytes = b"PNGDATA",
         content_length: int | None = None,
     ) -> None:
-        self.status = status
+        self.status_code = status
         self.headers = {"Content-Type": content_type}
         if content_length is not None:
             # Upstream-controlled and therefore untrustworthy: it may lie
             # in either direction.
             self.headers["Content-Length"] = str(content_length)
-        self.content = _StubContent(body)
+        self._body = body
+        self.chunks_consumed = 0
+
+    async def iter_bytes(self):
+        for i in range(0, len(self._body), 1024):
+            self.chunks_consumed += 1
+            yield self._body[i : i + 1024]
 
     async def __aenter__(self):
         return self
@@ -67,7 +61,7 @@ class _StubResp:
         return False
 
 
-class _StubSession:
+class _StubSession(StreamFromVerbs):
     """Records every ``get()`` call; replays queued responses in order."""
 
     def __init__(self, *responses) -> None:
@@ -86,7 +80,7 @@ class _StubSession:
         return item() if callable(item) else item
 
 
-class _RaisingSession:
+class _RaisingSession(StreamFromVerbs):
     def __init__(self, exc: BaseException) -> None:
         self._exc = exc
         self.calls: list[tuple[str, dict]] = []
@@ -446,8 +440,8 @@ async def test_oversize_body_stops_reading_instead_of_draining_the_stream():
         await svc.fetch(1, 0, 0)
     # Many chunks were available; the service stopped as soon as the cap
     # was crossed rather than buffering the whole million bytes.
-    assert resp.content.chunks_consumed <= 2
-    assert len(body) // 1001 > 100  # the stream really did have many chunks
+    assert resp.chunks_consumed <= 2
+    assert len(body) // 1024 > 100  # the stream really did have many chunks
 
 
 async def test_huge_content_length_header_is_not_trusted():
@@ -468,7 +462,7 @@ async def test_small_content_length_header_does_not_excuse_a_huge_body():
 # ─── F4a: in-flight fetches are bounded ──────────────────────────────────
 
 
-class _ConcurrencyProbeSession:
+class _ConcurrencyProbeSession(StreamFromVerbs):
     """Tracks how many upstream fetches are open at the same moment."""
 
     def __init__(self) -> None:
@@ -480,12 +474,10 @@ class _ConcurrencyProbeSession:
         self.calls.append((url, kw))
         return self._Resp(self)
 
-    class _Resp:
+    class _Resp(_StubResp):
         def __init__(self, owner) -> None:
+            super().__init__()
             self._owner = owner
-            self.status = 200
-            self.headers = {"Content-Type": "image/png"}
-            self.content = _StubContent(b"PNGDATA")
 
         async def __aenter__(self):
             self._owner.live += 1
@@ -594,7 +586,7 @@ async def test_fetch_sends_a_bounded_timeout():
     await svc.fetch(3, 2, 1)
     _url, kwargs = session.calls[0]
     timeout = kwargs["timeout"]
-    assert isinstance(timeout, aiohttp.ClientTimeout)
+    assert isinstance(timeout, Timeout)
     assert timeout.total == 15
 
 

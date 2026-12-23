@@ -13,8 +13,8 @@ async def test_create_task_list(client):
     r = await client.post(
         "/api/tasks/lists", json={"name": "Chores"}, headers=_auth(client._tok)
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["name"] == "Chores"
 
 
@@ -24,8 +24,8 @@ async def test_list_task_lists(client):
         "/api/tasks/lists", json={"name": "Work"}, headers=_auth(client._tok)
     )
     r = await client.get("/api/tasks/lists", headers=_auth(client._tok))
-    assert r.status == 200
-    assert len(await r.json()) >= 1
+    assert r.status_code == 200
+    assert len(r.json()) >= 1
 
 
 async def test_create_task(client):
@@ -33,13 +33,13 @@ async def test_create_task(client):
     r = await client.post(
         "/api/tasks/lists", json={"name": "L"}, headers=_auth(client._tok)
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r2 = await client.post(
         f"/api/tasks/lists/{lid}/tasks",
         json={"title": "Buy milk"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 201
+    assert r2.status_code == 201
 
 
 async def test_list_tasks(client):
@@ -47,13 +47,13 @@ async def test_list_tasks(client):
     r = await client.post(
         "/api/tasks/lists", json={"name": "L"}, headers=_auth(client._tok)
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     await client.post(
         f"/api/tasks/lists/{lid}/tasks", json={"title": "T"}, headers=_auth(client._tok)
     )
     r2 = await client.get(f"/api/tasks/lists/{lid}/tasks", headers=_auth(client._tok))
-    assert r2.status == 200
-    assert len(await r2.json()) >= 1
+    assert r2.status_code == 200
+    assert len(r2.json()) >= 1
 
 
 # ─── Space tasks: cross-space scope + subscriber write gate ─────────────
@@ -97,15 +97,15 @@ async def _cross_space_env(client):
     r = await client.post(
         "/api/spaces/sp-b/tasks/lists", json={"name": "B"}, headers=admin
     )
-    assert r.status == 201
-    lid = (await r.json())["id"]
+    assert r.status_code == 201
+    lid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/sp-b/tasks/lists/{lid}/tasks",
         json={"title": "TB"},
         headers=admin,
     )
-    assert r.status == 201
-    tid = (await r.json())["id"]
+    assert r.status_code == 201
+    tid = r.json()["id"]
     return bob, lid, tid
 
 
@@ -127,13 +127,13 @@ async def test_space_task_from_another_space_is_404_and_untouched(client):
         json={"title": "pwned", "status": "done"},
         headers=bob,
     )
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.post(f"/api/spaces/sp-a/tasks/{tid}/archive", headers=bob)
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.delete(f"/api/spaces/sp-a/tasks/{tid}/archive", headers=bob)
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.delete(f"/api/spaces/sp-a/tasks/{tid}", headers=bob)
-    assert r.status == 404
+    assert r.status_code == 404
     assert await _space_b_state(client) == before
 
 
@@ -141,21 +141,21 @@ async def test_space_task_list_from_another_space_is_404_and_untouched(client):
     bob, lid, _tid = await _cross_space_env(client)
     before = await _space_b_state(client)
     r = await client.get(f"/api/spaces/sp-a/tasks/lists/{lid}/tasks", headers=bob)
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.patch(
         f"/api/spaces/sp-a/tasks/lists/{lid}",
         json={"name": "pwned"},
         headers=bob,
     )
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.post(
         f"/api/spaces/sp-a/tasks/lists/{lid}/tasks",
         json={"title": "planted"},
         headers=bob,
     )
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.delete(f"/api/spaces/sp-a/tasks/lists/{lid}", headers=bob)
-    assert r.status == 404
+    assert r.status_code == 404
     assert await _space_b_state(client) == before
 
 
@@ -171,21 +171,23 @@ async def _subscriber_env(client):
     r = await client.post(
         "/api/spaces/sp-s/tasks/lists", json={"name": "S"}, headers=admin
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/sp-s/tasks/lists/{lid}/tasks",
         json={"title": "TS"},
         headers=admin,
     )
-    tid = (await r.json())["id"]
+    tid = r.json()["id"]
     return bob, lid, tid
 
 
 async def test_space_task_subscriber_reads_but_never_writes(client):
     bob, lid, tid = await _subscriber_env(client)
     base = "/api/spaces/sp-s/tasks"
-    assert (await client.get(f"{base}/lists", headers=bob)).status == 200
-    assert (await client.get(f"{base}/lists/{lid}/tasks", headers=bob)).status == 200
+    assert (await client.get(f"{base}/lists", headers=bob)).status_code == 200
+    assert (
+        await client.get(f"{base}/lists/{lid}/tasks", headers=bob)
+    ).status_code == 200
     writes = [
         client.post(f"{base}/lists", json={"name": "X"}, headers=bob),
         client.patch(f"{base}/lists/{lid}", json={"name": "X"}, headers=bob),
@@ -198,7 +200,7 @@ async def test_space_task_subscriber_reads_but_never_writes(client):
     ]
     for req in writes:
         r = await req
-        assert r.status == 403, await r.text()
+        assert r.status_code == 403, r.text
     lists = await client._db.fetchall(
         "SELECT name FROM space_task_lists WHERE space_id='sp-s'"
     )
@@ -219,18 +221,20 @@ async def test_space_task_member_writes_are_allowed(client):
     )
     base = "/api/spaces/sp-m/tasks"
     r = await client.post(f"{base}/lists", json={"name": "L"}, headers=bob)
-    assert r.status == 201
-    lid = (await r.json())["id"]
+    assert r.status_code == 201
+    lid = r.json()["id"]
     r = await client.post(f"{base}/lists/{lid}/tasks", json={"title": "T"}, headers=bob)
-    assert r.status == 201
-    tid = (await r.json())["id"]
+    assert r.status_code == 201
+    tid = r.json()["id"]
     r = await client.patch(f"{base}/{tid}", json={"title": "T2"}, headers=bob)
-    assert r.status == 200
-    assert (await r.json())["title"] == "T2"
-    assert (await client.post(f"{base}/{tid}/archive", headers=bob)).status == 200
-    assert (await client.delete(f"{base}/{tid}/archive", headers=bob)).status == 200
-    assert (await client.delete(f"{base}/{tid}", headers=bob)).status == 200
-    assert (await client.delete(f"{base}/lists/{lid}", headers=bob)).status == 200
+    assert r.status_code == 200
+    assert r.json()["title"] == "T2"
+    assert (await client.post(f"{base}/{tid}/archive", headers=bob)).status_code == 200
+    assert (
+        await client.delete(f"{base}/{tid}/archive", headers=bob)
+    ).status_code == 200
+    assert (await client.delete(f"{base}/{tid}", headers=bob)).status_code == 200
+    assert (await client.delete(f"{base}/lists/{lid}", headers=bob)).status_code == 200
 
 
 async def test_space_task_patch_bad_status_is_422(client):
@@ -238,15 +242,15 @@ async def test_space_task_patch_bad_status_is_422(client):
     await _seed_space_with_member(client, "sp-v", client._uid, "owner")
     h = _auth(client._tok)
     r = await client.post("/api/spaces/sp-v/tasks/lists", json={"name": "L"}, headers=h)
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/sp-v/tasks/lists/{lid}/tasks", json={"title": "T"}, headers=h
     )
-    tid = (await r.json())["id"]
+    tid = r.json()["id"]
     r = await client.patch(
         f"/api/spaces/sp-v/tasks/{tid}", json={"status": "bogus"}, headers=h
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_task_non_member_assignee_is_422_and_never_notified(client):
@@ -258,31 +262,31 @@ async def test_space_task_non_member_assignee_is_422_and_never_notified(client):
     r = await client.post(
         "/api/spaces/sp-b/tasks/lists", json={"name": "B"}, headers=admin
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/sp-b/tasks/lists/{lid}/tasks",
         json={"title": "SECRET", "assignees": ["eve-id"]},
         headers=admin,
     )
-    assert r.status == 422
+    assert r.status_code == 422
     r = await client.post(
         f"/api/spaces/sp-b/tasks/lists/{lid}/tasks",
         json={"title": "SECRET"},
         headers=admin,
     )
-    tid = (await r.json())["id"]
+    tid = r.json()["id"]
     r = await client.patch(
         f"/api/spaces/sp-b/tasks/{tid}",
         json={"assignees": ["eve-id"]},
         headers=admin,
     )
-    assert r.status == 422
+    assert r.status_code == 422
     r = await client.patch(
         f"/api/spaces/sp-b/tasks/{tid}",
         json={"assignees": "eve-id"},
         headers=admin,
     )
-    assert r.status == 422
+    assert r.status_code == 422
     rows = await client._db.fetchall(
         "SELECT title FROM notifications WHERE user_id='eve-id'"
     )
@@ -299,11 +303,11 @@ async def test_space_task_writes_in_an_archived_space_are_403(client):
     r = await client.post(
         "/api/spaces/sp-ar/tasks/lists", json={"name": "L"}, headers=h
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/sp-ar/tasks/lists/{lid}/tasks", json={"title": "T"}, headers=h
     )
-    tid = (await r.json())["id"]
+    tid = r.json()["id"]
     await client._db.enqueue("UPDATE spaces SET archived=1 WHERE id='sp-ar'")
     base = "/api/spaces/sp-ar/tasks"
     writes = [
@@ -318,10 +322,10 @@ async def test_space_task_writes_in_an_archived_space_are_403(client):
     ]
     for req in writes:
         r = await req
-        assert r.status == 403, await r.text()
+        assert r.status_code == 403, r.text
     # Archive is read-only, not hidden.
-    assert (await client.get(f"{base}/lists", headers=h)).status == 200
-    assert (await client.get(f"{base}/lists/{lid}/tasks", headers=h)).status == 200
+    assert (await client.get(f"{base}/lists", headers=h)).status_code == 200
+    assert (await client.get(f"{base}/lists/{lid}/tasks", headers=h)).status_code == 200
     row = await client._db.fetchone("SELECT title FROM space_tasks WHERE id=?", (tid,))
     assert row["title"] == "T"
 
@@ -333,7 +337,7 @@ async def _household_list(client) -> str:
     r = await client.post(
         "/api/tasks/lists", json={"name": "L"}, headers=_auth(client._tok)
     )
-    return (await r.json())["id"]
+    return r.json()["id"]
 
 
 async def test_create_task_with_status_priority_labels(client):
@@ -348,13 +352,13 @@ async def test_create_task_with_status_priority_labels(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["status"] == "in_progress"
     assert body["priority"] == "high"
     assert body["labels"] == ["Car", "Bills"]
     r = await client.get(f"/api/tasks/lists/{lid}/tasks", headers=_auth(client._tok))
-    (row,) = await r.json()
+    (row,) = r.json()
     assert row["priority"] == "high" and row["labels"] == ["Car", "Bills"]
 
 
@@ -365,7 +369,7 @@ async def test_task_without_priority_serialises_null_and_empty_labels(client):
         json={"title": "Plain"},
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert body["priority"] is None
     assert body["labels"] == []
 
@@ -383,19 +387,19 @@ async def test_patch_null_clears_due_date_description_priority(client):
         },
         headers=_auth(client._tok),
     )
-    tid = (await r.json())["id"]
+    tid = r.json()["id"]
     r = await client.patch(
         f"/api/tasks/{tid}", json={"title": "T2"}, headers=_auth(client._tok)
     )
-    body = await r.json()
+    body = r.json()
     assert body["due_date"] == "2026-10-03" and body["priority"] == "low"
     r = await client.patch(
         f"/api/tasks/{tid}",
         json={"due_date": None, "description": None, "priority": None, "labels": []},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["due_date"] is None
     assert body["description"] is None
     assert body["priority"] is None
@@ -413,15 +417,15 @@ async def test_bad_priority_or_labels_is_422(client):
         r = await client.post(
             f"/api/tasks/lists/{lid}/tasks", json=payload, headers=_auth(client._tok)
         )
-        assert r.status == 422, payload
+        assert r.status_code == 422, payload
     r = await client.post(
         f"/api/tasks/lists/{lid}/tasks", json={"title": "T"}, headers=_auth(client._tok)
     )
-    tid = (await r.json())["id"]
+    tid = r.json()["id"]
     r = await client.patch(
         f"/api/tasks/{tid}", json={"priority": 7}, headers=_auth(client._tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_household_edit_rights_creator_assignee_admin(client):
@@ -435,21 +439,21 @@ async def test_household_edit_rights_creator_assignee_admin(client):
         json={"title": "T", "assignees": ["bob-id"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    tid = (await r.json())["id"]
+    assert r.status_code == 201
+    tid = r.json()["id"]
     r = await client.patch(f"/api/tasks/{tid}", json={"status": "done"}, headers=bob)
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.patch(f"/api/tasks/{tid}", json={"title": "x"}, headers=carol)
-    assert r.status == 403
+    assert r.status_code == 403
     # carol's own task: the admin may still edit it.
     r = await client.post(
         f"/api/tasks/lists/{lid}/tasks", json={"title": "C"}, headers=carol
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     r = await client.patch(
         f"/api/tasks/{cid}", json={"title": "C2"}, headers=_auth(client._tok)
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_household_unknown_assignee_is_422(client):
@@ -459,7 +463,7 @@ async def test_household_unknown_assignee_is_422(client):
         json={"title": "T", "assignees": ["nobody"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_household_reorder_checks_rights_on_the_dragged_card(client):
@@ -474,31 +478,31 @@ async def test_household_reorder_checks_rights_on_the_dragged_card(client):
             json={"title": title},
             headers=_auth(client._tok),
         )
-        ids.append((await r.json())["id"])
+        ids.append(r.json()["id"])
     r = await client.post(
         f"/api/tasks/lists/{lid}/tasks", json={"title": "Bob's"}, headers=bob
     )
-    mine = (await r.json())["id"]
+    mine = r.json()["id"]
     order = [mine, *ids]
     r = await client.post(
         f"/api/tasks/lists/{lid}/reorder",
         json={"order": order, "moved_id": ids[0]},
         headers=bob,
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.post(
         f"/api/tasks/lists/{lid}/reorder",
         json={"order": order, "moved_id": mine},
         headers=bob,
     )
-    assert r.status == 200
-    assert (await r.json())["count"] == 3
+    assert r.status_code == 200
+    assert r.json()["count"] == 3
     r = await client.get(f"/api/tasks/lists/{lid}/tasks", headers=bob)
-    assert [t["id"] for t in await r.json()] == order
+    assert [t["id"] for t in r.json()] == order
     r = await client.post(
         f"/api/tasks/lists/{lid}/reorder", json={"order": order}, headers=bob
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_household_delete_needs_edit_rights(client):
@@ -509,10 +513,10 @@ async def test_household_delete_needs_edit_rights(client):
         json={"title": "T"},
         headers=_auth(client._tok),
     )
-    tid = (await r.json())["id"]
-    assert (await client.delete(f"/api/tasks/{tid}", headers=bob)).status == 403
+    tid = r.json()["id"]
+    assert (await client.delete(f"/api/tasks/{tid}", headers=bob)).status_code == 403
     r = await client.delete(f"/api/tasks/{tid}", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_space_reorder_moves_positions(client):
@@ -520,7 +524,7 @@ async def test_space_reorder_moves_positions(client):
     admin = _auth(client._tok)
     base = "/api/spaces/sp-r/tasks"
     r = await client.post(f"{base}/lists", json={"name": "L"}, headers=admin)
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     ids = []
     for title in ("A", "B", "C"):
         r = await client.post(
@@ -528,7 +532,7 @@ async def test_space_reorder_moves_positions(client):
             json={"title": title, "priority": "medium", "labels": ["x"]},
             headers=admin,
         )
-        body = await r.json()
+        body = r.json()
         assert body["priority"] == "medium" and body["labels"] == ["x"]
         ids.append(body["id"])
     r = await client.post(
@@ -536,14 +540,14 @@ async def test_space_reorder_moves_positions(client):
         json={"order": ids[::-1], "moved_id": ids[2]},
         headers=admin,
     )
-    assert r.status == 200
-    assert (await r.json())["count"] == 2  # B keeps position 1
+    assert r.status_code == 200
+    assert r.json()["count"] == 2  # B keeps position 1
     r = await client.get(f"{base}/lists/{lid}/tasks", headers=admin)
-    assert [t["id"] for t in await r.json()] == ids[::-1]
+    assert [t["id"] for t in r.json()] == ids[::-1]
     r = await client.post(
         f"{base}/lists/{lid}/reorder", json={"order": "nope"}, headers=admin
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_reorder_subscriber_is_403(client):
@@ -553,7 +557,7 @@ async def test_space_reorder_subscriber_is_403(client):
         json={"order": [tid], "moved_id": tid},
         headers=bob,
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_space_reorder_list_from_another_space_is_404(client):
@@ -564,7 +568,7 @@ async def test_space_reorder_list_from_another_space_is_404(client):
         json={"order": [tid], "moved_id": tid},
         headers=bob,
     )
-    assert r.status == 404
+    assert r.status_code == 404
     assert await _space_b_state(client) == before
 
 
@@ -573,19 +577,19 @@ async def test_space_patch_null_clears_due_date(client):
     admin = _auth(client._tok)
     base = "/api/spaces/sp-n/tasks"
     r = await client.post(f"{base}/lists", json={"name": "L"}, headers=admin)
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r = await client.post(
         f"{base}/lists/{lid}/tasks",
         json={"title": "T", "due_date": "2026-10-03", "status": "done"},
         headers=admin,
     )
-    body = await r.json()
+    body = r.json()
     assert body["status"] == "done" and body["due_date"] == "2026-10-03"
     r = await client.patch(
         f"{base}/{body['id']}", json={"due_date": None}, headers=admin
     )
-    assert r.status == 200
-    assert (await r.json())["due_date"] is None
+    assert r.status_code == 200
+    assert r.json()["due_date"] is None
 
 
 # ─── Adversarial-review regressions (routes) ────────────────────────────
@@ -603,23 +607,23 @@ async def test_reorder_cannot_swap_others_cards_via_own_moved_id(client):
             json={"title": title},
             headers=_auth(client._tok),
         )
-        ids.append((await r.json())["id"])
+        ids.append(r.json()["id"])
     r = await client.post(
         f"/api/tasks/lists/{lid}/tasks", json={"title": "B"}, headers=bob
     )
-    mine = (await r.json())["id"]
+    mine = r.json()["id"]
     r = await client.post(
         f"/api/tasks/lists/{lid}/reorder",
         json={"order": [mine, ids[1], ids[0]], "moved_id": mine},
         headers=bob,
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.post(
         f"/api/tasks/lists/{lid}/reorder",
         json={"order": [mine, mine], "moved_id": mine},
         headers=bob,
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_reorder_duplicates_are_422(client):
@@ -627,33 +631,33 @@ async def test_space_reorder_duplicates_are_422(client):
     admin = _auth(client._tok)
     base = "/api/spaces/sp-d/tasks"
     r = await client.post(f"{base}/lists", json={"name": "L"}, headers=admin)
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r = await client.post(
         f"{base}/lists/{lid}/tasks", json={"title": "A"}, headers=admin
     )
-    tid = (await r.json())["id"]
+    tid = r.json()["id"]
     r = await client.post(
         f"{base}/lists/{lid}/reorder",
         json={"order": [tid, tid], "moved_id": tid},
         headers=admin,
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
-async def test_patch_position_infinity_or_huge_is_422(client):
-    """M3: used to raise OverflowError (500)."""
+async def test_patch_position_infinity_or_huge_is_refused(client):
+    """M3: used to raise OverflowError (500). ``Infinity`` is no JSON."""
     lid = await _household_list(client)
     r = await client.post(
         f"/api/tasks/lists/{lid}/tasks", json={"title": "T"}, headers=_auth(client._tok)
     )
-    tid = (await r.json())["id"]
-    for raw in ('{"position": Infinity}', '{"position": 1e30}'):
+    tid = r.json()["id"]
+    for raw, status in (('{"position": Infinity}', 400), ('{"position": 1e30}', 422)):
         r = await client.patch(
             f"/api/tasks/{tid}",
-            data=raw,
+            content=raw,
             headers={**_auth(client._tok), "Content-Type": "application/json"},
         )
-        assert r.status == 422, raw
+        assert r.status_code == status, raw
 
 
 async def test_overlong_or_invisible_text_is_422(client):
@@ -667,26 +671,22 @@ async def test_overlong_or_invisible_text_is_422(client):
         r = await client.post(
             f"/api/tasks/lists/{lid}/tasks", json=body, headers=_auth(client._tok)
         )
-        assert r.status == 422, body
+        assert r.status_code == 422, body
     r = await client.post(
         "/api/tasks/lists", json={"name": "N" * 101}, headers=_auth(client._tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_task_list_roster_carries_open_count(client):
     """GET /api/tasks/lists: each list's open (not done, not archived) count."""
     h = _auth(client._tok)
-    a = (
-        await (
-            await client.post("/api/tasks/lists", json={"name": "A"}, headers=h)
-        ).json()
-    )["id"]
-    b = (
-        await (
-            await client.post("/api/tasks/lists", json={"name": "B"}, headers=h)
-        ).json()
-    )["id"]
+    a = ((await client.post("/api/tasks/lists", json={"name": "A"}, headers=h)).json())[
+        "id"
+    ]
+    b = ((await client.post("/api/tasks/lists", json={"name": "B"}, headers=h)).json())[
+        "id"
+    ]
     ids = []
     for title, status in (
         ("t1", "todo"),
@@ -699,12 +699,14 @@ async def test_task_list_roster_carries_open_count(client):
             json={"title": title, "status": status},
             headers=h,
         )
-        assert r.status == 201
-        ids.append((await r.json())["id"])
-    assert (await client.post(f"/api/tasks/{ids[3]}/archive", headers=h)).status == 200
+        assert r.status_code == 201
+        ids.append(r.json()["id"])
+    assert (
+        await client.post(f"/api/tasks/{ids[3]}/archive", headers=h)
+    ).status_code == 200
     r = await client.get("/api/tasks/lists", headers=h)
-    assert r.status == 200
-    counts = {row["id"]: row["open_count"] for row in await r.json()}
+    assert r.status_code == 200
+    counts = {row["id"]: row["open_count"] for row in r.json()}
     assert counts == {a: 2, b: 0}
 
 
@@ -713,19 +715,19 @@ async def test_space_task_list_roster_carries_open_count(client):
     await _seed_space_with_member(client, "sp-oc", client._uid, "owner")
     h = _auth(client._tok)
     base = "/api/spaces/sp-oc/tasks"
-    lid = (
-        await (await client.post(f"{base}/lists", json={"name": "L"}, headers=h)).json()
-    )["id"]
+    lid = ((await client.post(f"{base}/lists", json={"name": "L"}, headers=h)).json())[
+        "id"
+    ]
     for status in ("todo", "done", "in_progress"):
         r = await client.post(
             f"{base}/lists/{lid}/tasks",
             json={"title": status, "status": status},
             headers=h,
         )
-        assert r.status == 201
+        assert r.status_code == 201
     r = await client.get(f"{base}/lists", headers=h)
-    assert r.status == 200
-    assert [(row["id"], row["open_count"]) for row in await r.json()] == [(lid, 2)]
+    assert r.status_code == 200
+    assert [(row["id"], row["open_count"]) for row in r.json()] == [(lid, 2)]
 
 
 async def test_a_task_save_the_repo_refuses_is_a_logged_404(client, caplog):
@@ -739,9 +741,9 @@ async def test_a_task_save_the_repo_refuses_is_a_logged_404(client, caplog):
         r = await client.patch(
             f"/api/spaces/sp-b/tasks/{tid}", json={"title": "x"}, headers=admin
         )
-        assert r.status == 404, await r.text()
+        assert r.status_code == 404, r.text
         assert "refused to save" in caplog.text
         caplog.clear()
         r = await client.post(f"/api/spaces/sp-b/tasks/{tid}/archive", headers=admin)
-        assert r.status == 404, await r.text()
+        assert r.status_code == 404, r.text
         assert "refused to save" in caplog.text

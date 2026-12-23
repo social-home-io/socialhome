@@ -1,7 +1,7 @@
 """Owner-minted invite links: mint / revoke routes, the public ``/join`` page,
 and the privacy rules both halves exist to keep.
 
-Covers :mod:`socialhome.global_server.invites` and its aiohttp surface
+Covers :mod:`socialhome.global_server.invites` and its HTTP surface
 :mod:`socialhome.global_server.routes.invites`.
 
 The security-marked tests pin the three properties the feature is built on:
@@ -17,9 +17,7 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import (
     b64url_encode,
@@ -41,6 +39,7 @@ from socialhome.global_server.invites import (
 )
 from socialhome.global_server.public import LISTING_MAX_PER_MINUTE
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import AsyncTestClient
 
 #: A plausible invite blob: base64url text, opaque to this server.
 BLOB = "eyJ0b2tlbiI6ICJhYmMxMjMifQ"
@@ -62,7 +61,7 @@ def _config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 
@@ -161,10 +160,10 @@ async def _mint(client, seed, **kw) -> tuple[int, dict]:
         json=_mint_body(seed, **kw),
     )
     try:
-        body = await resp.json()
-    except aiohttp.ClientError, ValueError:
+        body = resp.json()
+    except ValueError:
         body = {}
-    return resp.status, body
+    return resp.status_code, body
 
 
 async def _rows(app) -> list[dict]:
@@ -290,7 +289,7 @@ async def test_mint_requires_every_field(client, owner):
     body = _mint_body(owner)
     del body["expires_at"]
     resp = await client.post(f"/gfs/spaces/{SPACE}/invite", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_mint_rate_limited_per_instance(client, owner):
@@ -309,15 +308,15 @@ async def test_mint_rate_limited_per_instance(client, owner):
 async def test_revoke_removes_the_row_and_404s_the_page(client, owner):
     _, minted = await _mint(client, owner)
     token = minted["gfs_token"]
-    assert (await client.get(f"/join/{token}")).status == 200
+    assert (await client.get(f"/join/{token}")).status_code == 200
 
     resp = await client.delete(
         f"/gfs/spaces/{SPACE}/invite/{token}",
         json=_revoke_body(owner, token),
     )
-    assert resp.status == 204
+    assert resp.status_code == 204
     assert await _rows(client._app) == []
-    assert (await client.get(f"/join/{token}")).status == 404
+    assert (await client.get(f"/join/{token}")).status_code == 404
 
 
 async def test_revoke_is_idempotent(client, owner):
@@ -325,7 +324,7 @@ async def test_revoke_is_idempotent(client, owner):
         f"/gfs/spaces/{SPACE}/invite/no-such-token",
         json=_revoke_body(owner, "no-such-token"),
     )
-    assert resp.status == 204
+    assert resp.status_code == 204
 
 
 async def test_revoke_accepts_post_for_body_stripping_proxies(client, owner):
@@ -335,7 +334,7 @@ async def test_revoke_accepts_post_for_body_stripping_proxies(client, owner):
         f"/gfs/spaces/{SPACE}/invite/{token}",
         json=_revoke_body(owner, token),
     )
-    assert resp.status == 204
+    assert resp.status_code == 204
 
 
 @pytest.mark.security
@@ -355,7 +354,7 @@ async def test_revoke_rejects_non_owner(client, owner):
         f"/gfs/spaces/{SPACE}/invite/{token}",
         json=_revoke_body(kp.private_key, token, owning_instance="stranger.home"),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert len(await _rows(client._app)) == 1
 
 
@@ -374,7 +373,7 @@ async def test_mint_signature_cannot_be_replayed_as_revoke(client, owner):
             "signature": mint_body["signature"],
         },
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert len(await _rows(client._app)) == 1
 
 
@@ -391,7 +390,7 @@ async def test_revoke_signature_cannot_be_replayed_as_mint(client, owner):
             "signature": revoke["signature"],
         },
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert await _rows(client._app) == []
 
 
@@ -404,7 +403,7 @@ async def test_revoke_signature_is_bound_to_its_token(client, owner):
         f"/gfs/spaces/{SPACE}/invite/{second['gfs_token']}",
         json=_revoke_body(owner, first["gfs_token"]),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert len(await _rows(client._app)) == 2
 
 
@@ -430,9 +429,9 @@ async def test_withdrawing_the_space_cascades_to_its_invites(client, owner):
             ),
         },
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert await _rows(client._app) == []
-    assert (await client.get(f"/join/{token}")).status == 404
+    assert (await client.get(f"/join/{token}")).status_code == 404
 
 
 async def test_deleting_the_space_cascades_to_its_invites(client, owner):
@@ -451,8 +450,8 @@ async def test_deleting_the_space_cascades_to_its_invites(client, owner):
 async def test_join_page_renders_the_exact_invite_code(client, owner):
     _, minted = await _mint(client, owner)
     resp = await client.get(f"/join/{minted['gfs_token']}")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert f"{INVITE_CODE_PREFIX}{BLOB}" in text
     assert "socialhome://invite#eyJ0b2tlbiI6ICJhYmMxMjMifQ" in text
     assert "Invite Me" in text
@@ -470,8 +469,8 @@ async def test_join_page_404s_for_unknown_token(client, owner):
     still echoes NO token: the URL is in their address bar, but putting
     it in the body invites copy-pasting a dead credential around."""
     resp = await client.get("/join/no-such-token")
-    assert resp.status == 404
-    text = await resp.text()
+    assert resp.status_code == 404
+    text = resp.text
     assert "expired or was revoked" in text
     # The same styled shell as the 200 page…
     assert "<h1>" in text
@@ -492,7 +491,7 @@ async def test_join_page_404s_after_expiry(client, owner):
         "UPDATE gfs_invite_tokens SET expires_at=? WHERE gfs_token=?",
         (int(time.time()) - 1, token),
     )
-    assert (await client.get(f"/join/{token}")).status == 404
+    assert (await client.get(f"/join/{token}")).status_code == 404
 
 
 @pytest.mark.security
@@ -505,7 +504,7 @@ async def test_join_page_writes_nothing(client, owner):
     _, minted = await _mint(client, owner)
     before = await _rows(client._app)
     for _ in range(3):
-        assert (await client.get(f"/join/{minted['gfs_token']}")).status == 200
+        assert (await client.get(f"/join/{minted['gfs_token']}")).status_code == 200
     assert await _rows(client._app) == before
     assert before[0]["uses"] == 0
 
@@ -515,7 +514,7 @@ async def test_join_page_never_logs_the_token(client, owner, caplog):
     _, minted = await _mint(client, owner)
     token = minted["gfs_token"]
     with caplog.at_level(logging.DEBUG, logger="socialhome.global_server"):
-        assert (await client.get(f"/join/{token}")).status == 200
+        assert (await client.get(f"/join/{token}")).status_code == 200
     records = [
         r for r in caplog.records if r.name.startswith("socialhome.global_server")
     ]
@@ -541,9 +540,9 @@ async def test_join_page_rate_limited_per_ip(client, owner):
     last = None
     for _ in range(LISTING_MAX_PER_MINUTE + 1):
         last = await client.get("/join/whatever")
-        if last.status == 429:
+        if last.status_code == 429:
             break
-    assert last is not None and last.status == 429
+    assert last is not None and last.status_code == 429
 
 
 # ─── Capability + dead-scheme sweep ──────────────────────────────────
@@ -551,8 +550,8 @@ async def test_join_page_rate_limited_per_ip(client, owner):
 
 async def test_gfs_info_advertises_invite_links_in_the_signed_block(client):
     resp = await client.get("/gfs/info")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["capabilities"]["invite_links"] is True
     # Inside the SIGNED block, not a bare top-level flag an on-path stripper
     # could remove without breaking the signature.
@@ -566,5 +565,5 @@ async def test_no_page_renders_the_dead_sh_scheme(client, owner):
     _, minted = await _mint(client, owner)
     for path in ("/", f"/spaces/{SPACE}", f"/join/{minted['gfs_token']}"):
         resp = await client.get(path)
-        assert resp.status == 200, path
-        assert "sh://" not in await resp.text(), path
+        assert resp.status_code == 200, path
+        assert "sh://" not in resp.text, path

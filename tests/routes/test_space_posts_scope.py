@@ -52,8 +52,8 @@ async def _two_spaces_with_a_post_in_b(client) -> str:
         json={"type": "text", "content": "b's post"},
         headers=_auth(client._tok),
     )
-    assert r.status in (200, 201), await r.text()
-    return (await r.json())["id"]
+    assert r.status_code in (200, 201), r.text
+    return r.json()["id"]
 
 
 async def test_another_spaces_post_is_404_and_untouched_for_the_owner(client):
@@ -64,19 +64,19 @@ async def test_another_spaces_post_is_404_and_untouched_for_the_owner(client):
     r = await client.patch(
         f"/api/spaces/sp-a/posts/{pid}", json={"content": "hijacked"}, headers=owner
     )
-    assert r.status == 404, await r.text()
+    assert r.status_code == 404, r.text
     r = await client.delete(f"/api/spaces/sp-a/posts/{pid}", headers=owner)
-    assert r.status == 404, await r.text()
+    assert r.status_code == 404, r.text
     assert await _post_row(client, pid) == before
 
     # Under its own space the same calls work.
     r = await client.patch(
         f"/api/spaces/sp-b/posts/{pid}", json={"content": "edited"}, headers=owner
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert (await _post_row(client, pid))[1] == "edited"
     r = await client.delete(f"/api/spaces/sp-b/posts/{pid}", headers=owner)
-    assert r.status == 204
+    assert r.status_code == 204
     assert (await _post_row(client, pid))[3]
 
 
@@ -95,9 +95,9 @@ async def test_a_moderator_elsewhere_gets_404_not_403(client):
     r = await client.patch(
         f"/api/spaces/sp-a/posts/{pid}", json={"content": "x"}, headers=mod
     )
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.delete(f"/api/spaces/sp-a/posts/{pid}", headers=mod)
-    assert r.status == 404
+    assert r.status_code == 404
     assert await _post_row(client, pid) == before
 
 
@@ -107,21 +107,21 @@ async def test_get_a_post_is_its_permalink_in_its_own_space_only(client):
     owner = _auth(client._tok)
     pid = await _two_spaces_with_a_post_in_b(client)
     r = await client.get(f"/api/spaces/sp-b/posts/{pid}", headers=owner)
-    assert r.status == 200, await r.text()
-    body = await r.json()
+    assert r.status_code == 200, r.text
+    body = r.json()
     assert (body["id"], body["content"], body["comment_count"]) == (pid, "b's post", 0)
     r = await client.get(f"/api/spaces/sp-a/posts/{pid}", headers=owner)
-    assert r.status == 404
+    assert r.status_code == 404
     await client.delete(f"/api/spaces/sp-b/posts/{pid}", headers=owner)
     r = await client.get(f"/api/spaces/sp-b/posts/{pid}", headers=owner)
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_get_a_post_needs_a_seat(client):
     pid = await _two_spaces_with_a_post_in_b(client)
     outsider = await _add_user(client, "outsider", "u-outsider")
     r = await client.get(f"/api/spaces/sp-b/posts/{pid}", headers=outsider)
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_a_missing_post_is_a_quiet_404(client, caplog):
@@ -132,8 +132,8 @@ async def test_a_missing_post_is_a_quiet_404(client, caplog):
     await _seed_space(client, "sp-a")
     caplog.set_level("WARNING", logger="socialhome.routes.base")
     r = await client.get("/api/spaces/sp-a/posts/no-such-post", headers=owner)
-    assert r.status == 404
-    assert (await r.json())["error"] == {
+    assert r.status_code == 404
+    assert r.json()["error"] == {
         "code": "NOT_FOUND",
         "detail": "Resource not found.",
     }

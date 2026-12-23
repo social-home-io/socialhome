@@ -40,25 +40,15 @@ from socialhome.repositories.moment_repo import SqliteMomentRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.services.moment_public_media_outbound import PreparedMedia
 from socialhome.services.moment_public_outbound import MomentPublicOutbound
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 
-class _StubResp:
+class _StubResp(FakeResponse):
     def __init__(self, status: int = 200, body: dict | None = None) -> None:
-        self.status = status
-        self._body = body or {}
-        self.headers: dict[str, str] = {}
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    async def json(self):
-        return self._body
+        super().__init__(status, json=body or {})
 
 
-class _StubSession:
+class _StubSession(StreamFromVerbs):
     def __init__(self, status: int = 200) -> None:
         self.status = status
         #: Per-path status overrides (path suffix → status).

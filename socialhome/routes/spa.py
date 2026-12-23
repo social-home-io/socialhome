@@ -4,7 +4,7 @@ The dev workflow runs Vite at ``:5173`` and proxies ``/api`` to the
 backend on ``:8099`` — see ``client/vite.config.ts``. In production
 the same backend serves the SPA itself: ``client/`` builds into
 ``socialhome/static/`` and this module wires those files into the
-aiohttp router.
+router.
 
 What we mount:
 
@@ -45,7 +45,7 @@ from pathlib import Path
 
 import aiofiles
 import aiofiles.os
-from aiohttp import web
+from wirehawk import web
 
 from ..csp import build_spa_csp
 from .base import BaseView
@@ -291,9 +291,8 @@ def mount_spa(app: web.Application, static_dir: Path | None = None) -> bool:
 
     assets_dir = static_dir / "assets"
     if assets_dir.is_dir():
-        # ``append_version=False`` — bundle filenames are content-hashed
-        # by Vite, so aiohttp's auto-versioning query string is noise.
-        app.router.add_static("/assets/", str(assets_dir), append_version=False)
+        # Files only: a directory answers 404.
+        app.add_static("/assets", assets_dir, index=None)
 
     app.router.add_view("/manifest.json", SpaManifestView)
     app.router.add_view("/sw.js", SpaServiceWorkerView)

@@ -6,9 +6,8 @@ import dataclasses
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
-import aiohttp
-import nbjson
 import pytest
+from wirehawk import ConnectError
 
 from socialhome.app_keys import (
     app_federation_service_key,
@@ -44,6 +43,7 @@ from socialhome.repositories.app_repo import SqliteAppRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.services.app_federation_service import AppFederationService
 from socialhome.services.app_service import AppService
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 from .conftest import _auth, client_with_stubs
 
@@ -104,8 +104,8 @@ async def _seed_member(db, username: str = "bob", user_id: str = "bob-id") -> st
 
 async def test_list_apps_empty_as_admin(client):
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"apps": []}
 
 
@@ -113,14 +113,14 @@ async def test_list_apps_empty_as_member(client):
     """Non-admins can list apps too, but only enabled ones (empty → empty)."""
     member_tok = await _seed_member(client._db)
     r = await client.get("/api/apps", headers=_auth(member_tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"apps": []}
 
 
 async def test_list_apps_requires_auth(client):
     r = await client.get("/api/apps")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_list_apps_admin_sees_disabled(client, monkeypatch):
@@ -131,8 +131,8 @@ async def test_list_apps_admin_sees_disabled(client, monkeypatch):
     )
 
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert len(body["apps"]) == 1
     assert body["apps"][0]["enabled"] is False
 
@@ -149,8 +149,8 @@ async def test_list_apps_member_filters_disabled(client, monkeypatch):
 
     member_tok = await _seed_member(client._db)
     r = await client.get("/api/apps", headers=_auth(member_tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     ids = [a["app_id"] for a in body["apps"]]
     assert "com.example.enabled" in ids
     assert "com.example.disabled" not in ids
@@ -167,32 +167,32 @@ async def test_install_requires_admin(client):
         json={"app_id": "com.example.hello"},
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_install_requires_auth(client):
     r = await client.post("/api/apps", json={"app_id": "com.example.hello"})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_install_rejects_missing_app_id(client):
     r = await client.post("/api/apps", json={}, headers=_auth(client._tok))
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
 async def test_install_rejects_empty_app_id(client):
     r = await client.post("/api/apps", json={"app_id": ""}, headers=_auth(client._tok))
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
 async def test_install_rejects_non_string_app_id(client):
     r = await client.post("/api/apps", json={"app_id": 123}, headers=_auth(client._tok))
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -207,7 +207,7 @@ async def test_install_not_found_returns_404(client, monkeypatch):
         json={"app_id": "com.example.missing"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_install_already_installed_returns_409(client, monkeypatch):
@@ -221,8 +221,8 @@ async def test_install_already_installed_returns_409(client, monkeypatch):
         json={"app_id": "com.example.hello"},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
-    body = await r.json()
+    assert r.status_code == 409
+    body = r.json()
     assert body["error"]["code"] == "CONFLICT"
 
 
@@ -237,8 +237,8 @@ async def test_install_integrity_error_returns_400(client, monkeypatch):
         json={"app_id": "com.example.hello"},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -258,8 +258,8 @@ async def test_install_oversized_or_undownloadable_bundle_has_a_clear_code(
     r = await client.post(
         "/api/apps", json={"app_id": "chess"}, headers=_auth(client._tok)
     )
-    assert r.status == status
-    assert (await r.json())["error"]["code"] == code
+    assert r.status_code == status
+    assert r.json()["error"]["code"] == code
 
 
 async def test_install_success_returns_201(client, monkeypatch):
@@ -271,8 +271,8 @@ async def test_install_success_returns_201(client, monkeypatch):
         json={"app_id": "com.example.hello"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["app_id"] == "com.example.hello"
     assert body["name"] == "Hello App"
     assert body["version"] == "1.0.0"
@@ -291,8 +291,8 @@ async def test_members_see_the_catalog_but_cannot_force_a_refetch(client, monkey
     monkeypatch.setattr(AppService, "browse_catalog", browse)
     member_tok = await _seed_member(client._db)
     r = await client.get("/api/apps/catalog?refresh=1", headers=_auth(member_tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert [a["app_id"] for a in body["apps"]] == ["com.example.new"]
     assert body["apps"][0]["requested"] is False
     browse.assert_awaited_once_with(force=False)
@@ -300,15 +300,15 @@ async def test_members_see_the_catalog_but_cannot_force_a_refetch(client, monkey
 
 async def test_catalog_requires_auth(client):
     r = await client.get("/api/apps/catalog")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_admin_can_list_catalog_empty(client, monkeypatch):
     """When no catalog is configured, browse_catalog returns an empty list."""
     monkeypatch.setattr(AppService, "browse_catalog", AsyncMock(return_value=[]))
     r = await client.get("/api/apps/catalog", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {
         "apps": [],
         "enabled": True,
@@ -324,8 +324,8 @@ async def test_catalog_turned_off_answers_disabled_not_an_error(client):
     install is refused with a stable code — never a 500."""
     client.app[app_service_key]._catalog = None
     r = await client.get("/api/apps/catalog", headers=_auth(client._tok))
-    assert r.status == 200
-    assert await r.json() == {
+    assert r.status_code == 200
+    assert r.json() == {
         "apps": [],
         "enabled": False,
         "source_host": None,
@@ -333,13 +333,13 @@ async def test_catalog_turned_off_answers_disabled_not_an_error(client):
         "stale": False,
     }
     r = await client.get("/api/apps/updates?refresh=1", headers=_auth(client._tok))
-    assert r.status == 200
-    assert await r.json() == {"updates": [], "checked_at": None, "stale": False}
+    assert r.status_code == 200
+    assert r.json() == {"updates": [], "checked_at": None, "stale": False}
     r = await client.post(
         "/api/apps", json={"app_id": "chess"}, headers=_auth(client._tok)
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "APP_CATALOG_DISABLED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_CATALOG_DISABLED"
 
 
 async def test_admin_can_list_catalog_with_entry(client, monkeypatch):
@@ -347,8 +347,8 @@ async def test_admin_can_list_catalog_with_entry(client, monkeypatch):
     monkeypatch.setattr(AppService, "browse_catalog", AsyncMock(return_value=[entry]))
 
     r = await client.get("/api/apps/catalog", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert len(body["apps"]) == 1
     item = body["apps"][0]
     assert item["app_id"] == "com.example.new"
@@ -364,14 +364,14 @@ async def test_admin_can_list_catalog_with_entry(client, monkeypatch):
 
 async def test_detail_404_for_unknown(client):
     r = await client.get("/api/apps/nope", headers=_auth(client._tok))
-    assert r.status == 404
-    body = await r.json()
+    assert r.status_code == 404
+    body = r.json()
     assert body["error"]["code"] == "NOT_FOUND"
 
 
 async def test_detail_requires_auth(client):
     r = await client.get("/api/apps/some-app")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_detail_member_404_for_disabled(client, monkeypatch):
@@ -380,7 +380,7 @@ async def test_detail_member_404_for_disabled(client, monkeypatch):
 
     member_tok = await _seed_member(client._db)
     r = await client.get("/api/apps/com.example.hello", headers=_auth(member_tok))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_detail_admin_sees_disabled(client, monkeypatch):
@@ -388,8 +388,8 @@ async def test_detail_admin_sees_disabled(client, monkeypatch):
     monkeypatch.setattr(AppService, "get", AsyncMock(return_value=disabled_app))
 
     r = await client.get("/api/apps/com.example.hello", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["enabled"] is False
 
 
@@ -399,8 +399,8 @@ async def test_detail_member_sees_enabled(client, monkeypatch):
 
     member_tok = await _seed_member(client._db)
     r = await client.get("/api/apps/com.example.hello", headers=_auth(member_tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["enabled"] is True
 
 
@@ -422,8 +422,8 @@ async def test_detail_minor_gets_404_for_age_restricted_app(client, monkeypatch)
 
     member_tok = await _seed_member(client._db)
     r = await client.get("/api/apps/com.example.hello", headers=_auth(member_tok))
-    assert r.status == 404
-    body = await r.json()
+    assert r.status_code == 404
+    body = r.json()
     assert body["error"]["code"] == "NOT_FOUND"
 
 
@@ -437,7 +437,7 @@ async def test_detail_admin_sees_age_restricted_app(client, monkeypatch):
     monkeypatch.setattr(AppService, "assert_age_allowed", age_mock)
 
     r = await client.get("/api/apps/com.example.hello", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     age_mock.assert_not_awaited()
 
 
@@ -451,12 +451,12 @@ async def test_patch_requires_admin(client):
         json={"enabled": False},
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_patch_requires_auth(client):
     r = await client.patch("/api/apps/com.example.hello", json={"enabled": False})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_patch_rejects_non_bool_enabled(client):
@@ -465,8 +465,8 @@ async def test_patch_rejects_non_bool_enabled(client):
         json={"enabled": "yes"},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -477,8 +477,8 @@ async def test_patch_missing_fields_returns_400(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -493,7 +493,7 @@ async def test_patch_not_found_returns_404(client, monkeypatch):
         json={"enabled": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_patch_set_enabled_success(client, monkeypatch):
@@ -505,8 +505,8 @@ async def test_patch_set_enabled_success(client, monkeypatch):
         json={"enabled": False},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["enabled"] is False
 
 
@@ -519,12 +519,12 @@ async def test_delete_requires_admin(client):
         "/api/apps/com.example.hello",
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_delete_requires_auth(client):
     r = await client.delete("/api/apps/com.example.hello")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_delete_not_found_returns_404(client, monkeypatch):
@@ -537,7 +537,7 @@ async def test_delete_not_found_returns_404(client, monkeypatch):
         "/api/apps/com.example.missing",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_delete_success_returns_ok(client, monkeypatch):
@@ -547,8 +547,8 @@ async def test_delete_success_returns_ok(client, monkeypatch):
         "/api/apps/com.example.hello",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"status": "ok"}
 
 
@@ -615,15 +615,15 @@ async def test_store_list_empty_for_new_user(client):
         "/api/apps/com.example.hello/store",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"items": {}}
 
 
 async def test_store_list_requires_auth(client):
     await _seed_installed_enabled_app(client._db)
     r = await client.get("/api/apps/com.example.hello/store")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ── PUT + GET /api/apps/{app_id}/store/{key} ────────────────────────────
@@ -639,16 +639,16 @@ async def test_store_put_then_get(client):
         json={"value": value},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    put_body = await r.json()
+    assert r.status_code == 200
+    put_body = r.json()
     assert put_body == {"key": "game1", "value": value}
 
     r2 = await client.get(
         "/api/apps/com.example.hello/store/game1",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    get_body = await r2.json()
+    assert r2.status_code == 200
+    get_body = r2.json()
     assert get_body == {"key": "game1", "value": value}
 
 
@@ -659,8 +659,8 @@ async def test_store_get_missing_key_404(client):
         "/api/apps/com.example.hello/store/no-such-key",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
-    body = await r.json()
+    assert r.status_code == 404
+    body = r.json()
     assert body["error"]["code"] == "NOT_FOUND"
 
 
@@ -670,7 +670,7 @@ async def test_store_on_uninstalled_app_404(client):
         "/api/apps/com.example.not-installed/store/key",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_store_list_scoped_to_caller(client):
@@ -687,7 +687,7 @@ async def test_store_list_scoped_to_caller(client):
         json={"value": "user-a-data"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
     # User B (carol) lists their own store — must be empty
     carol_tok = await _seed_second_user(client._db)
@@ -695,8 +695,8 @@ async def test_store_list_scoped_to_caller(client):
         "/api/apps/com.example.hello/store",
         headers=_auth(carol_tok),
     )
-    assert r2.status == 200
-    body = await r2.json()
+    assert r2.status_code == 200
+    body = r2.json()
     # carol's store has no keys — user A's data is invisible
     assert body == {"items": {}}
 
@@ -711,8 +711,8 @@ async def test_store_value_too_large_413(client):
         json={"value": big_value},
         headers=_auth(client._tok),
     )
-    assert r.status == 413
-    body = await r.json()
+    assert r.status_code == 413
+    body = r.json()
     assert body["error"]["code"] == "QUOTA_EXCEEDED"
 
 
@@ -732,8 +732,8 @@ async def test_store_delete(client):
         "/api/apps/com.example.hello/store/temp-key",
         headers=_auth(client._tok),
     )
-    assert r_del.status == 200
-    body = await r_del.json()
+    assert r_del.status_code == 200
+    body = r_del.json()
     assert body == {"status": "ok"}
 
     # GET after delete → 404
@@ -741,7 +741,7 @@ async def test_store_delete(client):
         "/api/apps/com.example.hello/store/temp-key",
         headers=_auth(client._tok),
     )
-    assert r_get.status == 404
+    assert r_get.status_code == 404
 
 
 async def test_store_on_disabled_app_403(client, monkeypatch):
@@ -756,8 +756,8 @@ async def test_store_on_disabled_app_403(client, monkeypatch):
         "/api/apps/com.example.hello/store/any-key",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "APP_NOT_ENABLED"
 
 
@@ -769,8 +769,8 @@ async def test_store_put_missing_value_field_400(client):
         json={"not_value": 42},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -796,8 +796,8 @@ async def test_store_preserves_sensitive_like_keys(client):
         json={"value": payload},
         headers=_auth(client._tok),
     )
-    assert r_put.status == 200
-    put_body = await r_put.json()
+    assert r_put.status_code == 200
+    put_body = r_put.json()
     assert put_body["value"] == payload, (
         "PUT response must not strip sensitive-like keys from the value"
     )
@@ -806,8 +806,8 @@ async def test_store_preserves_sensitive_like_keys(client):
         "/api/apps/com.example.hello/store/prefs",
         headers=_auth(client._tok),
     )
-    assert r_get.status == 200
-    get_body = await r_get.json()
+    assert r_get.status_code == 200
+    get_body = r_get.json()
     assert get_body["value"] == payload, (
         "GET response must not strip sensitive-like keys from the value"
     )
@@ -817,8 +817,8 @@ async def test_store_preserves_sensitive_like_keys(client):
         "/api/apps/com.example.hello/store",
         headers=_auth(client._tok),
     )
-    assert r_list.status == 200
-    list_body = await r_list.json()
+    assert r_list.status_code == 200
+    list_body = r_list.json()
     assert list_body["items"]["prefs"] == payload, (
         "GET /store (collection) must not strip sensitive-like keys from values"
     )
@@ -833,8 +833,8 @@ async def test_store_key_too_long_413(client):
         json={"value": {"ok": True}},
         headers=_auth(client._tok),
     )
-    assert r.status == 413
-    body = await r.json()
+    assert r.status_code == 413
+    body = r.json()
     assert body["error"]["code"] == "QUOTA_EXCEEDED"
 
 
@@ -873,7 +873,7 @@ async def client(request, make_client):
 
 async def test_peers_requires_auth(client):
     r = await client.get("/api/apps/com.example.hello/peers")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_peers_returns_peer_list(client, fed_svc):
@@ -887,8 +887,8 @@ async def test_peers_returns_peer_list(client, fed_svc):
         "/api/apps/com.example.hello/peers",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"peers": peers}
     fed_svc.list_peers.assert_awaited_once()
 
@@ -902,8 +902,8 @@ async def test_peers_member_can_list(client, fed_svc):
         "/api/apps/com.example.hello/peers",
         headers=_auth(member_tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"peers": []}
 
 
@@ -912,7 +912,7 @@ async def test_peers_member_can_list(client, fed_svc):
 
 async def test_contacts_requires_auth(client):
     r = await client.get("/api/apps/com.example.hello/contacts")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_get_contacts_returns_contact_shape(client, fed_svc):
@@ -938,8 +938,8 @@ async def test_get_contacts_returns_contact_shape(client, fed_svc):
         "/api/apps/com.example.hello/contacts",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert isinstance(body["contacts"], list)
     for c in body["contacts"]:
         assert set(c.keys()) == {
@@ -959,7 +959,7 @@ async def test_contacts_are_the_callers_for_this_app(client, fed_svc):
     r = await client.get(
         "/api/apps/com.example.hello/contacts", headers=_auth(client._tok)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     fed_svc.list_contacts.assert_awaited_once_with(
         app_id="com.example.hello", self_user_id=client._uid
     )
@@ -982,8 +982,8 @@ async def test_invitable_lists_the_sheet_and_the_caps(client, fed_svc):
     r = await client.get(
         "/api/apps/com.example.hello/invitable", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    assert await r.json() == {"people": [person], "spaces": spaces, "invites": counts}
+    assert r.status_code == 200
+    assert r.json() == {"people": [person], "spaces": spaces, "invites": counts}
     fed_svc.invite_sheet.assert_awaited_once_with(
         app_id="com.example.hello", self_user_id=client._uid
     )
@@ -1033,8 +1033,8 @@ async def test_invitable_offers_the_callers_spaces_to_pick_from(client):
     r = await client.get(
         "/api/apps/com.example.hello/invitable", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     refs = [p["user_ref"] for p in body["people"]]
     assert sorted(refs) == ["bob-id", "carol-id"]
     assert body["spaces"] == [
@@ -1045,7 +1045,7 @@ async def test_invitable_offers_the_callers_spaces_to_pick_from(client):
 
 async def test_invitable_requires_auth(client):
     r = await client.get("/api/apps/com.example.hello/invitable")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_contacts_member_can_list(client, fed_svc):
@@ -1059,8 +1059,8 @@ async def test_contacts_member_can_list(client, fed_svc):
         "/api/apps/com.example.hello/contacts",
         headers=_auth(member_tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"contacts": []}
 
 
@@ -1072,7 +1072,7 @@ async def test_sessions_requires_auth(client):
         "/api/apps/com.example.hello/sessions",
         json={"target": _T},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_sessions_returns_session_id_201(client, fed_svc):
@@ -1089,8 +1089,8 @@ async def test_sessions_returns_session_id_201(client, fed_svc):
         json={"target": target},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body == {"session_id": "deadbeef01234567"}
     fed_svc.open_session.assert_awaited_once_with(
         app_id="com.example.hello",
@@ -1107,7 +1107,7 @@ async def test_sessions_refuse_a_household_addressed_body(client, fed_svc):
         json={"peer_instance_id": "peer.example.com"},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
     fed_svc.open_session.assert_not_awaited()
 
 
@@ -1118,8 +1118,8 @@ async def test_sessions_rejects_malformed_target(client, fed_svc):
         json={"target": {"instance_id": "peer.example.com"}},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -1129,8 +1129,8 @@ async def test_sessions_rejects_missing_peer(client, fed_svc):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -1139,7 +1139,7 @@ async def test_sessions_rejects_missing_peer(client, fed_svc):
 
 async def test_accept_requires_auth(client):
     r = await client.post("/api/apps/com.example.hello/sessions/s1/accept")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_accept_returns_the_invite_scoped_to_the_caller(client, fed_svc):
@@ -1157,8 +1157,8 @@ async def test_accept_returns_the_invite_scoped_to_the_caller(client, fed_svc):
         "/api/apps/com.example.hello/sessions/sess-1/accept",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert await r.json() == {
+    assert r.status_code == 200
+    assert r.json() == {
         "session": {
             "session_id": "sess-1",
             "from_instance": "peer.example.com",
@@ -1178,7 +1178,7 @@ async def test_the_blanket_pending_sessions_drain_is_gone(client):
     Asked of the router, not of a request: with a built SPA in
     ``socialhome/static`` an unknown GET falls through to the SPA
     fallback and answers 200 — the route's absence is what matters."""
-    paths = {r.canonical for r in client.server.app.router.resources()}
+    paths = {r.path for r in client.server.app.router}
     assert any(p.startswith("/api/apps/{app_id}/") for p in paths)  # sanity
     assert not any(p.endswith("/pending-sessions") for p in paths)
 
@@ -1189,8 +1189,8 @@ async def test_sessions_rejects_empty_peer(client, fed_svc):
         json={"peer_instance_id": ""},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -1202,7 +1202,7 @@ async def test_sessions_app_not_found_404(client, fed_svc):
         json={"target": _T},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_sessions_app_not_enabled_403(client, fed_svc):
@@ -1213,7 +1213,7 @@ async def test_sessions_app_not_enabled_403(client, fed_svc):
         json={"target": _T},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ── POST /api/apps/{app_id}/messages ─────────────────────────────────────
@@ -1228,7 +1228,7 @@ async def test_messages_requires_auth(client):
             "payload": {},
         },
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_messages_returns_ok(client, fed_svc):
@@ -1249,8 +1249,8 @@ async def test_messages_returns_ok(client, fed_svc):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"ok": True}
     fed_svc.send_message.assert_awaited_once_with(
         app_id="com.example.hello",
@@ -1273,7 +1273,7 @@ async def test_messages_refuse_a_household_addressed_body(client, fed_svc):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
     fed_svc.send_message.assert_not_awaited()
 
 
@@ -1284,8 +1284,8 @@ async def test_messages_in_an_unknown_session_are_403(client, fed_svc):
         json={"session_id": "made-up", "target": _T, "payload": {"m": 1}},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "APP_SESSION_UNKNOWN"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_SESSION_UNKNOWN"
 
 
 async def test_sessions_past_the_invite_caps_are_429(client, fed_svc):
@@ -1299,8 +1299,8 @@ async def test_sessions_past_the_invite_caps_are_429(client, fed_svc):
             json={"target": _T},
             headers=_auth(client._tok),
         )
-        assert r.status == 429
-        err = (await r.json())["error"]
+        assert r.status_code == 429
+        err = r.json()["error"]
         assert err["code"] == code
         assert err["params"] == {"limit": limit}
 
@@ -1316,8 +1316,8 @@ async def test_messages_rejects_malformed_target(client, fed_svc):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -1336,8 +1336,8 @@ async def test_sessions_non_contact_target_forbidden(client, fed_svc):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "FORBIDDEN"
 
 
@@ -1358,8 +1358,8 @@ async def test_messages_non_contact_target_forbidden(client, fed_svc):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "FORBIDDEN"
 
 
@@ -1369,8 +1369,8 @@ async def test_messages_rejects_missing_session_id(client, fed_svc):
         json={"target": _T, "payload": {}},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -1380,8 +1380,8 @@ async def test_messages_rejects_missing_peer(client, fed_svc):
         json={"session_id": "s1", "payload": {}},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -1391,8 +1391,8 @@ async def test_messages_rejects_missing_payload(client, fed_svc):
         json={"session_id": "s1", "target": _T},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -1409,8 +1409,8 @@ async def test_messages_rejects_oversized_payload(client, fed_svc):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 413
-    body = await r.json()
+    assert r.status_code == 413
+    body = r.json()
     assert body["error"]["code"] == "PAYLOAD_TOO_LARGE"
 
 
@@ -1422,7 +1422,7 @@ async def test_messages_app_not_found_404(client, fed_svc):
         json={"session_id": "s1", "target": _T, "payload": {}},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_messages_app_not_enabled_403(client, fed_svc):
@@ -1433,7 +1433,7 @@ async def test_messages_app_not_enabled_403(client, fed_svc):
         json={"session_id": "s1", "target": _T, "payload": {}},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ── Age gate route tests ──────────────────────────────────────────────────────
@@ -1465,8 +1465,8 @@ async def test_patch_set_min_age_admin_success(client, monkeypatch):
         json={"min_age": 13},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["min_age"] == 13
 
 
@@ -1478,11 +1478,11 @@ async def test_patch_set_min_age_non_admin_403(client):
         json={"min_age": 13},
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_patch_set_min_age_invalid_value_422(client, monkeypatch):
-    """PATCH {min_age: 15} (invalid) → 422 via ValueError in BaseView._iter."""
+    """PATCH {min_age: 15} (invalid) → 422 via ValueError in BaseView.dispatch."""
     monkeypatch.setattr(
         AppService,
         "set_min_age",
@@ -1493,8 +1493,8 @@ async def test_patch_set_min_age_invalid_value_422(client, monkeypatch):
         json={"min_age": 15},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -1505,8 +1505,8 @@ async def test_patch_set_min_age_non_integer_400(client):
         json={"min_age": "adult"},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -1531,8 +1531,8 @@ async def test_serialize_includes_min_age(client, monkeypatch):
         AsyncMock(return_value=[app_with_age]),
     )
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert len(body["apps"]) == 1
     assert body["apps"][0]["min_age"] == 16
 
@@ -1548,8 +1548,8 @@ async def test_list_apps_minor_filtered_by_age(client, monkeypatch):
     )
     member_tok = await _seed_member(client._db)
     r = await client.get("/api/apps", headers=_auth(member_tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     ids = [a["app_id"] for a in body["apps"]]
     assert "com.example.free" in ids
     assert "com.example.hello" not in ids  # filtered by age gate
@@ -1569,8 +1569,8 @@ async def test_age_restricted_error_returns_403(client, monkeypatch):
         "/api/apps/com.example.hello/store/key",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "APP_AGE_RESTRICTED"
 
 
@@ -1579,7 +1579,7 @@ async def test_age_restricted_error_returns_403(client, monkeypatch):
 
 async def test_updates_requires_auth(client):
     r = await client.get("/api/apps/updates")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_updates_member_gets_200_force_false(client, monkeypatch):
@@ -1597,8 +1597,8 @@ async def test_updates_member_gets_200_force_false(client, monkeypatch):
 
     member_tok = await _seed_member(client._db)
     r = await client.get("/api/apps/updates", headers=_auth(member_tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"updates": updates, "checked_at": None, "stale": False}
     mock.assert_awaited_once_with(force=False)
 
@@ -1634,8 +1634,8 @@ async def test_updates_say_when_an_update_is_quiet(client, monkeypatch):
         AsyncMock(return_value=[AppCatalogEntry.from_dict(raw)]),
     )
     r = await client.get("/api/apps/updates", headers=_auth(client._tok))
-    assert r.status == 200
-    [update] = (await r.json())["updates"]
+    assert r.status_code == 200
+    [update] = r.json()["updates"]
     assert update["latest_version"] == "1.0.1"
     assert update["quiet"] is True
     assert update["changelog"] == [
@@ -1650,7 +1650,7 @@ async def test_updates_member_refresh_param_ignored(client, monkeypatch):
 
     member_tok = await _seed_member(client._db)
     r = await client.get("/api/apps/updates?refresh=1", headers=_auth(member_tok))
-    assert r.status == 200
+    assert r.status_code == 200
     mock.assert_awaited_once_with(force=False)
 
 
@@ -1660,7 +1660,7 @@ async def test_updates_admin_refresh_forces_network_fetch(client, monkeypatch):
     monkeypatch.setattr(AppService, "list_updates", mock)
 
     r = await client.get("/api/apps/updates?refresh=1", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     mock.assert_awaited_once_with(force=True)
 
 
@@ -1670,34 +1670,16 @@ async def test_updates_admin_no_refresh_uses_cache(client, monkeypatch):
     monkeypatch.setattr(AppService, "list_updates", mock)
 
     r = await client.get("/api/apps/updates", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     mock.assert_awaited_once_with(force=False)
 
 
-class _CatalogResp:
+class _CatalogResp(FakeResponse):
     def __init__(self, payload: dict) -> None:
-        self._payload = payload
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    def raise_for_status(self) -> None:
-        return None
-
-    content_length = None
-
-    @property
-    def content(self):
-        return self
-
-    async def iter_chunked(self, n: int):
-        yield nbjson.dumps(self._payload)
+        super().__init__(200, json=payload)
 
 
-class _CatalogHost:
+class _CatalogHost(StreamFromVerbs):
     """A catalog host that answers until ``down`` is set."""
 
     def __init__(self) -> None:
@@ -1714,7 +1696,7 @@ class _CatalogHost:
 
     def get(self, url, **kw):
         if self.down:
-            raise aiohttp.ClientConnectionError("catalog host down")
+            raise ConnectError("catalog host down")
         return _CatalogResp(
             {
                 "apps": [
@@ -1764,8 +1746,8 @@ async def test_updates_check_against_a_down_catalog_says_stale_not_500(
         type(repo), "list_installed", AsyncMock(return_value=[installed])
     )
     r = await client.get("/api/apps/updates?refresh=1", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["stale"] is True
     assert body["checked_at"] is not None
     # What the catalog said when it last answered still counts.
@@ -1777,8 +1759,8 @@ async def test_catalog_browse_against_a_down_catalog_serves_the_held_copy(client
     catalog = client.app[app_service_key]._catalog
     catalog._cache_ts = None  # expired: a plain read goes to the network
     r = await client.get("/api/apps/catalog", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["stale"] is True
     assert body["checked_at"] is not None
     assert [a["app_id"] for a in body["apps"]] == ["com.example.new"]
@@ -1789,8 +1771,8 @@ async def test_catalog_never_reached_is_a_coded_503_not_a_500(client):
     host.down = True
     client.app[app_service_key]._catalog._session_factory = host
     r = await client.get("/api/apps/catalog", headers=_auth(client._tok))
-    assert r.status == 503
-    assert (await r.json())["error"]["code"] == "APP_CATALOG_UNREACHABLE"
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "APP_CATALOG_UNREACHABLE"
 
 
 async def test_catalog_refresh_retries_past_the_pause_after_a_failure(client):
@@ -1800,13 +1782,13 @@ async def test_catalog_refresh_retries_past_the_pause_after_a_failure(client):
     host.down = True
     client.app[app_service_key]._catalog._session_factory = host
     r = await client.get("/api/apps/catalog", headers=_auth(client._tok))
-    assert r.status == 503
+    assert r.status_code == 503
     host.down = False
     r = await client.get("/api/apps/catalog", headers=_auth(client._tok))
-    assert r.status == 503  # still inside the retry pause: no network
+    assert r.status_code == 503  # still inside the retry pause: no network
     r = await client.get("/api/apps/catalog?refresh=1", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["stale"] is False
     assert [a["app_id"] for a in body["apps"]] == ["com.example.new"]
 
@@ -1816,7 +1798,7 @@ async def test_catalog_refresh_retries_past_the_pause_after_a_failure(client):
 
 async def test_update_app_requires_auth(client):
     r = await client.post("/api/apps/com.example.hello/update")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_update_app_requires_admin(client, monkeypatch):
@@ -1829,7 +1811,7 @@ async def test_update_app_requires_admin(client, monkeypatch):
         "/api/apps/com.example.hello/update",
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     mock.assert_not_awaited()
 
 
@@ -1843,8 +1825,8 @@ async def test_update_app_admin_success_returns_serialized_app(client, monkeypat
         "/api/apps/com.example.hello/update",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["app_id"] == "com.example.hello"
     assert body["name"] == "Hello App"
     assert body["version"] == "1.0.0"
@@ -1870,7 +1852,7 @@ async def test_update_app_passes_the_accepted_permissions(client, monkeypatch):
         json={"accept_permissions": ["people", "federation"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert mock.await_args.kwargs["accept_permissions"] == frozenset(
         {"people", "federation"}
     )
@@ -1885,7 +1867,7 @@ async def test_update_app_refuses_a_bad_accept_list(client, monkeypatch, bad):
         json={"accept_permissions": bad},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
     mock.assert_not_awaited()
 
 
@@ -1924,8 +1906,8 @@ async def test_update_asking_for_new_permissions_answers_409_with_them(
         type(svc._catalog), "fetch_catalog", AsyncMock(return_value=[entry])
     )
     r = await client.post("/api/apps/chess/update", headers=_auth(client._tok))
-    assert r.status == 409
-    err = (await r.json())["error"]
+    assert r.status_code == 409
+    err = r.json()["error"]
     assert err["code"] == "APP_NEW_PERMISSIONS"
     assert err["params"] == {"permissions": "people,federation"}
 
@@ -1944,7 +1926,7 @@ async def test_updates_list_carries_new_permissions_and_whats_new(client, monkey
     }
     monkeypatch.setattr(AppService, "list_updates", AsyncMock(return_value=[update]))
     r = await client.get("/api/apps/updates", headers=_auth(client._tok))
-    [item] = (await r.json())["updates"]
+    [item] = r.json()["updates"]
     assert item["new_permissions"] == ["people", "federation"]
     assert item["changelog"][0]["notes"] == {"en": "Rematch"}
 
@@ -1959,8 +1941,8 @@ async def test_update_app_not_found_returns_404(client, monkeypatch):
         "/api/apps/com.example.missing/update",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
-    body = await r.json()
+    assert r.status_code == 404
+    body = r.json()
     assert body["error"]["code"] == "NOT_FOUND"
 
 
@@ -1974,8 +1956,8 @@ async def test_update_app_integrity_error_returns_400(client, monkeypatch):
         "/api/apps/com.example.hello/update",
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -2003,7 +1985,7 @@ async def test_local_challenge_creates_notification(client):
         json={"target": target},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
     # Carol should now have an app_challenge notification row (written by
     # the delivery worker, after the request returns).
@@ -2012,8 +1994,8 @@ async def test_local_challenge_creates_notification(client):
         "/api/notifications",
         headers=_auth(carol_tok),
     )
-    assert notif_r.status == 200
-    notifs = await notif_r.json()
+    assert notif_r.status_code == 200
+    notifs = notif_r.json()
     types = [n["type"] for n in notifs]
     assert "app_challenge" in types, (
         f"expected app_challenge notification, got: {notifs}"
@@ -2038,8 +2020,8 @@ async def _challenge_carol(client) -> tuple[str, str, dict]:
         json={"target": target},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    session_id = (await r.json())["session_id"]
+    assert r.status_code == 201
+    session_id = r.json()["session_id"]
     await client.app[notification_delivery_key].drain()
     return carol_tok, session_id, target
 
@@ -2047,8 +2029,8 @@ async def _challenge_carol(client) -> tuple[str, str, dict]:
 async def _needs_you(client, tok: str) -> list[dict]:
     await client.app[notification_delivery_key].drain()
     r = await client.get("/api/notifications/needs-you", headers=_auth(tok))
-    assert r.status == 200
-    return (await r.json())["items"]
+    assert r.status_code == 200
+    return r.json()["items"]
 
 
 async def test_a_game_invite_waits_in_needs_you_until_declined(client):
@@ -2060,18 +2042,16 @@ async def test_a_game_invite_waits_in_needs_you_until_declined(client):
 
     url = f"/api/apps/com.example.hello/sessions/{session_id}/decline"
     r = await client.post(url, headers=_auth(carol_tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert await _needs_you(client, carol_tok) == []
-    rows = await (
-        await client.get("/api/notifications", headers=_auth(carol_tok))
-    ).json()
+    rows = (await client.get("/api/notifications", headers=_auth(carol_tok))).json()
     (row,) = [n for n in rows if n["type"] == "app_challenge"]
     assert row["params"]["handled"] == {"outcome": "declined", "by": None}
 
     # A second tap (another device) hears it was handled.
     r = await client.post(url, headers=_auth(carol_tok))
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "APP_CHALLENGE_HANDLED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_CHALLENGE_HANDLED"
 
 
 async def test_only_the_invitee_can_decline_a_game_invite(client):
@@ -2080,12 +2060,12 @@ async def test_only_the_invitee_can_decline_a_game_invite(client):
         f"/api/apps/com.example.hello/sessions/{session_id}/decline",
         headers=_auth(client._tok),  # the challenger
     )
-    assert r.status == 409
+    assert r.status_code == 409
 
 
 async def test_decline_requires_auth(client):
     r = await client.post("/api/apps/com.example.hello/sessions/s1/decline")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def _challenge_carol_again(client) -> str:
@@ -2101,9 +2081,9 @@ async def _challenge_carol_again(client) -> str:
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     await client.app[notification_delivery_key].drain()
-    return (await r.json())["session_id"]
+    return r.json()["session_id"]
 
 
 async def test_opening_the_app_accepts_nothing(client):
@@ -2111,7 +2091,7 @@ async def test_opening_the_app_accepts_nothing(client):
     r = await client.get(
         "/api/apps/com.example.hello/runtime", headers=_auth(carol_tok)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     (item,) = await _needs_you(client, carol_tok)
     assert item["object_key"] == f"app_session:com.example.hello/{session_id}"
 
@@ -2123,8 +2103,8 @@ async def test_play_takes_in_only_that_invite(client):
         f"/api/apps/com.example.hello/sessions/{first}/accept",
         headers=_auth(carol_tok),
     )
-    assert r.status == 200
-    session = (await r.json())["session"]
+    assert r.status_code == 200
+    session = r.json()["session"]
     assert session["session_id"] == first
     assert session["from_user"] == client._uid
     assert session["payload"]["verb"] == "open"
@@ -2136,8 +2116,8 @@ async def test_play_takes_in_only_that_invite(client):
         f"/api/apps/com.example.hello/sessions/{first}/accept",
         headers=_auth(carol_tok),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "APP_CHALLENGE_HANDLED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_CHALLENGE_HANDLED"
 
 
 async def test_the_accepted_invite_reads_accepted(client):
@@ -2146,10 +2126,10 @@ async def test_the_accepted_invite_reads_accepted(client):
         f"/api/apps/com.example.hello/sessions/{session_id}/accept",
         headers=_auth(carol_tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     await client.app[notification_delivery_key].drain()
     r = await client.get("/api/notifications", headers=_auth(carol_tok))
-    (row,) = [n for n in await r.json() if n["type"] == "app_challenge"]
+    (row,) = [n for n in r.json() if n["type"] == "app_challenge"]
     assert row["params"]["handled"] == {"outcome": "accepted", "by": None}
 
 
@@ -2159,7 +2139,7 @@ async def test_only_the_invitee_can_play_a_game_invite(client):
         f"/api/apps/com.example.hello/sessions/{session_id}/accept",
         headers=_auth(client._tok),  # the challenger
     )
-    assert r.status == 409
+    assert r.status_code == 409
     assert len(await _needs_you(client, carol_tok)) == 1
 
 
@@ -2170,7 +2150,7 @@ async def test_the_challenger_cancels_a_game_invite(client):
         json={"target": target},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert await _needs_you(client, carol_tok) == []
 
 
@@ -2181,8 +2161,8 @@ async def test_cancel_needs_a_target(client):
         json={"target": {"instance_id": "x"}},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    assert (await r.json())["error"]["code"] == "UNPROCESSABLE"
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "UNPROCESSABLE"
 
 
 # ── POST /api/apps/{app_id}/held — the mailbox (D11) ─────────────────────
@@ -2190,7 +2170,7 @@ async def test_cancel_needs_a_target(client):
 
 async def test_held_requires_auth(client):
     r = await client.post("/api/apps/com.example.hello/held")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_held_hands_over_the_callers_mailbox(client, fed_svc):
@@ -2211,8 +2191,8 @@ async def test_held_hands_over_the_callers_mailbox(client, fed_svc):
     r = await client.post(
         "/api/apps/com.example.hello/held", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    assert await r.json() == {
+    assert r.status_code == 200
+    assert r.json() == {
         "group_messages": [],
         "messages": [
             {
@@ -2234,13 +2214,13 @@ async def test_held_for_a_turned_off_app_is_403(client, fed_svc):
     r = await client.post(
         "/api/apps/com.example.hello/held", headers=_auth(client._tok)
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def _held(client, tok: str) -> list[dict]:
     r = await client.post("/api/apps/com.example.hello/held", headers=_auth(tok))
-    assert r.status == 200
-    return (await r.json())["messages"]
+    assert r.status_code == 200
+    return r.json()["messages"]
 
 
 async def test_a_move_waits_for_a_closed_app_and_arrives_once(client):
@@ -2251,14 +2231,14 @@ async def test_a_move_waits_for_a_closed_app_and_arrives_once(client):
         f"/api/apps/com.example.hello/sessions/{session_id}/accept",
         headers=_auth(carol_tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     for san in ("e4", "Nf3"):
         r = await client.post(
             "/api/apps/com.example.hello/messages",
             json={"session_id": session_id, "target": target, "payload": {"san": san}},
             headers=_auth(client._tok),
         )
-        assert r.status == 200
+        assert r.status_code == 200
     (msg,) = await _held(client, carol_tok)
     assert msg["session_id"] == session_id
     assert msg["kind"] == "message"
@@ -2269,7 +2249,7 @@ async def test_a_move_waits_for_a_closed_app_and_arrives_once(client):
 
 async def _turn_rows(client, tok: str) -> list[dict]:
     await client.app[notification_delivery_key].drain()
-    rows = await (await client.get("/api/notifications", headers=_auth(tok))).json()
+    rows = (await client.get("/api/notifications", headers=_auth(tok))).json()
     return [n for n in rows if n["type"] == "app_turn"]
 
 
@@ -2282,13 +2262,13 @@ async def test_a_turn_raises_one_row_per_game_and_opening_the_app_reads_it(clien
         f"/api/apps/com.example.hello/sessions/{session_id}/accept",
         headers=_auth(carol_tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     move = {"session_id": session_id, "target": target, "payload": {"n": 0}}
     # An informational message: no row.
     r = await client.post(
         "/api/apps/com.example.hello/messages", json=move, headers=_auth(client._tok)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert await _turn_rows(client, carol_tok) == []
     for n in (1, 2):
         r = await client.post(
@@ -2296,7 +2276,7 @@ async def test_a_turn_raises_one_row_per_game_and_opening_the_app_reads_it(clien
             json={**move, "payload": {"n": n}, "turn": True},
             headers=_auth(client._tok),
         )
-        assert r.status == 200
+        assert r.status_code == 200
     (row,) = await _turn_rows(client, carol_tok)
     assert row["object_key"] == f"app_session:com.example.hello/{session_id}"
     assert row["link_url"] == "/apps/com.example.hello"
@@ -2326,7 +2306,7 @@ async def test_a_turn_flag_that_is_not_a_bool_is_refused(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_a_decline_waits_for_the_challenger_with_a_bell_row(client):
@@ -2337,11 +2317,9 @@ async def test_a_decline_waits_for_the_challenger_with_a_bell_row(client):
         f"/api/apps/com.example.hello/sessions/{session_id}/decline",
         headers=_auth(carol_tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     await client.app[notification_delivery_key].drain()
-    rows = await (
-        await client.get("/api/notifications", headers=_auth(client._tok))
-    ).json()
+    rows = (await client.get("/api/notifications", headers=_auth(client._tok))).json()
     (row,) = [n for n in rows if n["type"] == "app_challenge_declined"]
     assert row["object_key"] == f"app_session:com.example.hello/{session_id}"
     assert row["link_url"] == "/apps/com.example.hello"
@@ -2361,9 +2339,9 @@ async def test_app_messages_have_their_own_rate_limit_bucket(client):
             json=body,
             headers=_auth(client._tok),
         )
-        assert r.status == 200
+        assert r.status_code == 200
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_app_saved_data_has_its_own_rate_limit_bucket(client):
@@ -2376,15 +2354,15 @@ async def test_app_saved_data_has_its_own_rate_limit_bucket(client):
         r = await client.put(
             path, json={"value": {"shot": i}}, headers=_auth(client._tok)
         )
-        assert r.status == 200, i
+        assert r.status_code == 200, i
         r = await client.delete(path, headers=_auth(client._tok))
-        assert r.status == 200, i
+        assert r.status_code == 200, i
     # 300 writes used the store's whole bucket; the next one waits …
     r = await client.put(path, json={"value": {}}, headers=_auth(client._tok))
-    assert r.status == 429
+    assert r.status_code == 429
     # … while the rest of /api/apps still has its own 60.
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_the_store_bucket_takes_only_store_calls(client):
@@ -2397,7 +2375,7 @@ async def test_the_store_bucket_takes_only_store_calls(client):
                 "/api/apps/com.example.hello/sessions/storeX/accept",
                 headers=_auth(client._tok),
             )
-        ).status
+        ).status_code
         for _ in range(61)
     ]
     assert 429 in statuses
@@ -2439,8 +2417,8 @@ async def test_catalog_carries_the_v2_fields(client, monkeypatch):
     )
     client.app[app_service_key]._core_version = "2026.10.29"
     r = await client.get("/api/apps/catalog", headers=_auth(client._tok))
-    assert r.status == 200
-    [item] = (await r.json())["apps"]
+    assert r.status_code == 200
+    [item] = r.json()["apps"]
     assert item["permissions"] == ["storage", "people", "federation"]
     assert item["i18n"] == {"de": {"name": "Schach", "description": "Spiel Schach."}}
     assert item["bundle_size"] == 16198
@@ -2470,7 +2448,7 @@ async def test_catalog_says_a_group_games_players_range(client, monkeypatch):
     entry = dataclasses.replace(_v2_catalog_entry(), players=(3, 30), tables=True)
     monkeypatch.setattr(AppService, "browse_catalog", AsyncMock(return_value=[entry]))
     r = await client.get("/api/apps/catalog", headers=_auth(client._tok))
-    [item] = (await r.json())["apps"]
+    [item] = r.json()["apps"]
     assert item["players"] == {"min": 3, "max": 30}
     assert item["tables"] is True
 
@@ -2485,8 +2463,8 @@ async def test_install_of_an_app_needing_a_newer_social_home_is_refused(
     r = await client.post(
         "/api/apps", json={"app_id": "chess"}, headers=_auth(client._tok)
     )
-    assert r.status == 409
-    body = await r.json()
+    assert r.status_code == 409
+    body = r.json()
     assert body["error"]["code"] == "APP_NEEDS_NEWER_SOCIAL_HOME"
 
 
@@ -2510,7 +2488,7 @@ async def test_list_apps_names_who_added_it_and_the_permissions(client, monkeypa
     )
     monkeypatch.setattr(AppService, "list_visible", AsyncMock(return_value=[app]))
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    [item] = (await r.json())["apps"]
+    [item] = r.json()["apps"]
     assert item["installed_by_name"]
     assert item["installed_at"] == "2026-10-12T09:00:00+00:00"
     # ``people`` is implied by ``federation`` for an older manifest.
@@ -2544,7 +2522,7 @@ async def test_list_apps_says_a_group_games_players(client, monkeypatch):
     )
     monkeypatch.setattr(AppService, "list_visible", AsyncMock(return_value=[app]))
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    [item] = (await r.json())["apps"]
+    [item] = r.json()["apps"]
     assert item["players"] == {"min": 3, "max": 12}
     assert item["tables"] is True
     assert item["late_join"] is True
@@ -2556,26 +2534,26 @@ async def test_member_asks_an_admin_and_sees_it_asked(client, monkeypatch):
     )
     member_tok = await _seed_member(client._db)
     r = await client.post("/api/apps/chess/requests", headers=_auth(member_tok))
-    assert r.status == 202
-    assert await r.json() == {"requested": True}
+    assert r.status_code == 202
+    assert r.json() == {"requested": True}
     # The request is the deciders' row, written off the request path.
     await client.app[notification_delivery_key].drain()
 
     r = await client.get("/api/apps/catalog", headers=_auth(member_tok))
-    [item] = (await r.json())["apps"]
+    [item] = r.json()["apps"]
     assert item["requested"] is True
 
     # The admin has it in Needs you, and answers "Not now".
     r = await client.get("/api/notifications/needs-you", headers=_auth(client._tok))
-    items = (await r.json())["items"]
+    items = r.json()["items"]
     assert [i["type"] for i in items] == ["app_request"]
     assert items[0]["link_url"] == "/apps/chess/about"
 
     r = await client.delete("/api/apps/chess/requests", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     await client.app[notification_delivery_key].drain()
     r = await client.get("/api/apps/catalog", headers=_auth(member_tok))
-    assert (await r.json())["apps"][0]["requested"] is False
+    assert r.json()["apps"][0]["requested"] is False
 
 
 async def _seed_lakeside_ben(db) -> None:
@@ -2646,11 +2624,11 @@ async def test_an_invite_for_an_app_we_dont_have_waits_and_becomes_playable(
 
     # Decline without the app: the row reads declined, nothing else.
     r = await client.post("/api/apps/chess/sessions/s1/decline", headers=_auth(bob_tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert await _needs_you(client, bob_tok) == []
     # A second tap: the invite no longer waits (and the app isn't here).
     r = await client.post("/api/apps/chess/sessions/s1/decline", headers=_auth(bob_tok))
-    assert r.status == 404
+    assert r.status_code == 404
     # A new invite from Ben after the decline waits again.
     await _ben_invites_bob(client, "s2")
     assert [i["object_key"] for i in await _needs_you(client, bob_tok)] == [
@@ -2659,7 +2637,7 @@ async def test_an_invite_for_an_app_we_dont_have_waits_and_becomes_playable(
 
     # Asking for it is the existing request ("Ask an admin").
     r = await client.post("/api/apps/chess/requests", headers=_auth(bob_tok))
-    assert r.status == 202
+    assert r.status_code == 202
 
     # The admin adds Chess: s2 becomes a normal invite.
     await _seed_installed_enabled_app(client._db, app_id="chess")
@@ -2684,10 +2662,10 @@ async def test_ask_to_turn_on_a_turned_off_app(client, monkeypatch):
     member_tok = await _seed_member(client._db)
     await _seed_installed_enabled_app(client._db, app_id="chess")
     r = await client.post("/api/apps/chess/requests", headers=_auth(member_tok))
-    assert r.status == 409  # on: nothing to ask for
+    assert r.status_code == 409  # on: nothing to ask for
     await SqliteAppRepo(client._db).set_enabled("chess", enabled=False)
     r = await client.post("/api/apps/chess/requests", headers=_auth(member_tok))
-    assert r.status == 202
+    assert r.status_code == 202
 
 
 async def test_ask_an_admin_refusals(client, monkeypatch):
@@ -2697,16 +2675,16 @@ async def test_ask_an_admin_refusals(client, monkeypatch):
     member_tok = await _seed_member(client._db)
     # An admin adds apps themselves.
     r = await client.post("/api/apps/chess/requests", headers=_auth(client._tok))
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "APP_REQUEST_NOT_NEEDED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_REQUEST_NOT_NEEDED"
     # Not in the catalog.
     r = await client.post("/api/apps/nope/requests", headers=_auth(member_tok))
-    assert r.status == 404
+    assert r.status_code == 404
     # "Not now" is for admins.
     r = await client.delete("/api/apps/chess/requests", headers=_auth(member_tok))
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.post("/api/apps/chess/requests")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ── Permissions: every route an app reaches checks what it needs ──────────
@@ -2755,8 +2733,8 @@ async def test_a_route_refuses_an_app_without_its_permission(
         headers=_auth(client._tok),
         **({"json": body} if body is not None else {}),
     )
-    assert r.status == 403
-    err = (await r.json())["error"]
+    assert r.status_code == 403
+    err = r.json()["error"]
     assert err["code"] == "APP_PERMISSION_DENIED"
     assert err["params"] == {"permission": permission}
     # Nothing reached the service behind the route.
@@ -2802,8 +2780,8 @@ async def test_a_route_lets_an_app_with_its_permission_through(
         **({"json": body} if body is not None else {}),
     )
     # A 404 is store/k's "key not found" — past the permission check.
-    assert r.status in (200, 201, 404), await r.text()
-    if r.status == 404:
+    assert r.status_code in (200, 201, 404), r.text
+    if r.status_code == 404:
         assert (method, path) == ("get", "/store/k")
 
 
@@ -2827,7 +2805,7 @@ async def test_chess_keeps_every_permission_it_had(client, fed_svc):
             headers=_auth(client._tok),
             **({"json": body} if body is not None else {}),
         )
-        assert r.status in (200, 201), (path, await r.text())
+        assert r.status_code in (200, 201), (path, r.text)
 
 
 async def test_a_local_only_app_cannot_open_a_game_with_another_household(client):
@@ -2839,8 +2817,8 @@ async def test_a_local_only_app_cannot_open_a_game_with_another_household(client
         json={"target": _REMOTE},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
-    err = (await r.json())["error"]
+    assert r.status_code == 403
+    err = r.json()["error"]
     assert err["code"] == "APP_PERMISSION_DENIED"
     assert err["params"] == {"permission": "federation"}
 
@@ -2848,9 +2826,9 @@ async def test_a_local_only_app_cannot_open_a_game_with_another_household(client
 async def test_list_and_detail_say_which_permissions_the_app_has(client):
     await _seed_installed_enabled_app(client._db, capabilities=("federation",))
     r = await client.get("/api/apps/com.example.hello", headers=_auth(client._tok))
-    assert (await r.json())["permissions"] == ["people", "federation"]
+    assert r.json()["permissions"] == ["people", "federation"]
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    assert (await r.json())["apps"][0]["permissions"] == ["people", "federation"]
+    assert r.json()["apps"][0]["permissions"] == ["people", "federation"]
 
 
 # ── Uninstall says what is lost and tells opponents (D9) ──────────────────
@@ -2919,8 +2897,8 @@ async def test_uninstall_preview_counts_what_is_lost(client):
     r = await client.get(
         "/api/apps/com.example.hello/uninstall-preview", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    assert await r.json() == {
+    assert r.status_code == 200
+    assert r.json() == {
         "people": 2,
         "games": 1,
         "invites": 0,
@@ -2935,19 +2913,19 @@ async def test_uninstall_preview_is_for_admins(client):
     await _seed_installed_enabled_app(client._db)
     member_tok = await _seed_member(client._db)
     url = "/api/apps/com.example.hello/uninstall-preview"
-    assert (await client.get(url, headers=_auth(member_tok))).status == 403
-    assert (await client.get(url)).status == 401
+    assert (await client.get(url, headers=_auth(member_tok))).status_code == 403
+    assert (await client.get(url)).status_code == 401
     r = await client.get(
         "/api/apps/not.installed/uninstall-preview", headers=_auth(client._tok)
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_uninstall_tells_the_other_household_the_game_ended(client, monkeypatch):
     await _seed_game_with_okafor(client)
     sent = _capture_sends(monkeypatch)
     r = await client.delete("/api/apps/com.example.hello", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     (event,) = sent
     assert event["to_instance_id"] == "okafor-house"
     assert event["payload"] == {
@@ -2967,10 +2945,10 @@ async def test_uninstall_tells_an_older_household_nothing_about_a_game(
     r = await client.get(
         "/api/apps/com.example.hello/uninstall-preview", headers=_auth(client._tok)
     )
-    assert (await r.json())["untold"] == 1
+    assert r.json()["untold"] == 1
     sent = _capture_sends(monkeypatch)
     r = await client.delete("/api/apps/com.example.hello", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert sent == []
 
 
@@ -3034,17 +3012,17 @@ async def test_list_apps_counts_only_the_callers_own_games(client):
         )
 
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    assert r.status == 200
-    [item] = (await r.json())["apps"]
+    assert r.status_code == 200
+    [item] = r.json()["apps"]
     assert item["games_going"] == 3
 
     r = await client.get("/api/apps", headers=_auth(bob_tok))
-    [item] = (await r.json())["apps"]
+    [item] = r.json()["apps"]
     assert item["games_going"] == 1
 
 
 async def test_list_apps_says_no_games_going(client):
     await _seed_installed_enabled_app(client._db, "chess")
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    [item] = (await r.json())["apps"]
+    [item] = r.json()["apps"]
     assert item["games_going"] == 0

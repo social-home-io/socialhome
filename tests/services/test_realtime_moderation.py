@@ -52,7 +52,7 @@ class _FakeWS:
     def __init__(self):
         self.sent: list[str] = []
 
-    async def send_str(self, msg):
+    async def send_text(self, msg):
         self.sent.append(msg)
 
     @property

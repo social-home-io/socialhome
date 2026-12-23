@@ -11,7 +11,7 @@ Services are stateless async classes. They:
   injected :class:`~socialhome.infrastructure.event_bus.EventBus` so that
   subscribers (notification / websocket / federation broadcast) can react.
 
-No service imports aiohttp or any DB driver directly — that keeps them
+No service imports the web server or any DB driver directly — that keeps them
 unit-testable against in-memory repo fakes.
 """
 

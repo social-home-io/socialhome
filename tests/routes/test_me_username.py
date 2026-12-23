@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key as _db_key
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
+from tests.http_harness import AsyncTestClient
 
 
 def _auth(token: str) -> dict:
@@ -28,7 +28,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         db = app[_db_key]
         _row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -57,8 +57,8 @@ async def test_rename_username_succeeds(client):
         json={"username": "newname"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {"username": "newname"}
 
     row = await client._db.fetchone(
@@ -74,8 +74,8 @@ async def test_rename_username_strips_whitespace(client):
         json={"username": "  spaced  "},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {"username": "spaced"}
 
 
@@ -100,7 +100,7 @@ async def test_rename_username_taken_returns_422(client):
         json={"username": "bob"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_rename_username_too_long_returns_422(client):
@@ -110,7 +110,7 @@ async def test_rename_username_too_long_returns_422(client):
         json={"username": "x" * 33},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_rename_username_reserved_returns_422(client):
@@ -120,7 +120,7 @@ async def test_rename_username_reserved_returns_422(client):
         json={"username": "admin"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_rename_username_missing_returns_422(client):
@@ -130,7 +130,7 @@ async def test_rename_username_missing_returns_422(client):
         json={},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_rename_username_empty_returns_422(client):
@@ -140,7 +140,7 @@ async def test_rename_username_empty_returns_422(client):
         json={"username": "   "},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_rename_username_ha_source_returns_403(client):
@@ -153,10 +153,10 @@ async def test_rename_username_ha_source_returns_403(client):
         json={"username": "newname"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_rename_username_unauthenticated_returns_401(client):
     """No auth → 401."""
     resp = await client.post("/api/me/username", json={"username": "newname"})
-    assert resp.status == 401
+    assert resp.status_code == 401

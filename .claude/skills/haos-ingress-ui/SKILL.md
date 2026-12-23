@@ -34,7 +34,7 @@ trip and gives you the screenshots.
 ## Run it
 
 From the repo root, with the project's Python (it needs the backend's
-dependencies — aiohttp etc.):
+dependencies — wirehawk etc.):
 
 ```bash
 python .claude/skills/haos-ingress-ui/harness.py verify --out /tmp/haos-ingress-ui

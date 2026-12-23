@@ -45,6 +45,7 @@ from socialhome.repositories import (
 from socialhome.services.dm_service import DmService
 from socialhome.services.federation_inbound_service import FederationInboundService
 from socialhome.services.user_service import UserService
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 pytestmark = pytest.mark.security
 
@@ -68,7 +69,7 @@ def _scannable(value: object) -> str:
     return _ISO_TS.sub("<ts>", text)
 
 
-class _CapturingClient:
+class _CapturingClient(StreamFromVerbs):
     def __init__(self) -> None:
         self.bodies: list[dict] = []
 
@@ -77,14 +78,9 @@ class _CapturingClient:
         return _Resp()
 
 
-class _Resp:
-    status = 200
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
+class _Resp(FakeResponse):
+    def __init__(self) -> None:
+        super().__init__(200)
 
 
 @pytest.fixture

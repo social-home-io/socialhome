@@ -69,8 +69,8 @@ async def test_restore_happy_path(client, tmp_dir):
     with patch(RESTART_TARGET) as restart:
         resp = await client.post(_url(), json={"kit_b64": kit_b64, "passphrase": PASS})
 
-    assert resp.status == 200
-    data = await resp.json()
+    assert resp.status_code == 200
+    data = resp.json()
     assert data == {"instance_id": kit_iid, "restart_required": True}
 
     # The auto-minted identity was replaced by the kit's identity.
@@ -100,8 +100,8 @@ async def test_restore_wrong_passphrase(client, tmp_dir):
             _url(), json={"kit_b64": kit_b64, "passphrase": "not the passphrase"}
         )
 
-    assert resp.status == 422
-    data = await resp.json()
+    assert resp.status_code == 422
+    data = resp.json()
     assert data["error"]["code"] == "BAD_KIT"
     # No restart scheduled on a failed restore.
     restart.assert_not_called()
@@ -119,16 +119,16 @@ async def test_restore_bad_base64(client):
         resp = await client.post(
             _url(), json={"kit_b64": "!!!not base64!!!", "passphrase": PASS}
         )
-    assert resp.status == 422
-    assert (await resp.json())["error"]["code"] == "UNPROCESSABLE"
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "UNPROCESSABLE"
     restart.assert_not_called()
 
 
 async def test_restore_missing_fields(client):
     with patch(RESTART_TARGET) as restart:
         resp = await client.post(_url(), json={"passphrase": PASS})
-    assert resp.status == 422
-    assert (await resp.json())["error"]["code"] == "UNPROCESSABLE"
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "UNPROCESSABLE"
     restart.assert_not_called()
 
 
@@ -139,6 +139,6 @@ async def test_restore_gated_after_setup_complete(client, tmp_dir):
 
     with patch(RESTART_TARGET) as restart:
         resp = await client.post(_url(), json={"kit_b64": kit_b64, "passphrase": PASS})
-    assert resp.status == 409
-    assert (await resp.json())["error"]["code"] == "ALREADY_COMPLETE"
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "ALREADY_COMPLETE"
     restart.assert_not_called()

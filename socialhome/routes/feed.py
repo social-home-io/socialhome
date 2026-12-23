@@ -25,7 +25,7 @@ import logging
 from datetime import datetime
 from urllib.parse import unquote
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     feed_service_key,
@@ -54,19 +54,19 @@ def _serialise(obj) -> object:
     return obj
 
 
-def _serialise_signed(request: web.Request, obj):
+def _serialise_signed(request: web.AsyncRequest, obj):
     """``_serialise`` + sign ``media_url`` / ``picture_url`` URLs in the
     result so the SPA can load them via ``<img src>`` without a master
     bearer token. Walks dicts and lists recursively (in place).
     """
     payload = _serialise(obj)
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload
 
 
-def _stamp_video_poster(request: web.Request, payload: dict, media_url) -> None:
+def _stamp_video_poster(request: web.AsyncRequest, payload: dict, media_url) -> None:
     """Set a signed ``media_thumbnail_url`` poster on a video payload.
 
     The poster is the ``.webp`` sibling of the ``.webm`` ``media_url``
@@ -78,13 +78,13 @@ def _stamp_video_poster(request: web.Request, payload: dict, media_url) -> None:
     poster = video_poster_path(media_url)
     if poster is None:
         return
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     payload["media_thumbnail_url"] = (
         signer.sign(poster) if signer is not None else poster
     )
 
 
-def _post_payload(request: web.Request, post, statuses: dict[str, str]):
+def _post_payload(request: web.AsyncRequest, post, statuses: dict[str, str]):
     """One post as the SPA reads it: signed media, and for a video its
     live ``media_status`` (from *statuses*, the batched transcode read)
     plus a signed poster."""
@@ -209,7 +209,7 @@ def _extract_location(body: dict) -> LocationData | None:
     Returns ``None`` when the field is missing — the service layer
     raises ``ValueError`` if the post type is ``location`` but no
     coords were supplied. Routes don't validate; the service is the
-    authority on shape (and BaseView._iter maps ValueError → 422).
+    authority on shape (and BaseView.dispatch maps ValueError → 422).
     """
     raw = body.get("location")
     if not isinstance(raw, dict):

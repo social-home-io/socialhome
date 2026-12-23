@@ -40,12 +40,14 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-import aiohttp
 from cryptography.exceptions import InvalidTag
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..crypto import derive_instance_id
 from ..domain.moment_public import MomentPublicKey, is_path_safe_id
 from ..federation.keywrap_seal import SUPPORTED_KEM_SUITES, open_keywrap
+from ..http_client import total_timeout
 from ..moment_public_seal import (
     DELIVERY_FIELDS,
     MAX_RATCHET_STEPS,
@@ -117,7 +119,7 @@ class MomentPublicKeyInbound:
         follow_repo: AbstractMomentPublicFollowRepo,
         user_repo: AbstractUserRepo,
         gfs_repo: AbstractGfsConnectionRepo,
-        http_client: aiohttp.ClientSession | None = None,
+        http_client: AsyncClient | None = None,
     ) -> None:
         self._keys = key_repo
         self._follows = follow_repo
@@ -131,7 +133,7 @@ class MomentPublicKeyInbound:
         #: author → monotonic time of the last key request.
         self._requested_at: dict[str, float] = {}
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_session(self, session: AsyncClient) -> None:
         if self._http_client is None:
             self._http_client = session
 
@@ -313,20 +315,20 @@ class MomentPublicKeyInbound:
             {"instance_id": self._own_instance_id, "want_gen": want_gen},
         )
         try:
-            async with self._http_client.post(
+            resp = await self._http_client.post(
                 f"{conn.inbox_url}/gfs/moments/users/{author_user_id}/key_request",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 300:
-                    log.warning(
-                        "moment_public.keys: GFS %s refused a key request — HTTP %d",
-                        gfs_id,
-                        resp.status,
-                    )
-                    return False
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(10),
+            )
+            if resp.status_code >= 300:
+                log.warning(
+                    "moment_public.keys: GFS %s refused a key request — HTTP %d",
+                    gfs_id,
+                    resp.status_code,
+                )
+                return False
+        except WirehawkError as exc:
             log.warning("moment_public.keys: key request to %s failed: %s", gfs_id, exc)
             return False
         log.info(

@@ -68,8 +68,7 @@ import logging
 import re
 from datetime import UTC, datetime, timedelta
 
-from aiohttp import web
-from aiohttp.multipart import BodyPartReader
+from wirehawk import web
 
 from .. import app_keys as K
 from ..domain.errors import PayloadTooLargeError
@@ -93,11 +92,15 @@ from ..domain.gallery import (
 )
 from ..domain.gallery_search import GALLERY_SEARCH_PAGE
 from ..hardening import (
-    STREAM_CHUNK_BYTES,
+    expect_upload,
+    iter_body_chunks,
     iter_part_chunks,
+    next_part,
+    open_multipart,
     read_body_capped,
     read_part_capped,
 )
+from ..http_server import keep_while_paused
 from ..media_signer import sign_media_urls_in
 from ..services.gallery_download import (
     content_disposition,
@@ -137,7 +140,7 @@ FAVOURITE_PAGE: int = 60
 
 
 def _page_query(
-    request: web.Request, default_limit: int
+    request: web.AsyncRequest, default_limit: int
 ) -> tuple[str | None, str | None, int]:
     """``(before, before_id, limit)`` from the query; a non-number limit
     is the default (the repo clamps the range)."""
@@ -149,7 +152,7 @@ def _page_query(
     return q.get("before") or None, q.get("before_id") or None, limit
 
 
-def _item_order(request: web.Request) -> tuple[ItemSort, ItemCursor | None]:
+def _item_order(request: web.AsyncRequest) -> tuple[ItemSort, ItemCursor | None]:
     """``?sort=`` (``added`` — the default, newest upload first — ``taken``
     or ``taken_asc``) and, for a date sort, the next page's cursor: the last
     item's ``day``, ``created_at`` and ``id`` as ``after_day`` / ``after`` /
@@ -226,21 +229,21 @@ def _item_dict(i) -> dict:
     }
 
 
-def _album_signed(request: web.Request, a) -> dict:
+def _album_signed(request: web.AsyncRequest, a) -> dict:
     """:func:`_album_dict` + sign ``cover_url`` for the SPA."""
     payload = _album_dict(a)
-    signer = request.app.get(K.media_signer_key)
+    signer = request.app.state.get(K.media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload
 
 
-def _item_signed(request: web.Request, i) -> dict:
+def _item_signed(request: web.AsyncRequest, i) -> dict:
     """:func:`_item_dict` + sign ``url`` and ``thumbnail_url``. Gallery
     items expose the full media URL on the generic ``url`` field, so
     we opt in via the signer's ``extra_fields``."""
     payload = _item_dict(i)
-    signer = request.app.get(K.media_signer_key)
+    signer = request.app.state.get(K.media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer, extra_fields=("url",))
     return payload
@@ -634,13 +637,13 @@ class AlbumItemCollectionView(BaseView):
         # or raw bytes with a Content-Type header (CLI/scripts). A photo
         # is read under ``limits.photo_bytes``; a video is streamed to
         # disk under ``limits.video_bytes``, never held in memory. Over
-        # either raises ``PayloadTooLargeError`` (413) via ``_iter``.
+        # either raises ``PayloadTooLargeError`` (413) via ``dispatch``.
         content_type = self.request.headers.get("Content-Type", "")
         if content_type.startswith("multipart/"):
             try:
-                reader = await self.request.multipart()
-                field = await reader.next()
-            except Exception:
+                reader = await open_multipart(self.request, largest)
+                field = await next_part(reader)
+            except web.MultipartError:
                 log.debug(
                     "AlbumItemCollectionView.post: fail-soft error ignored",
                     exc_info=True,
@@ -648,8 +651,6 @@ class AlbumItemCollectionView(BaseView):
                 return web.json_response({"error": "bad_multipart"}, status=400)
             if field is None:
                 return web.json_response({"error": "missing file"}, status=422)
-            if not isinstance(field, BodyPartReader):
-                return web.json_response({"error": "expected file part"}, status=400)
             content_type = field.headers.get("Content-Type", "image/jpeg")
             if is_video_upload(content_type):
                 stash = await gallery.stash_upload(
@@ -671,8 +672,9 @@ class AlbumItemCollectionView(BaseView):
             if not content_type:
                 content_type = "application/octet-stream"
             if is_video_upload(content_type):
+                expect_upload(self.request, limits.video_bytes)
                 stash = await gallery.stash_upload(
-                    self.request.content.iter_chunked(STREAM_CHUNK_BYTES),
+                    iter_body_chunks(self.request),
                     max_bytes=limits.video_bytes,
                 )
                 upload = await gallery.upload_video(
@@ -682,6 +684,7 @@ class AlbumItemCollectionView(BaseView):
                     uploader_user_id=ctx.user_id,
                 )
                 return await self._uploaded(upload)
+            expect_upload(self.request, limits.photo_bytes)
             data = await read_body_capped(self.request, limits.photo_bytes)
 
         upload = await gallery.upload_item(
@@ -739,8 +742,6 @@ class GalleryItemDetailView(BaseView):
         ctx = self.user
         await self.svc(K.preferences_service_key).require_enabled(_GALLERY_SECTION)
         body = await self.body()
-        if not isinstance(body, dict):
-            body = {}
         album_id = _patch_field(body, "album_id")
         item = await self.svc(K.gallery_service_key).update_item(
             self.match("item_id"),
@@ -845,7 +846,7 @@ class GalleryItemRestoreView(BaseView):
         return web.json_response(_item_signed(self.request, item))
 
 
-def _trash_signed(request: web.Request, t: GalleryTrashItem) -> dict:
+def _trash_signed(request: web.AsyncRequest, t: GalleryTrashItem) -> dict:
     """A trash row: the item as it was (signed URLs), when and by whom it
     was deleted, when the purge removes it, and the album it returns to."""
     payload = _item_signed(request, t.item)
@@ -874,7 +875,7 @@ def _on_this_day_settings(s: OnThisDaySettings, today: str) -> dict:
     }
 
 
-def _on_this_day_card(request: web.Request, c: OnThisDayCard) -> dict:
+def _on_this_day_card(request: web.AsyncRequest, c: OnThisDayCard) -> dict:
     return {
         "album": _album_signed(request, c.album),
         "date": c.date,
@@ -1050,7 +1051,7 @@ class GalleryBulkView(BaseView):
         ctx = self.user
         await self.svc(K.preferences_service_key).require_enabled(_GALLERY_SECTION)
         body = await self.body()
-        ids = body.get("item_ids") if isinstance(body, dict) else None
+        ids = body.get("item_ids")
         if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
             raise ValueError("item_ids must be a list of ids")
         action = str(body.get("action", ""))
@@ -1070,24 +1071,26 @@ class GalleryBulkView(BaseView):
 
 
 async def _send_files(
-    request: web.Request, files: list[GalleryDownloadFile], zip_name: str
+    request: web.AsyncRequest, files: list[GalleryDownloadFile], zip_name: str
 ) -> web.StreamResponse:
     """One file as itself, several as a streamed ZIP — both as attachments
     with a human file name."""
     if len(files) == 1:
         (only,) = files
         single = web.FileResponse(only.path)
+        keep_while_paused(single)
         single.headers["Content-Disposition"] = content_disposition(only.name)
         single.headers["Cache-Control"] = "private, no-store"
         return single
-    resp = web.StreamResponse(
+    resp = web.AsyncStreamResponse(
         headers={
             "Content-Type": "application/zip",
+            "Content-Length": str(zip_size(files)),
             "Content-Disposition": content_disposition(zip_name),
             "Cache-Control": "private, no-store",
         }
     )
-    resp.content_length = zip_size(files)
+    keep_while_paused(resp)
     await resp.prepare(request)
     await stream_zip(files, resp.write)
     await resp.write_eof()
@@ -1108,7 +1111,7 @@ class GalleryDownloadView(BaseView):
         ctx = self.user
         await self.svc(K.preferences_service_key).require_enabled(_GALLERY_SECTION)
         body = await self.body()
-        ids = body.get("item_ids") if isinstance(body, dict) else None
+        ids = body.get("item_ids")
         if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
             raise ValueError("item_ids must be a list of ids")
         label = body.get("album_label")

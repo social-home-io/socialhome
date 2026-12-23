@@ -117,14 +117,14 @@ USERS = {"H": "hanna", "A": "anna", "C": "carl", "D": "dora"}
 
 
 @pytest.fixture
-async def mesh(aiohttp_client, tmp_dir, monkeypatch):
+async def mesh(app_client, tmp_dir, monkeypatch):
     monkeypatch.setattr(FederationService, "send_with_mesh_fallback", _fake_send)
     monkeypatch.setattr(FederationService, "send_event", _fake_send)
     OUTBOX.clear()
     houses: dict[str, House] = {}
     for name in ("H", "A", "C", "D"):
         app = create_app(_config(tmp_dir, name))
-        tc = await aiohttp_client(app)
+        tc = await app_client(app)
         db = app[db_key]
         row = await db.fetchone("SELECT instance_id FROM instance_identity")
         uid = f"u-{USERS[name]}"
@@ -261,8 +261,8 @@ async def _file(house: House, **body) -> dict:
         json={"category": "harassment", "notes": "mean", **body},
         headers=house.headers,
     )
-    assert r.status == 201, await r.text()
-    return await r.json()
+    assert r.status_code == 201, r.text
+    return r.json()
 
 
 def _payload(mesh, **over) -> dict:
@@ -298,7 +298,7 @@ async def test_a_report_reaches_the_host_and_moderators_never_plain_members(mesh
     # No household admin queue lists it — every user here is one.
     for house in mesh.values():
         r = await house.tc.get("/api/admin/reports", headers=house.headers)
-        assert await r.json() == []
+        assert r.json() == []
 
 
 async def test_moderators_on_any_reviewing_household_triage_members_cannot(mesh):
@@ -307,19 +307,19 @@ async def test_moderators_on_any_reviewing_household_triage_members_cannot(mesh)
     for name in ("H", "C"):
         h = mesh[name]
         r = await h.tc.get(f"/api/spaces/{SID}/reports", headers=h.headers)
-        assert r.status == 200
-        rows = await r.json()
+        assert r.status_code == 200
+        rows = r.json()
         assert rows[0]["reporter_name"] == "Anna"
         r = await h.tc.post(
             f"/api/spaces/{SID}/reports/{rows[0]['id']}/resolve",
             json={},
             headers=h.headers,
         )
-        assert r.status == 200
+        assert r.status_code == 200
     for name in ("A", "D"):
         h = mesh[name]
         r = await h.tc.get(f"/api/spaces/{SID}/reports", headers=h.headers)
-        assert r.status == 403
+        assert r.status_code == 403
 
 
 async def test_a_member_report_names_the_space_and_targets_reviewers(mesh):
@@ -374,15 +374,13 @@ async def test_a_resolve_on_one_reviewer_household_clears_it_on_the_others(mesh)
     await _file(mesh["A"], target_type="post", target_id="p-1")
     await _pump(mesh)
     c = mesh["C"]
-    rows = await (
-        await c.tc.get(f"/api/spaces/{SID}/reports", headers=c.headers)
-    ).json()
+    rows = (await c.tc.get(f"/api/spaces/{SID}/reports", headers=c.headers)).json()
     r = await c.tc.post(
         f"/api/spaces/{SID}/reports/{rows[0]['id']}/resolve",
         json={"dismissed": True},
         headers=c.headers,
     )
-    assert r.status == 200
+    assert r.status_code == 200
     sent = [(to, et) for to, et, *_ in OUTBOX[c.iid]]
     assert sent == [(mesh["H"].iid, FET.SPACE_REPORT_DECIDED)]
     decided = OUTBOX[c.iid][0][2]
@@ -399,7 +397,7 @@ async def test_a_resolve_on_one_reviewer_household_clears_it_on_the_others(mesh)
     assert await _status(mesh["H"]) == ["dismissed"]
     h = mesh["H"]
     r = await h.tc.get(f"/api/spaces/{SID}/reports", headers=h.headers)
-    assert await r.json() == []
+    assert r.json() == []
 
 
 async def test_a_decision_from_a_plain_member_household_is_refused(mesh):
@@ -475,7 +473,7 @@ def _sent(house: House, et: FederationEventType) -> list[tuple[str, dict, str]]:
 
 
 async def _resolve_on(house: House, *, dismissed: bool = False) -> None:
-    rows = await (
+    rows = (
         await house.tc.get(f"/api/spaces/{SID}/reports", headers=house.headers)
     ).json()
     r = await house.tc.post(
@@ -483,7 +481,7 @@ async def _resolve_on(house: House, *, dismissed: bool = False) -> None:
         json={"dismissed": dismissed},
         headers=house.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 async def test_the_host_tells_only_the_reporters_household(mesh):
@@ -628,7 +626,7 @@ async def test_a_household_promoted_later_gets_the_pending_reports(mesh):
         json={"role": "moderator"},
         headers=h.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _deliver_all_in_order(mesh)
     await _begin(mesh, d)
     assert [to for to, et, *_ in OUTBOX[h.iid] if et is FET.SPACE_REPORT] == [d.iid]

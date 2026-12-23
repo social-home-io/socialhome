@@ -1,8 +1,8 @@
 """The household dashboard's own listener — start, stop, follow settings.
 
-The dashboard is a separate :class:`aiohttp.web.Application` on its own
+The dashboard is a separate :class:`wirehawk.web.Application` on its own
 port (a wall tablet talks to it, not to the main app). This class owns
-that app's :class:`~aiohttp.web.AppRunner` and moves it between "off"
+that app's :class:`~wirehawk.web.AsyncServer` and moves it between "off"
 and "listening on port N" as the admin changes the settings.
 """
 
@@ -11,11 +11,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Protocol
 
-from aiohttp import web
+from wirehawk import web
+from wirehawk.exceptions import InvalidRequestError
 
-from ..access_log import RedactingAccessLogger
 from ..domain.household_dashboard import DashboardPortInUseError, DashboardSettings
 
 log = logging.getLogger(__name__)
@@ -50,7 +51,7 @@ class DashboardServer:
     listener: announced on every successful bind, withdrawn on stop.
     """
 
-    __slots__ = ("_advertiser", "_build_app", "_host", "_lock", "_port", "_runner")
+    __slots__ = ("_advertiser", "_build_app", "_host", "_lock", "_port", "_server")
 
     def __init__(
         self,
@@ -62,7 +63,7 @@ class DashboardServer:
         self._build_app = build_app
         self._host = host
         self._advertiser = advertiser
-        self._runner: web.AppRunner | None = None
+        self._server: web.AsyncServer | None = None
         self._port: int | None = None
         # Serialises start / stop / apply so two settings changes can't
         # interleave a bind with a cleanup.
@@ -104,25 +105,24 @@ class DashboardServer:
         if self._port == port:
             # Same port: it can't be bound twice, so release it first.
             await self._stop_unlocked()
-        runner = await self._bind(port)
-        old, self._runner, self._port = self._runner, runner, port
+        server = await self._bind(port)
+        old, self._server, self._port = self._server, server, port
         if old is not None:
-            await old.cleanup()
+            await old.stop()
         log.info("household dashboard listening on %s:%d", self._host, port)
         if self._advertiser is not None:
             await self._advertiser.advertise(port)
 
-    async def _bind(self, port: int) -> web.AppRunner:
-        """A set-up runner listening on ``port``; nothing changes on failure."""
-        runner = web.AppRunner(
-            self._build_app(),
-            access_log_class=RedactingAccessLogger,
-        )
-        await runner.setup()
+    async def _bind(self, port: int) -> web.AsyncServer:
+        """A server listening on ``port``; nothing changes on failure."""
+        app = self._build_app()
+        listen = web.ListenConfig(host=self._host, port=port)
+        server = web.AsyncServer(app, replace(app.config, listen=(listen,)))
         try:
-            await web.TCPSite(runner, self._host, port).start()
-        except OSError as exc:
-            await runner.cleanup()
+            await server.start()
+        # A taken port, or a host name nobody knows. A failed start cleaned
+        # the app up itself.
+        except (OSError, InvalidRequestError) as exc:
             log.warning(
                 "household dashboard could not listen on %s:%d: %s",
                 self._host,
@@ -130,12 +130,12 @@ class DashboardServer:
                 exc,
             )
             raise DashboardPortInUseError(port) from exc
-        return runner
+        return server
 
     async def _stop_unlocked(self) -> None:
-        runner, self._runner, self._port = self._runner, None, None
-        if runner is not None:
+        server, self._server, self._port = self._server, None, None
+        if server is not None:
             if self._advertiser is not None:
                 await self._advertiser.withdraw()
-            await runner.cleanup()
+            await server.stop()
             log.info("household dashboard stopped")

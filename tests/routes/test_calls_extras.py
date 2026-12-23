@@ -44,7 +44,7 @@ async def test_calls_answer_unknown_call_404(client):
         json={"sdp_answer": "v=0\r\n"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_calls_answer_wrong_callee_403(client):
@@ -54,14 +54,14 @@ async def test_calls_answer_wrong_callee_403(client):
         json={"conversation_id": "c-1", "sdp_offer": "v=0\r\n", "call_type": "audio"},
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     # Caller (admin) tries to answer their own call → 403.
     r = await client.post(
         f"/api/calls/{cid}/answer",
         json={"sdp_answer": "v=0\r\n"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── /api/calls/{id}/ice success path ────────────────────────────────────
@@ -74,13 +74,13 @@ async def test_calls_ice_success_204(client):
         json={"conversation_id": "c-ice", "sdp_offer": "v=0\r\n", "call_type": "audio"},
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     r = await client.post(
         f"/api/calls/{cid}/ice",
         json={"candidate": {"candidate": "candidate:1 1 UDP 1 1.2.3.4 1 typ host"}},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 # ─── /api/calls/{id}/hangup forbidden ────────────────────────────────────
@@ -104,9 +104,9 @@ async def test_calls_hangup_non_participant_403(client):
         json={"conversation_id": "c-ho", "sdp_offer": "v=0\r\n", "call_type": "audio"},
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     r = await client.post(f"/api/calls/{cid}/hangup", headers=_auth(raw))
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── ice_servers with TURN configured ────────────────────────────────────
@@ -128,7 +128,7 @@ async def test_ice_servers_includes_turn_when_configured(make_client):
         }
     )
     r = await client.get("/api/webrtc/ice_servers", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     has_turn = any(
         any("turn" in u for u in (s.get("urls") or [])) for s in body["ice_servers"]
     )

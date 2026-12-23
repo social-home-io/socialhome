@@ -6,11 +6,11 @@ validates a session cookie or API token. This module provides:
 
 * :class:`AuthContext` — the typed object representing the current user
   of a request (local or via API token).
-* :func:`require_auth` — an aiohttp middleware that attaches an
+* :func:`require_auth` — a middleware that attaches an
   ``AuthContext`` to ``request["user"]`` or returns ``401``. The concrete
   authentication strategy is injected so unit tests can wire in a fake.
 * :func:`current_user` — small convenience used by handlers to fetch the
-  attached context without reaching into the aiohttp mapping.
+  attached context without reaching into the request mapping.
 
 The middleware never reads from the DB directly. It calls the
 :class:`AuthStrategy` it was constructed with; concrete strategies live
@@ -26,9 +26,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from aiohttp import web
+from wirehawk import web
 
 from .app_keys import media_signer_key
+from .http_server import segmented_path
 from .security import error_response
 
 if TYPE_CHECKING:
@@ -157,7 +158,7 @@ class AuthStrategy(Protocol):
     return into a ``401``.
     """
 
-    async def authenticate(self, request: web.Request) -> AuthContext | None: ...
+    async def authenticate(self, request: web.AsyncRequest) -> AuthContext | None: ...
 
 
 def sha256_token_hash(raw_token: str) -> str:
@@ -171,7 +172,7 @@ def require_auth(
     public_paths: tuple[str, ...] = _DEFAULT_PUBLIC_PATHS,
     public_path_patterns: tuple[str, ...] = _DEFAULT_PUBLIC_PATH_PATTERNS,
 ):
-    """Build an aiohttp middleware that gates handlers on authentication.
+    """Build a middleware that gates handlers on authentication.
 
     * ``strategy`` — the :class:`AuthStrategy` that resolves the request
       to an :class:`AuthContext` (or ``None``).
@@ -190,12 +191,14 @@ def require_auth(
             return True
         return any(p.search(path) for p in compiled_patterns)
 
-    @web.middleware
     async def middleware(
-        request: web.Request,
-        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+        request: web.AsyncRequest,
+        handler: Callable[[web.AsyncRequest], Awaitable[web.StreamResponse]],
     ) -> web.StreamResponse:
-        if _is_public(request.path):
+        # Public in both readings of an encoded slash: neither ``/api%2Fme``
+        # (one segment, no ``/api/`` path) nor ``/api/apps/x%2Fbundle%2Fy`` (an
+        # app id, no bundle) opens a path that needs a session.
+        if _is_public(request.path) and _is_public(segmented_path(request)):
             return await handler(request)
 
         ctx = await strategy.authenticate(request)
@@ -207,7 +210,7 @@ def require_auth(
     return middleware
 
 
-def current_user(request: web.Request) -> AuthContext:
+def current_user(request: web.AsyncRequest) -> AuthContext:
     """Return the :class:`AuthContext` attached by :func:`require_auth`.
 
     Raises :class:`RuntimeError` if called before the auth middleware has
@@ -222,7 +225,7 @@ def current_user(request: web.Request) -> AuthContext:
     return ctx
 
 
-def require_admin(request: web.Request) -> AuthContext:
+def require_admin(request: web.AsyncRequest) -> AuthContext:
     """Return the context, raising ``web.HTTPForbidden`` if not admin."""
     ctx = current_user(request)
     if not ctx.is_admin:
@@ -246,7 +249,7 @@ class BearerTokenStrategy:
     def __init__(self, user_repo) -> None:
         self._user_repo = user_repo
 
-    async def authenticate(self, request: web.Request) -> AuthContext | None:
+    async def authenticate(self, request: web.AsyncRequest) -> AuthContext | None:
         header = request.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
             # Also accept ``?token=`` for WebSocket upgrades — the ws.ts
@@ -296,7 +299,7 @@ class HaIngressStrategy:
     def __init__(self, user_repo) -> None:
         self._user_repo = user_repo
 
-    async def authenticate(self, request: web.Request) -> AuthContext | None:
+    async def authenticate(self, request: web.AsyncRequest) -> AuthContext | None:
         # Only trust ``X-Remote-User-Name`` when HA Core's ingress
         # proxy is in the path. ``X-Hass-Source: core.ingress`` is set
         # by direct assignment in ``homeassistant/components/hassio/
@@ -321,7 +324,7 @@ class ChainedStrategy:
     def __init__(self, *strategies: AuthStrategy) -> None:
         self._strategies = strategies
 
-    async def authenticate(self, request: web.Request) -> AuthContext | None:
+    async def authenticate(self, request: web.AsyncRequest) -> AuthContext | None:
         for s in self._strategies:
             ctx = await s.authenticate(request)
             if ctx is not None:
@@ -378,10 +381,17 @@ class SignedMediaStrategy:
     def __init__(self) -> None:
         self._compiled_patterns = tuple(re.compile(p) for p in _SIGNED_PATH_PATTERNS)
 
-    async def authenticate(self, request: web.Request) -> AuthContext | None:
-        if not any(p.match(request.path) for p in self._compiled_patterns):
+    async def authenticate(self, request: web.AsyncRequest) -> AuthContext | None:
+        # A media path in both readings of an encoded slash, as in
+        # :func:`require_auth`: ``/api/spaces/x%2Fcover`` routes to the space
+        # named ``x/cover``, so the signature of the cover of ``x`` must not
+        # open it.
+        if not all(
+            any(p.match(path) for p in self._compiled_patterns)
+            for path in (request.path, segmented_path(request))
+        ):
             return None
-        signer: MediaUrlSigner | None = request.app.get(media_signer_key)
+        signer: MediaUrlSigner | None = request.app.state.get(media_signer_key)
         if signer is None:
             return None
         exp = request.query.get("exp", "")

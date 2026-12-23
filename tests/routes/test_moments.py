@@ -44,15 +44,15 @@ async def test_create_text_moment_and_list(client):
         json={"content": "hello world"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["content"] == "hello world"
     assert body["author_user_id"] == client._uid
     assert body["origin_instance_id"]
 
     r = await client.get("/api/moments", headers=_auth(client._tok))
-    assert r.status == 200
-    items = await r.json()
+    assert r.status_code == 200
+    items = r.json()
     assert {m["id"] for m in items} == {body["id"]}
     # Inbox rows always include the engagement counts so the SPA can
     # render the Twitter-style chip row without follow-up fetches.
@@ -67,7 +67,7 @@ async def test_inbox_includes_aggregated_counts(client):
         json={"content": "hi"},
         headers=_auth(client._tok),
     )
-    moment_id = (await r.json())["id"]
+    moment_id = r.json()["id"]
     await client.put(
         f"/api/moments/{moment_id}/reaction",
         json={"emoji": "🔥"},
@@ -78,7 +78,7 @@ async def test_inbox_includes_aggregated_counts(client):
         json={"content": "yo", "parent_moment_id": moment_id},
         headers=_auth(client._tok),
     )
-    items = await (await client.get("/api/moments", headers=_auth(client._tok))).json()
+    items = (await client.get("/api/moments", headers=_auth(client._tok))).json()
     parent = next(m for m in items if m["id"] == moment_id)
     assert parent["reaction_count"] == 1
     assert parent["reply_count"] == 1
@@ -90,7 +90,7 @@ async def test_create_empty_rejected(client):
         json={"content": "  "},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_create_with_external_media_url_is_422(client):
@@ -104,8 +104,8 @@ async def test_create_with_external_media_url_is_422(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422, await r.text()
-    assert (await r.json())["error"]["code"] == "INVALID_MEDIA_URL"
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "INVALID_MEDIA_URL"
 
 
 async def test_rate_limit_429_within_window(client):
@@ -114,14 +114,14 @@ async def test_rate_limit_429_within_window(client):
         json={"content": "one"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.post(
         "/api/moments",
         json={"content": "two"},
         headers=_auth(client._tok),
     )
-    assert r.status == 429
-    body = await r.json()
+    assert r.status_code == 429
+    body = r.json()
     assert body["error"]["code"] == "MOMENT_RATE_LIMIT"
     # The 429 says when the next moment can go (decision 13).
     assert isinstance(body["error"]["next_allowed_at"], str)
@@ -130,16 +130,16 @@ async def test_rate_limit_429_within_window(client):
 async def test_limits_before_and_after_a_moment(client):
     """``GET /api/moments/limits`` tells the composer before writing."""
     r = await client.get("/api/moments/limits", headers=_auth(client._tok))
-    assert r.status == 200
-    assert await r.json() == {"next_allowed_at": None, "reach": 3, "reach_max": 5}
+    assert r.status_code == 200
+    assert r.json() == {"next_allowed_at": None, "reach": 3, "reach_max": 5}
     r = await client.post(
         "/api/moments", json={"content": "one"}, headers=_auth(client._tok)
     )
-    assert r.status == 201
-    created = (await r.json())["created_at"]
+    assert r.status_code == 201
+    created = r.json()["created_at"]
     r = await client.get("/api/moments/limits", headers=_auth(client._tok))
-    assert r.status == 200
-    nxt = (await r.json())["next_allowed_at"]
+    assert r.status_code == 200
+    nxt = r.json()["next_allowed_at"]
     assert datetime.fromisoformat(nxt) - datetime.fromisoformat(created) == timedelta(
         minutes=15
     )
@@ -147,31 +147,31 @@ async def test_limits_before_and_after_a_moment(client):
     r = await client.post(
         "/api/moments", json={"content": "two"}, headers=_auth(client._tok)
     )
-    assert r.status == 429
-    assert (await r.json())["error"]["next_allowed_at"] == nxt
+    assert r.status_code == 429
+    assert r.json()["error"]["next_allowed_at"] == nxt
 
 
 async def test_limits_ignore_replies(client):
     r = await client.post(
         "/api/moments", json={"content": "root"}, headers=_auth(client._tok)
     )
-    root_id = (await r.json())["id"]
+    root_id = r.json()["id"]
     # A reply is exempt: it doesn't move the next allowed time.
     r = await client.get("/api/moments/limits", headers=_auth(client._tok))
-    before = (await r.json())["next_allowed_at"]
+    before = r.json()["next_allowed_at"]
     r = await client.post(
         "/api/moments",
         json={"content": "reply", "parent_moment_id": root_id},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.get("/api/moments/limits", headers=_auth(client._tok))
-    assert (await r.json())["next_allowed_at"] == before
+    assert r.json()["next_allowed_at"] == before
 
 
 async def test_limits_require_login(client):
     r = await client.get("/api/moments/limits")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ── Reach (v_96) ─────────────────────────────────────────────────────────
@@ -179,8 +179,8 @@ async def test_limits_require_login(client):
 
 async def _limits(client, headers) -> dict:
     r = await client.get("/api/moments/limits", headers=headers)
-    assert r.status == 200
-    return await r.json()
+    assert r.status_code == 200
+    return r.json()
 
 
 async def test_limits_carry_the_callers_reach_within_the_household_max(client):
@@ -188,13 +188,13 @@ async def test_limits_carry_the_callers_reach_within_the_household_max(client):
     r = await client.patch(
         "/api/me", json={"preferences": {"moments": {"reach": 4}}}, headers=h
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert (await _limits(client, h))["reach"] == 4
     r = await client.put(
         "/api/admin/moments/reach-max", json={"reach_max": 2}, headers=h
     )
-    assert r.status == 200
-    assert await r.json() == {"reach_max": 2}
+    assert r.status_code == 200
+    assert r.json() == {"reach_max": 2}
     body = await _limits(client, h)
     assert (body["reach"], body["reach_max"]) == (2, 2)
 
@@ -205,20 +205,20 @@ async def test_reach_max_rejects_anything_but_1_to_5(client):
         r = await client.put(
             "/api/admin/moments/reach-max", json={"reach_max": bad}, headers=h
         )
-        assert r.status == 422, bad
+        assert r.status_code == 422, bad
     assert (await _limits(client, h))["reach_max"] == 5
 
 
 async def test_reach_max_rejects_a_body_that_is_not_an_object(client):
     h = _auth(client._tok)
-    # Raw bodies: aiohttp's ``json=None`` would send no body at all (a 400).
+    # Raw bodies: ``json=None`` would send no body at all.
     for bad in ("[]", "null", '"x"', '[{"reach_max": 2}]'):
         r = await client.put(
             "/api/admin/moments/reach-max",
-            data=bad,
+            content=bad,
             headers={**h, "Content-Type": "application/json"},
         )
-        assert r.status == 422, bad
+        assert r.status_code == 400, bad
     assert (await _limits(client, h))["reach_max"] == 5
 
 
@@ -227,10 +227,10 @@ async def test_only_an_admin_sets_the_reach_max(client):
     r = await client.put(
         "/api/admin/moments/reach-max", json={"reach_max": 1}, headers=eve
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _limits(client, eve))["reach_max"] == 5
     r = await client.put("/api/admin/moments/reach-max", json={"reach_max": 1})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_a_moment_says_how_far_it_went(client):
@@ -239,18 +239,18 @@ async def test_a_moment_says_how_far_it_went(client):
         "/api/me", json={"preferences": {"moments": {"reach": 2}}}, headers=h
     )
     r = await client.post("/api/moments", json={"content": "near"}, headers=h)
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["reach"] == 2
-    items = await (await client.get("/api/moments", headers=h)).json()
+    items = (await client.get("/api/moments", headers=h)).json()
     assert items[0]["reach"] == 2
-    detail = await (await client.get(f"/api/moments/{body['id']}", headers=h)).json()
+    detail = (await client.get(f"/api/moments/{body['id']}", headers=h)).json()
     assert detail["moment"]["reach"] == 2
 
 
 async def test_a_row_without_a_reach_reads_as_3(client):
     await _own_row(client, "m-old", client._uid, age_days=0.1)
-    items = await (await client.get("/api/moments", headers=_auth(client._tok))).json()
+    items = (await client.get("/api/moments", headers=_auth(client._tok))).json()
     assert [m["reach"] for m in items if m["id"] == "m-old"] == [3]
 
 
@@ -265,7 +265,7 @@ async def test_video_over_15s_rejected(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_moment_media_url_is_signed_in_responses(client):
@@ -282,8 +282,8 @@ async def test_moment_media_url_is_signed_in_responses(client):
         },
         headers=_auth(client._tok),
     )
-    assert create.status == 201
-    create_body = await create.json()
+    assert create.status_code == 201
+    create_body = create.json()
     moment_id = create_body["id"]
     assert create_body["media_url"].startswith("/api/media/sunset.webp?"), create_body[
         "media_url"
@@ -291,11 +291,11 @@ async def test_moment_media_url_is_signed_in_responses(client):
     assert "exp=" in create_body["media_url"]
     assert "sig=" in create_body["media_url"]
 
-    inbox = await (await client.get("/api/moments", headers=_auth(client._tok))).json()
+    inbox = (await client.get("/api/moments", headers=_auth(client._tok))).json()
     found = next(m for m in inbox if m["id"] == moment_id)
     assert found["media_url"].startswith("/api/media/sunset.webp?"), found["media_url"]
 
-    detail = await (
+    detail = (
         await client.get(f"/api/moments/{moment_id}", headers=_auth(client._tok))
     ).json()
     assert detail["moment"]["media_url"].startswith("/api/media/sunset.webp?")
@@ -315,8 +315,8 @@ async def test_moment_create_strips_inbound_signature_query(client):
         },
         headers=_auth(client._tok),
     )
-    assert resp.status == 201
-    out_url = (await resp.json())["media_url"]
+    assert resp.status_code == 201
+    out_url = resp.json()["media_url"]
     base = out_url.split("?", 1)[0]
     assert base == "/api/media/sunset.webp"
     # Exactly one ``?`` — the server signed afresh, didn't concatenate.
@@ -332,15 +332,15 @@ async def test_reply_skips_rate_limit(client):
         json={"content": "root"},
         headers=_auth(client._tok),
     )
-    parent_id = (await r.json())["id"]
+    parent_id = r.json()["id"]
     # Replying again is fine even within the 15-min window.
     r = await client.post(
         "/api/moments",
         json={"content": "self-reply", "parent_moment_id": parent_id},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    assert (await r.json())["parent_moment_id"] == parent_id
+    assert r.status_code == 201
+    assert r.json()["parent_moment_id"] == parent_id
 
 
 async def test_detail_includes_replies_and_reactions(client):
@@ -349,7 +349,7 @@ async def test_detail_includes_replies_and_reactions(client):
         json={"content": "root"},
         headers=_auth(client._tok),
     )
-    parent_id = (await r.json())["id"]
+    parent_id = r.json()["id"]
     await client.post(
         "/api/moments",
         json={"content": "r", "parent_moment_id": parent_id},
@@ -364,8 +364,8 @@ async def test_detail_includes_replies_and_reactions(client):
         f"/api/moments/{parent_id}",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["moment"]["id"] == parent_id
     assert len(body["replies"]) == 1
     assert [rx["emoji"] for rx in body["reactions"]] == ["🔥"]
@@ -386,16 +386,16 @@ async def test_blocked_authors_hidden_from_inbox(client):
         ("m-bob", "uid-bob", "from bob", "self"),
     )
     r = await client.get("/api/moments", headers=_auth(client._tok))
-    assert any(m["author_user_id"] == "uid-bob" for m in await r.json())
+    assert any(m["author_user_id"] == "uid-bob" for m in r.json())
     # Block bob → his moment disappears.
     r = await client.post(
         "/api/blocks",
         json={"user_id": "uid-bob"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.get("/api/moments", headers=_auth(client._tok))
-    assert not any(m["author_user_id"] == "uid-bob" for m in await r.json())
+    assert not any(m["author_user_id"] == "uid-bob" for m in r.json())
 
 
 # ── Report ───────────────────────────────────────────────────────────────
@@ -407,7 +407,7 @@ async def test_report_moment_creates_pending_row(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    moment_id = (await r.json())["id"]
+    moment_id = r.json()["id"]
     # The reporter must not be the same as the report's only filer (no
     # self-report duplicates), so seed a second reporter via a fresh user.
     await _seed_target(client, user_id="uid-bob", username="bob")
@@ -416,8 +416,8 @@ async def test_report_moment_creates_pending_row(client):
         json={"category": "spam", "notes": "promotion"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["status"] == "pending"
 
 
@@ -431,16 +431,16 @@ async def test_follow_unfollow_round_trip(client):
         json={"user_id": "uid-bob"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.get("/api/moments/follows", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert [f["user_id"] for f in body["follows"]] == ["uid-bob"]
     r = await client.delete(
         "/api/moments/follows/uid-bob",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await (
+    assert r.status_code == 200
+    body = (
         await client.get(
             "/api/moments/follows",
             headers=_auth(client._tok),
@@ -451,8 +451,8 @@ async def test_follow_unfollow_round_trip(client):
 
 async def _follows_by_id(client) -> dict[str, dict]:
     r = await client.get("/api/moments/follows", headers=_auth(client._tok))
-    assert r.status == 200
-    return {f["user_id"]: f for f in (await r.json())["follows"]}
+    assert r.status_code == 200
+    return {f["user_id"]: f for f in r.json()["follows"]}
 
 
 async def _follow(client, user_id: str) -> None:
@@ -461,7 +461,7 @@ async def _follow(client, user_id: str) -> None:
         json={"user_id": user_id},
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 async def test_follows_name_local_remote_and_unknown_people(client):
@@ -495,7 +495,7 @@ async def test_follows_name_local_remote_and_unknown_people(client):
         json={"alias": "Brother"},
         headers=_auth(client._tok),
     )
-    assert put.status in (200, 201), await put.text()
+    assert put.status_code in (200, 201), put.text
     for uid in ("uid-bob", "ru-amaka", "ru-forgotten"):
         await _follow(client, uid)
 
@@ -526,7 +526,7 @@ async def test_follow_self_rejected(client):
         json={"user_id": client._uid},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_archive_returns_visible_moments(client):
@@ -536,8 +536,8 @@ async def test_archive_returns_visible_moments(client):
         headers=_auth(client._tok),
     )
     r = await client.get("/api/moments/archive", headers=_auth(client._tok))
-    assert r.status == 200
-    items = await r.json()
+    assert r.status_code == 200
+    items = r.json()
     assert len(items) == 1
 
 
@@ -563,8 +563,8 @@ async def test_archive_filters_by_tag(client):
         "/api/moments/archive?tag=outdoors",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    items = await r.json()
+    assert r.status_code == 200
+    items = r.json()
     assert {m["content"] for m in items} == {"hike day #outdoors"}
 
 
@@ -575,8 +575,8 @@ async def test_hashtags_endpoint_returns_aggregates(client):
         headers=_auth(client._tok),
     )
     r = await client.get("/api/moments/hashtags", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     tags = {row["tag"]: row["count"] for row in body["hashtags"]}
     assert tags == {"alpha": 1, "beta": 1}
 
@@ -587,7 +587,7 @@ async def test_reaction_clear_returns_null(client):
         json={"content": "rx"},
         headers=_auth(client._tok),
     )
-    moment_id = (await r.json())["id"]
+    moment_id = r.json()["id"]
     await client.put(
         f"/api/moments/{moment_id}/reaction",
         json={"emoji": "🔥"},
@@ -597,8 +597,8 @@ async def test_reaction_clear_returns_null(client):
         f"/api/moments/{moment_id}/reaction",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json()) == {"moment_id": moment_id, "emoji": None}
+    assert r.status_code == 200
+    assert r.json() == {"moment_id": moment_id, "emoji": None}
 
 
 async def test_reaction_empty_emoji_rejected(client):
@@ -607,13 +607,13 @@ async def test_reaction_empty_emoji_rejected(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    moment_id = (await r.json())["id"]
+    moment_id = r.json()["id"]
     r = await client.put(
         f"/api/moments/{moment_id}/reaction",
         json={"emoji": "  "},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 @pytest.mark.parametrize("emoji", ["hello", "👏👏", "🔥" * 9])
@@ -623,14 +623,14 @@ async def test_reaction_is_one_emoji_of_at_most_32_bytes(client, emoji):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    moment_id = (await r.json())["id"]
+    moment_id = r.json()["id"]
     r = await client.put(
         f"/api/moments/{moment_id}/reaction",
         json={"emoji": emoji},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "INVALID_REACTION"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "INVALID_REACTION"
 
 
 async def test_every_moment_says_where_a_reaction_reaches(client):
@@ -640,11 +640,11 @@ async def test_every_moment_says_where_a_reaction_reaches(client):
         json={"content": "reach"},
         headers=_auth(client._tok),
     )
-    moment_id = (await r.json())["id"]
+    moment_id = r.json()["id"]
     r = await client.get(f"/api/moments/{moment_id}", headers=_auth(client._tok))
-    assert (await r.json())["moment"]["reactions_reach"] == "author"
+    assert r.json()["moment"]["reactions_reach"] == "author"
     r = await client.get("/api/moments/archive?scope=own", headers=_auth(client._tok))
-    assert all(m["reactions_reach"] == "author" for m in await r.json())
+    assert all(m["reactions_reach"] == "author" for m in r.json())
 
 
 async def test_every_moment_carries_its_reaction_counts_and_mine(client):
@@ -654,21 +654,21 @@ async def test_every_moment_carries_its_reaction_counts_and_mine(client):
     r = await client.post(
         "/api/moments", json={"content": "counts"}, headers=_auth(client._tok)
     )
-    moment_id = (await r.json())["id"]
+    moment_id = r.json()["id"]
     r = await client.put(
         f"/api/moments/{moment_id}/reaction",
         json={"emoji": "🔥"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(f"/api/moments/{moment_id}", headers=_auth(client._tok))
-    m = (await r.json())["moment"]
+    m = r.json()["moment"]
     assert m["reaction_count"] == 1
     assert m["reaction_counts"] == {"🔥": 1}
     assert m["my_reaction"] == "🔥"
     assert m["reaction_totals_at"] is None
     r = await client.get("/api/moments", headers=_auth(client._tok))
-    [item] = [x for x in await r.json() if x["id"] == moment_id]
+    [item] = [x for x in r.json() if x["id"] == moment_id]
     assert item["reaction_counts"] == {"🔥": 1} and item["my_reaction"] == "🔥"
 
 
@@ -684,8 +684,8 @@ async def test_totals_are_not_shown_where_reactions_stay_here(client):
         ('{"rev":1,"counts":{"🔥":9},"total":9}',),
     )
     r = await client.get("/api/moments/m-far", headers=_auth(client._tok))
-    assert r.status == 200, await r.text()
-    m = (await r.json())["moment"]
+    assert r.status_code == 200, r.text
+    m = r.json()["moment"]
     assert m["reactions_reach"] == "household"
     assert (m["reaction_count"], m["reaction_counts"]) == (0, {})
     assert m["reaction_totals_at"] is None
@@ -697,27 +697,27 @@ async def test_delete_moment_round_trip(client):
         json={"content": "byes"},
         headers=_auth(client._tok),
     )
-    moment_id = (await r.json())["id"]
+    moment_id = r.json()["id"]
     r = await client.delete(
         f"/api/moments/{moment_id}",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(
         f"/api/moments/{moment_id}",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_endpoints_require_auth(client):
     for path in ["/api/moments", "/api/moments/archive", "/api/moments/follows"]:
         r = await client.get(path)
-        assert r.status == 401, path
+        assert r.status_code == 401, path
     r = await client.post("/api/moments", json={"content": "x"})
-    assert r.status == 401
+    assert r.status_code == 401
     r = await client.post("/api/moments/follows", json={"user_id": "uid-bob"})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_create_missing_user_id_on_follow(client):
@@ -726,7 +726,7 @@ async def test_create_missing_user_id_on_follow(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_report_missing_category_rejected(client):
@@ -735,13 +735,13 @@ async def test_report_missing_category_rejected(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    moment_id = (await r.json())["id"]
+    moment_id = r.json()["id"]
     r = await client.post(
         f"/api/moments/{moment_id}/report",
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ── Video media_status ─────────────────────────────────────────────────────
@@ -770,8 +770,8 @@ async def _create_video_moment(client) -> tuple[str, str]:
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    moment_id = (await r.json())["id"]
+    assert r.status_code == 201
+    moment_id = r.json()["id"]
     await client.app[media_transcode_repo_key].enqueue(
         output_filename=fn,
         source_path="/tmp/src.bin",
@@ -783,8 +783,8 @@ async def _create_video_moment(client) -> tuple[str, str]:
 
 async def _inbox(client) -> list[dict]:
     r = await client.get("/api/moments", headers=_auth(client._tok))
-    assert r.status == 200
-    return await r.json()
+    assert r.status_code == 200
+    return r.json()
 
 
 async def test_moment_video_media_status_processing(client):
@@ -824,7 +824,7 @@ async def test_moment_text_has_no_processing_status(client):
         json={"content": "plain text", "parent_moment_id": parent_id},
         headers=_auth(client._tok),
     )
-    text_id = (await r.json())["id"]
+    text_id = r.json()["id"]
     m = next(x for x in await _inbox(client) if x["id"] == text_id)
     assert m["media_type"] is None
     assert m.get("media_status") != "processing"
@@ -836,8 +836,8 @@ async def test_moment_archive_video_media_status(client):
     moment_id, fn = await _create_video_moment(client)
     await client.app[media_transcode_repo_key].mark_processing(fn)
     r = await client.get("/api/moments/archive", headers=_auth(client._tok))
-    assert r.status == 200
-    m = next(x for x in await r.json() if x["id"] == moment_id)
+    assert r.status_code == 200
+    m = next(x for x in r.json() if x["id"] == moment_id)
     assert m["media_status"] == "processing"
 
 
@@ -847,8 +847,8 @@ async def test_moment_detail_video_media_status(client):
     moment_id, fn = await _create_video_moment(client)
     await client.app[media_transcode_repo_key].mark_processing(fn)
     r = await client.get(f"/api/moments/{moment_id}", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["moment"]["media_status"] == "processing"
 
 
@@ -870,7 +870,7 @@ async def test_moment_text_has_no_poster(client):
         json={"content": "plain text", "parent_moment_id": parent_id},
         headers=_auth(client._tok),
     )
-    text_id = (await r.json())["id"]
+    text_id = r.json()["id"]
     m = next(x for x in await _inbox(client) if x["id"] == text_id)
     assert "media_thumbnail_url" not in m
 
@@ -878,7 +878,7 @@ async def test_moment_text_has_no_poster(client):
 async def test_moment_detail_video_has_signed_poster(client):
     moment_id, _fn = await _create_video_moment(client)
     r = await client.get(f"/api/moments/{moment_id}", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     poster = body["moment"]["media_thumbnail_url"]
     assert poster.split("?", 1)[0] == "api/media/momvid00000000000000000000000.webp"
     assert "exp=" in poster and "sig=" in poster
@@ -934,8 +934,8 @@ async def test_moments_name_remote_and_unknown_authors(client):
 
     for path in ("/api/moments", "/api/moments/archive"):
         r = await client.get(path, headers=_auth(client._tok))
-        assert r.status == 200
-        rows = {m["id"]: m for m in await r.json()}
+        assert r.status_code == 200
+        rows = {m["id"]: m for m in r.json()}
         amaka = rows["m-amaka"]["author"]
         assert amaka["display_name"] == "Amaka Okafor"
         assert amaka["household"] == "Okafor family"
@@ -957,10 +957,10 @@ async def test_moment_detail_names_author_and_reply_authors(client):
         json={"content": "nice", "parent_moment_id": "m-amaka"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.get("/api/moments/m-amaka", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["moment"]["author"]["display_name"] == "Amaka Okafor"
     assert "sig=" in body["moment"]["author"]["picture_url"]
     [reply] = body["replies"]
@@ -985,11 +985,11 @@ async def test_moment_reply_across_a_guardian_block_is_hidden(client):
     r = await client.post(
         "/api/moments", json={"content": "root"}, headers=_auth(client._tok)
     )
-    root = (await r.json())["id"]
+    root = r.json()["id"]
     await _seed_moment(client, "m-kid", "uid-kid", parent=root)
 
     r = await client.get(f"/api/moments/{root}", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["replies"] == []
     assert body["moment"]["reply_count"] == 0
     [row] = [m for m in await _inbox(client) if m["id"] == root]
@@ -1017,7 +1017,7 @@ async def test_a_reply_by_someone_you_blocked_is_not_in_your_thread(client):
     r = await client.post(
         "/api/moments", json={"content": "root"}, headers=_auth(client._tok)
     )
-    root = (await r.json())["id"]
+    root = r.json()["id"]
     await _seed_moment(client, "m-bob-reply", bob_uid, parent=root)
     await client._db.enqueue(
         "INSERT INTO user_blocks(blocker_user_id, blocked_user_id) VALUES(?,?)",
@@ -1025,7 +1025,7 @@ async def test_a_reply_by_someone_you_blocked_is_not_in_your_thread(client):
     )
 
     r = await client.get(f"/api/moments/{root}", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["replies"] == []
     assert body["moment"]["reply_count"] == 0
     [row] = [m for m in await _inbox(client) if m["id"] == root]
@@ -1033,7 +1033,7 @@ async def test_a_reply_by_someone_you_blocked_is_not_in_your_thread(client):
 
     # Bob, who blocked nobody, still sees his reply.
     r = await client.get(f"/api/moments/{root}", headers=bob)
-    body = await r.json()
+    body = r.json()
     assert [m["id"] for m in body["replies"]] == ["m-bob-reply"]
     assert body["moment"]["reply_count"] == 1
 
@@ -1053,11 +1053,11 @@ async def test_moment_federation_payload_carries_no_names(client, monkeypatch):
     r = await client.post(
         "/api/moments", json={"content": "hello"}, headers=_auth(client._tok)
     )
-    assert r.status == 201
-    moment_id = (await r.json())["id"]
+    assert r.status_code == 201
+    moment_id = r.json()["id"]
     # Reading it back named adds nothing to what went out.
     inbox = await client.get("/api/moments", headers=_auth(client._tok))
-    assert any(m["id"] == moment_id and m["author"] for m in await inbox.json())
+    assert any(m["id"] == moment_id and m["author"] for m in inbox.json())
 
     created = [s for s in sent if s["type"] == FederationEventType.MOMENT_CREATED]
     assert [s["to"] for s in created] == ["peer-o"]
@@ -1120,8 +1120,8 @@ async def test_gfs_moment_names_its_author_with_bio_and_picture(client):
     await _seed_gfs_follow(client)
     for path in ("/api/moments", "/api/moments/archive", "/api/moments/m-gfs"):
         r = await client.get(path, headers=_auth(client._tok))
-        assert r.status == 200
-        body = await r.json()
+        assert r.status_code == 200
+        body = r.json()
         row = (
             body["moment"]
             if "moment" in body
@@ -1141,7 +1141,7 @@ async def test_gfs_author_without_a_name_is_never_shown_as_an_id(client):
     await _seed_gfs_follow(client, display_name="u-gfs-noor", bio=None, digest=None)
     await client._db.enqueue("UPDATE moment_public_follows SET followed_username=''")
     r = await client.get("/api/moments", headers=_auth(client._tok))
-    [row] = [m for m in await r.json() if m["id"] == "m-gfs"]
+    [row] = [m for m in r.json() if m["id"] == "m-gfs"]
     assert row["author"]["display_name"] is None
     assert row["author"]["picture_url"] is None
     assert "bio" not in row["author"]
@@ -1151,7 +1151,7 @@ async def test_household_moments_carry_no_bio(client):
     await _remote_amaka(client)
     await _seed_moment(client, "m-amaka", "ru-amaka")
     r = await client.get("/api/moments", headers=_auth(client._tok))
-    [row] = [m for m in await r.json() if m["id"] == "m-amaka"]
+    [row] = [m for m in r.json() if m["id"] == "m-amaka"]
     assert "bio" not in row["author"]
 
 
@@ -1185,12 +1185,12 @@ async def _moment_row(
 
 async def _unknown_404(client) -> tuple[int, dict]:
     r = await client.get("/api/moments/m-never-existed", headers=_auth(client._tok))
-    return r.status, await r.json()
+    return r.status_code, r.json()
 
 
 async def _get(client, moment_id: str) -> tuple[int, dict]:
     r = await client.get(f"/api/moments/{moment_id}", headers=_auth(client._tok))
-    return r.status, await r.json()
+    return r.status_code, r.json()
 
 
 async def test_a_readable_moment_opens(client):
@@ -1259,7 +1259,7 @@ async def test_trending_tag_counts_match_the_tag_view(client):
         ('{"moments": {"max_hops": 1}}', client._uid),
     )
     r = await client.post("/api/moments", json={"content": "#herbst walk"}, headers=h)
-    root_id = (await r.json())["id"]
+    root_id = r.json()["id"]
     await client.post(
         "/api/moments",
         json={"content": "#herbst yes", "parent_moment_id": root_id},
@@ -1270,11 +1270,11 @@ async def test_trending_tag_counts_match_the_tag_view(client):
         "INSERT INTO moment_hashtags(moment_id, tag) VALUES('m-far', 'herbst')"
     )
     r = await client.get("/api/moments/hashtags", headers=h)
-    counts = {row["tag"]: row["count"] for row in (await r.json())["hashtags"]}
+    counts = {row["tag"]: row["count"] for row in r.json()["hashtags"]}
     r = await client.get(
         "/api/moments", params={"top_level": "1", "tag": "herbst"}, headers=h
     )
-    assert counts == {"herbst": len(await r.json())} == {"herbst": 1}
+    assert counts == {"herbst": len(r.json())} == {"herbst": 1}
 
 
 async def test_every_moment_action_for_a_non_reader_is_the_same_404(client):
@@ -1293,8 +1293,8 @@ async def test_every_moment_action_for_a_non_reader_is_the_same_404(client):
         ("POST", "/api/moments", {"content": "re", "parent_moment_id": "m-hidden"}),
     ):
         r = await client.request(method, path, json=body, headers=h)
-        assert r.status == 404, (method, path)
-        assert await r.json() == expected
+        assert r.status_code == 404, (method, path)
+        assert r.json() == expected
     row = await client._db.fetchone(
         "SELECT COUNT(*) AS n FROM moment_reactions WHERE moment_id='m-hidden'"
     )
@@ -1325,9 +1325,9 @@ async def test_a_member_deletes_only_what_they_can_read_and_wrote(client):
     eve = _auth("eve-tok")
     expected = (await _unknown_404(client))[1]
     r = await client.delete("/api/moments/m-bob", headers=eve)
-    assert r.status == 404 and await r.json() == expected
-    assert (await client.delete("/api/moments/m-admin", headers=eve)).status == 403
-    assert (await client.delete("/api/moments/m-eve", headers=eve)).status == 200
+    assert r.status_code == 404 and r.json() == expected
+    assert (await client.delete("/api/moments/m-admin", headers=eve)).status_code == 403
+    assert (await client.delete("/api/moments/m-eve", headers=eve)).status_code == 200
 
 
 # ── A reply never goes further than the moment it answers ───────────────
@@ -1337,18 +1337,18 @@ async def test_a_reply_to_a_household_moment_is_stored_not_public(client):
     r = await client.post(
         "/api/moments", json={"content": "household only"}, headers=_auth(client._tok)
     )
-    root_id = (await r.json())["id"]
+    root_id = r.json()["id"]
     # A stale composer that pre-ticks "share publicly" on the reply.
     r = await client.post(
         "/api/moments",
         json={"content": "reply", "parent_moment_id": root_id, "is_public": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    reply = await r.json()
+    assert r.status_code == 201
+    reply = r.json()
     assert reply["is_public"] is False
     r = await client.get(f"/api/moments/{reply['id']}", headers=_auth(client._tok))
-    assert (await r.json())["moment"]["is_public"] is False
+    assert r.json()["moment"]["is_public"] is False
 
 
 async def test_a_reply_to_a_public_moment_may_be_public(client):
@@ -1357,15 +1357,15 @@ async def test_a_reply_to_a_public_moment_may_be_public(client):
         json={"content": "public root", "is_public": True},
         headers=_auth(client._tok),
     )
-    root = await r.json()
+    root = r.json()
     assert root["is_public"] is True
     r = await client.post(
         "/api/moments",
         json={"content": "reply", "parent_moment_id": root["id"], "is_public": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    assert (await r.json())["is_public"] is True
+    assert r.status_code == 201
+    assert r.json()["is_public"] is True
 
 
 # ── Protected accounts never see GFS-delivered moments (§CP.R) ──────────
@@ -1417,8 +1417,8 @@ async def _kid_and_gfs_moment(client) -> dict:
 
 async def _ids(client, path, headers) -> set[str]:
     r = await client.get(path, headers=headers)
-    assert r.status == 200
-    return {m["id"] for m in await r.json()}
+    assert r.status_code == 200
+    return {m["id"] for m in r.json()}
 
 
 async def test_a_protected_member_never_sees_a_gfs_moment(client):
@@ -1431,23 +1431,25 @@ async def test_a_protected_member_never_sees_a_gfs_moment(client):
     # Detail: the unknown-id 404, byte for byte.
     r = await client.get("/api/moments/m-gfs", headers=h["kid"])
     unknown = await client.get("/api/moments/m-never", headers=h["kid"])
-    assert r.status == 404 and await r.json() == await unknown.json()
-    assert (await client.get("/api/moments/m-gfs", headers=h["adult"])).status == 200
+    assert r.status_code == 404 and r.json() == unknown.json()
+    assert (
+        await client.get("/api/moments/m-gfs", headers=h["adult"])
+    ).status_code == 200
     # Replies inside a household moment: the GFS reply is left out.
     r = await client.get("/api/moments/m-house", headers=h["kid"])
-    assert [x["id"] for x in (await r.json())["replies"]] == []
+    assert [x["id"] for x in r.json()["replies"]] == []
     r = await client.get("/api/moments/m-house", headers=h["adult"])
-    assert [x["id"] for x in (await r.json())["replies"]] == ["m-gfs-reply"]
+    assert [x["id"] for x in r.json()["replies"]] == ["m-gfs-reply"]
     # Counts: the trending tags leave the GFS moment out.
     r = await client.get("/api/moments/hashtags", headers=h["kid"])
-    assert {t["tag"] for t in (await r.json())["hashtags"]} == {"pasta"}
+    assert {t["tag"] for t in r.json()["hashtags"]} == {"pasta"}
     r = await client.get("/api/moments/hashtags", headers=h["adult"])
-    assert {t["tag"] for t in (await r.json())["hashtags"]} == {"pasta", "bees"}
+    assert {t["tag"] for t in r.json()["hashtags"]} == {"pasta", "bees"}
     # Acting on it is the same 404.
     r = await client.put(
         "/api/moments/m-gfs/reaction", json={"emoji": "❤️"}, headers=h["kid"]
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ── Your own archive (decision 6a) ─────────────────────────────────────
@@ -1506,10 +1508,10 @@ async def test_archive_scope_own_lists_your_moments_newest_first(client):
         json={"content": "re", "parent_moment_id": "m-bob"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.get("/api/moments/archive?scope=own", headers=_auth(client._tok))
-    assert r.status == 200
-    items = await r.json()
+    assert r.status_code == 200
+    items = r.json()
     # Top-level moments and replies, written here, live or expired.
     assert [m["content"] for m in items] == ["re", "text m-new", "text m-old"]
     assert items[0]["parent_moment_id"] == "m-bob"
@@ -1518,7 +1520,7 @@ async def test_archive_scope_own_lists_your_moments_newest_first(client):
     assert (old["reaction_count"], old["reply_count"]) == (0, 0)
     # Without scope: the inbox window as before (no expired moment).
     r = await client.get("/api/moments/archive", headers=_auth(client._tok))
-    ids = {m["id"] for m in await r.json()}
+    ids = {m["id"] for m in r.json()}
     assert "m-old" not in ids and "m-bob" in ids
 
 
@@ -1527,19 +1529,19 @@ async def test_archive_scope_own_pages_with_before(client):
         await _own_row(client, f"m-{i}", client._uid, age_days=i + 0.5)
     h = _auth(client._tok)
     r = await client.get("/api/moments/archive?scope=own&limit=2", headers=h)
-    first = await r.json()
+    first = r.json()
     assert [m["id"] for m in first] == ["m-0", "m-1"]
     r = await client.get(
         "/api/moments/archive",
         params={"scope": "own", "limit": "2", "before": first[-1]["created_at"]},
         headers=h,
     )
-    assert [m["id"] for m in await r.json()] == ["m-2", "m-3"]
+    assert [m["id"] for m in r.json()] == ["m-2", "m-3"]
 
 
 async def test_archive_scope_rejects_an_unknown_scope(client):
     r = await client.get("/api/moments/archive?scope=all", headers=_auth(client._tok))
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_archive_scope_own_is_only_yours(client):
@@ -1548,12 +1550,12 @@ async def test_archive_scope_own_is_only_yours(client):
     eve = await _eve(client)
     await _own_row(client, "m-mine", client._uid, age_days=20)
     r = await client.get("/api/moments/archive?scope=own", headers=eve)
-    assert await r.json() == []
+    assert r.json() == []
     assert (await _get(client, "m-mine"))[0] == 200
     r = await client.get("/api/moments/m-mine", headers=eve)
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.get("/api/moments/archive?scope=own")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_no_reply_to_an_archived_moment_is_422(client):
@@ -1563,7 +1565,7 @@ async def test_no_reply_to_an_archived_moment_is_422(client):
         json={"content": "late", "parent_moment_id": "m-mine"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_archive_usage_and_the_admin_cap(client):
@@ -1573,20 +1575,20 @@ async def test_archive_usage_and_the_admin_cap(client):
     await _own_row(client, "m-pic", client._uid, age_days=20, media="a.webp")
     h = _auth(client._tok)
     r = await client.get("/api/moments/archive/usage", headers=h)
-    assert r.status == 200
-    assert await r.json() == {"used_bytes": 1234, "cap_bytes": 2 * 1024**3}
+    assert r.status_code == 200
+    assert r.json() == {"used_bytes": 1234, "cap_bytes": 2 * 1024**3}
 
     r = await client.put(
         "/api/admin/moments/archive-cap", json={"cap_bytes": 0}, headers=h
     )
-    assert r.status == 200 and await r.json() == {"cap_bytes": 0}
+    assert r.status_code == 200 and r.json() == {"cap_bytes": 0}
     r = await client.get("/api/moments/archive/usage", headers=h)
-    assert (await r.json())["cap_bytes"] == 0
+    assert r.json()["cap_bytes"] == 0
     for bad in (-5, "1", None, 1.5, True):
         r = await client.put(
             "/api/admin/moments/archive-cap", json={"cap_bytes": bad}, headers=h
         )
-        assert r.status == 422, bad
+        assert r.status_code == 422, bad
 
 
 async def test_archive_cap_rejects_a_body_that_is_not_an_object(client):
@@ -1594,10 +1596,10 @@ async def test_archive_cap_rejects_a_body_that_is_not_an_object(client):
     for bad in ("[]", "null", '"x"', '[{"cap_bytes": 10}]'):
         r = await client.put(
             "/api/admin/moments/archive-cap",
-            data=bad,
+            content=bad,
             headers={**h, "Content-Type": "application/json"},
         )
-        assert r.status == 422, bad
+        assert r.status_code == 400, bad
 
 
 async def test_only_an_admin_sets_the_archive_cap(client):
@@ -1605,9 +1607,11 @@ async def test_only_an_admin_sets_the_archive_cap(client):
     r = await client.put(
         "/api/admin/moments/archive-cap", json={"cap_bytes": 10}, headers=eve
     )
-    assert r.status == 403
-    assert (await client.get("/api/moments/archive/usage", headers=eve)).status == 200
-    assert (await client.get("/api/moments/archive/usage")).status == 401
+    assert r.status_code == 403
+    assert (
+        await client.get("/api/moments/archive/usage", headers=eve)
+    ).status_code == 200
+    assert (await client.get("/api/moments/archive/usage")).status_code == 401
 
 
 # ── Saves (decision 6b) ─────────────────────────────────────────────────
@@ -1644,23 +1648,23 @@ async def test_save_and_unsave_a_moment(client):
     await _mesh_row(client, "m-1")
     h = _auth(client._tok)
     r = await client.get("/api/moments", headers=h)
-    [row] = [m for m in await r.json() if m["id"] == "m-1"]
+    [row] = [m for m in r.json() if m["id"] == "m-1"]
     assert (row["saved_by_me"], row["can_save"]) == (False, True)
 
     r = await client.put("/api/moments/m-1/save", headers=h)
-    assert r.status == 200
-    assert await r.json() == {"moment_id": "m-1", "saved": True}
+    assert r.status_code == 200
+    assert r.json() == {"moment_id": "m-1", "saved": True}
     r = await client.put("/api/moments/m-1/save", headers=h)  # idempotent
-    assert r.status == 200
+    assert r.status_code == 200
 
     _, body = await _get(client, "m-1")
     assert (body["moment"]["saved_by_me"], body["moment"]["can_save"]) == (True, True)
 
     r = await client.delete("/api/moments/m-1/save", headers=h)
-    assert r.status == 200
-    assert await r.json() == {"moment_id": "m-1", "saved": False}
+    assert r.status_code == 200
+    assert r.json() == {"moment_id": "m-1", "saved": False}
     r = await client.delete("/api/moments/m-1/save", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
     _, body = await _get(client, "m-1")
     assert body["moment"]["saved_by_me"] is False
 
@@ -1668,8 +1672,8 @@ async def test_save_and_unsave_a_moment(client):
 async def test_saving_your_own_moment_is_422(client):
     await _own_row(client, "m-mine", client._uid, age_days=0.1)
     r = await client.put("/api/moments/m-mine/save", headers=_auth(client._tok))
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "OWN_MOMENT"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "OWN_MOMENT"
     _, body = await _get(client, "m-mine")
     assert body["moment"]["can_save"] is False
 
@@ -1682,8 +1686,8 @@ async def test_save_is_422_where_a_delete_could_not_reach_the_copy(client):
     h = _auth(client._tok)
     for mid in ("m-old-peer", "m-fof"):
         r = await client.put(f"/api/moments/{mid}/save", headers=h)
-        assert r.status == 422, mid
-        assert (await r.json())["error"]["code"] == "SAVE_UNAVAILABLE"
+        assert r.status_code == 422, mid
+        assert r.json()["error"]["code"] == "SAVE_UNAVAILABLE"
         _, body = await _get(client, mid)
         assert body["moment"]["can_save"] is False
 
@@ -1696,10 +1700,10 @@ async def test_save_of_an_unreadable_moment_is_the_unknown_id_404(client):
         (client._uid, "ru-amaka"),
     )
     r = await client.put("/api/moments/m-hidden/save", headers=_auth(client._tok))
-    assert r.status == 404
-    assert await r.json() == (await _unknown_404(client))[1]
-    assert (await client.put("/api/moments/m-1/save")).status == 401
-    assert (await client.delete("/api/moments/m-1/save")).status == 401
+    assert r.status_code == 404
+    assert r.json() == (await _unknown_404(client))[1]
+    assert (await client.put("/api/moments/m-1/save")).status_code == 401
+    assert (await client.delete("/api/moments/m-1/save")).status_code == 401
 
 
 async def test_archive_scope_saved_lists_your_saves_newest_first(client):
@@ -1709,15 +1713,17 @@ async def test_archive_scope_saved_lists_your_saves_newest_first(client):
     for i in range(3):
         await _mesh_row(client, f"m-{i}", age_hours=i + 1)
     for mid in ("m-2", "m-0", "m-1"):
-        assert (await client.put(f"/api/moments/{mid}/save", headers=h)).status == 200
+        assert (
+            await client.put(f"/api/moments/{mid}/save", headers=h)
+        ).status_code == 200
     # Past expiry the saved copy stays — for the saver only.
     await client._db.enqueue(
         "UPDATE moments SET expires_at=strftime('%Y-%m-%dT%H:%M:%f+00:00',"
         " 'now', '-1 hour') WHERE id='m-2'"
     )
     r = await client.get("/api/moments/archive?scope=saved&limit=2", headers=h)
-    assert r.status == 200
-    first = await r.json()
+    assert r.status_code == 200
+    first = r.json()
     assert [m["id"] for m in first] == ["m-1", "m-0"]
     assert all(m["saved_by_me"] and m["saved_at"] for m in first)
     assert first[0]["author"]["display_name"]
@@ -1726,12 +1732,12 @@ async def test_archive_scope_saved_lists_your_saves_newest_first(client):
         params={"scope": "saved", "limit": "2", "before": first[-1]["saved_at"]},
         headers=h,
     )
-    assert [m["id"] for m in await r.json()] == ["m-2"]
+    assert [m["id"] for m in r.json()] == ["m-2"]
     assert (await _get(client, "m-2"))[0] == 200
     r = await client.get("/api/moments/archive?scope=saved", headers=eve)
-    assert await r.json() == []
-    assert (await client.get("/api/moments/m-2", headers=eve)).status == 404
-    assert (await client.get("/api/moments/archive?scope=saved")).status == 401
+    assert r.json() == []
+    assert (await client.get("/api/moments/m-2", headers=eve)).status_code == 404
+    assert (await client.get("/api/moments/archive?scope=saved")).status_code == 401
 
 
 async def test_unfollow_drops_your_saves_of_that_author(client):
@@ -1741,12 +1747,12 @@ async def test_unfollow_drops_your_saves_of_that_author(client):
     r = await client.post(
         "/api/moments/follows", json={"user_id": "ru-amaka"}, headers=h
     )
-    assert r.status == 201
-    assert (await client.put("/api/moments/m-1/save", headers=h)).status == 200
+    assert r.status_code == 201
+    assert (await client.put("/api/moments/m-1/save", headers=h)).status_code == 200
     r = await client.delete("/api/moments/follows/ru-amaka", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get("/api/moments/archive?scope=saved", headers=h)
-    assert await r.json() == []
+    assert r.json() == []
 
 
 # ── The Moments list: top-level, newest reply, paging (B13 / B14) ───────
@@ -1785,8 +1791,8 @@ async def test_list_top_level_pages_and_nests_newest_reply(client):
     r = await client.get(
         "/api/moments", params={"top_level": "1", "limit": "2"}, headers=h
     )
-    assert r.status == 200
-    first = await r.json()
+    assert r.status_code == 200
+    first = r.json()
     assert [m["id"] for m in first] == ["m-0", "m-1"]
     assert first[0]["reply_count"] == 1
     reply = first[0]["latest_reply"]
@@ -1800,7 +1806,7 @@ async def test_list_top_level_pages_and_nests_newest_reply(client):
         params={"top_level": "1", "limit": "2", "before": first[-1]["created_at"]},
         headers=h,
     )
-    rest = await r.json()
+    rest = r.json()
     assert [m["id"] for m in rest] == ["m-2"]
     assert rest[0]["reply_count"] == 2
     assert rest[0]["latest_reply"]["id"] == "r-2b"
@@ -1809,7 +1815,7 @@ async def test_list_top_level_pages_and_nests_newest_reply(client):
 async def test_list_without_top_level_still_lists_replies(client):
     await _thread_rows(client)
     r = await client.get("/api/moments", headers=_auth(client._tok))
-    items = await r.json()
+    items = r.json()
     assert {"r-0", "r-1", "r-2", "r-2b"} <= {m["id"] for m in items}
     assert all("latest_reply" not in m for m in items)
 
@@ -1817,16 +1823,16 @@ async def test_list_without_top_level_still_lists_replies(client):
 async def test_list_top_level_by_tag_and_my_reaction(client):
     h = _auth(client._tok)
     r = await client.post("/api/moments", json={"content": "Herbst #herbst"}, headers=h)
-    tagged = (await r.json())["id"]
+    tagged = r.json()["id"]
     await _seed_target(client)
     await _moment_row(client, "m-other", "uid-bob")
     await client.put(f"/api/moments/{tagged}/reaction", json={"emoji": "🔥"}, headers=h)
     r = await client.get(
         "/api/moments", params={"top_level": "1", "tag": "herbst"}, headers=h
     )
-    items = await r.json()
+    items = r.json()
     assert [m["id"] for m in items] == [tagged]
     assert items[0]["my_reaction"] == "🔥"
     assert items[0]["reaction_counts"] == {"🔥": 1}
     assert items[0]["latest_reply"] is None
-    assert (await client.get("/api/moments?top_level=1")).status == 401
+    assert (await client.get("/api/moments?top_level=1")).status_code == 401

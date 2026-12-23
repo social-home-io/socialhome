@@ -1,6 +1,6 @@
 """Home Assistant Core REST + WebSocket API client.
 
-A thin wrapper around ``aiohttp.ClientSession`` that encapsulates
+A thin wrapper around wirehawk's ``AsyncClient`` that encapsulates
 authentication, base URL handling, and the call shapes used by
 :class:`HomeAssistantAdapter`. The adapter stays focused on translating
 between the platform protocol (``ExternalUser``, ``InstanceConfig``, …)
@@ -26,7 +26,10 @@ import time
 from collections.abc import AsyncIterable, Mapping
 from urllib.parse import quote
 
-import aiohttp
+from wirehawk import TotalTimeout, WebSocketConfig, WirehawkError
+from wirehawk.client import AsyncClient
+
+from ...http_client import response_json, total_timeout
 
 log = logging.getLogger(__name__)
 
@@ -39,15 +42,17 @@ log = logging.getLogger(__name__)
 #: a per-adapter singleton.
 _AUTH_LIST_TTL_SECONDS = 30
 
-#: Largest WebSocket message :meth:`HaClient.ws_command` accepts. aiohttp's
-#: 4 MiB default is too small for ``config/entity_registry/list`` on a big
+#: Largest WebSocket message :meth:`HaClient.ws_command` accepts. The
+#: client's 4 MiB default is too small for ``config/entity_registry/list`` on a big
 #: install (HA sends the whole registry in one ``result`` frame —
 #: ``homeassistant/components/config/entity_registry.py``
 #: ``websocket_list_entities``), so a busy home would fail the read.
 _WS_MAX_MSG_SIZE = 64 * 1024 * 1024
 #: One entity state is small and local — a hung Home Assistant must not
-#: hold an admin request for aiohttp's 5-minute default.
-_STATE_TIMEOUT = aiohttp.ClientTimeout(total=10)
+#: hold an admin request for the client's 5-minute default.
+_STATE_TIMEOUT = total_timeout(10)
+#: One speech-to-text call, the whole recording included.
+_STT_TIMEOUT = total_timeout(30)
 
 
 class HaClient:
@@ -65,7 +70,7 @@ class HaClient:
 
     def __init__(
         self,
-        session: aiohttp.ClientSession,
+        session: AsyncClient,
         base_url: str,
         token: str,
     ) -> None:
@@ -97,14 +102,14 @@ class HaClient:
         non-200 or transport error returns ``None``.
         """
         try:
-            async with self._session.get(
+            resp = await self._session.get(
                 f"{self._base_url}/api/",
                 headers={"Authorization": f"Bearer {token}"},
-            ) as resp:
-                if resp.status != 200:
-                    return None
-                return await resp.json(content_type=None)
-        except aiohttp.ClientError as exc:
+            )
+            if resp.status_code != 200:
+                return None
+            return response_json(resp, check_type=False)
+        except WirehawkError as exc:
             log.warning("ha_client: verify_token failed: %s", exc)
             return None
 
@@ -124,13 +129,13 @@ class HaClient:
         ``{entity_id, state, attributes, last_changed, last_updated}``.
         """
         try:
-            async with self._session.get(
+            resp = await self._session.get(
                 f"{self._base_url}/api/states",
                 headers=self._headers(),
-            ) as resp:
-                resp.raise_for_status()
-                data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            )
+            resp.raise_for_status()
+            data = response_json(resp, check_type=False)
+        except (WirehawkError, TimeoutError, ValueError) as exc:
             log.warning("ha_client: get_states failed: %s", exc)
             return None
         if not isinstance(data, list):
@@ -143,16 +148,16 @@ class HaClient:
         (transport, timeout — :data:`_STATE_TIMEOUT` — or a non-JSON body;
         logged at WARNING)."""
         try:
-            async with self._session.get(
+            resp = await self._session.get(
                 f"{self._base_url}/api/states/{entity_id}",
                 headers=self._headers(),
                 timeout=_STATE_TIMEOUT,
-            ) as resp:
-                if resp.status == 404:
-                    return None
-                resp.raise_for_status()
-                return await resp.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            )
+            if resp.status_code == 404:
+                return None
+            resp.raise_for_status()
+            return response_json(resp, check_type=False)
+        except (WirehawkError, TimeoutError, ValueError) as exc:
             log.warning("ha_client: get_state(%r) failed: %s", entity_id, exc)
             return None
 
@@ -167,15 +172,15 @@ class HaClient:
         if not path.startswith("/"):
             path = "/" + path
         try:
-            async with self._session.get(
+            resp = await self._session.get(
                 f"{self._base_url}{path}",
                 headers=self._headers(),
-            ) as resp:
-                if resp.status == 404:
-                    return None
-                resp.raise_for_status()
-                return await resp.read()
-        except aiohttp.ClientError as exc:
+            )
+            if resp.status_code == 404:
+                return None
+            resp.raise_for_status()
+            return resp.content
+        except WirehawkError as exc:
             log.warning("ha_client: fetch_path_bytes(%r) failed: %s", path, exc)
             return None
 
@@ -207,13 +212,16 @@ class HaClient:
         (handshake reject, transport error, non-success result).
         """
         url = f"{self._base_url}/api/websocket"
-        # ``http(s)://...`` → ``ws(s)://...`` so aiohttp's ws_connect
-        # picks the right scheme. The Supervisor proxy at
+        # The client opens a WebSocket on an ``http(s)://`` URL too. The Supervisor proxy at
         # ``http://supervisor/core/api/websocket`` works transparently
         # because Supervisor upgrades the connection on its side.
         try:
-            async with self._session.ws_connect(
-                url, max_msg_size=_WS_MAX_MSG_SIZE
+            async with await self._session.websocket(
+                url,
+                # One command and done: no keep-alive pings.
+                config=WebSocketConfig(
+                    ping_interval=None, max_message_size=_WS_MAX_MSG_SIZE
+                ),
             ) as ws:
                 hello = await ws.receive_json(timeout=5)
                 if hello.get("type") != "auth_required":
@@ -246,9 +254,9 @@ class HaClient:
                 # — wrap into a dict for the typed signature, callers
                 # that expect a list reach in via ``["result"]``.
                 return {"result": reply.get("result")}
-        except (aiohttp.ClientError, TimeoutError, TypeError, ValueError) as exc:
-            # TypeError / ValueError: a frame that isn't JSON text (an
-            # over-size frame arrives as an aiohttp ERROR message).
+        except (WirehawkError, TimeoutError, TypeError, ValueError) as exc:
+            # TypeError / ValueError: a frame that isn't JSON text; an
+            # over-size frame or a closed socket is a WirehawkError.
             log.warning("ha_client: ws_command(%r) failed: %s", type_, exc)
             return None
 
@@ -353,13 +361,13 @@ class HaClient:
     async def get_config(self) -> dict | None:
         """``GET /api/config`` — instance location / time zone / currency."""
         try:
-            async with self._session.get(
+            resp = await self._session.get(
                 f"{self._base_url}/api/config",
                 headers=self._headers(),
-            ) as resp:
-                resp.raise_for_status()
-                return await resp.json(content_type=None)
-        except aiohttp.ClientError as exc:
+            )
+            resp.raise_for_status()
+            return response_json(resp, check_type=False)
+        except WirehawkError as exc:
             log.warning("ha_client: get_config failed: %s", exc)
             return None
 
@@ -388,23 +396,23 @@ class HaClient:
         if return_response:
             url = f"{url}?return_response"
         try:
-            async with self._session.post(
+            resp = await self._session.post(
                 url,
                 headers=self._headers(),
                 json=data or {},
-            ) as resp:
-                if resp.status not in (200, 201):
-                    # WARNING, never the data (it may carry a secret, e.g.
-                    # a wall panel's connect claim): only the action name.
-                    log.warning(
-                        "ha_client: call_service %s.%s -> HTTP %d",
-                        domain,
-                        service,
-                        resp.status,
-                    )
-                    return None
-                return await resp.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError) as exc:
+            )
+            if resp.status_code not in (200, 201):
+                # WARNING, never the data (it may carry a secret, e.g.
+                # a wall panel's connect claim): only the action name.
+                log.warning(
+                    "ha_client: call_service %s.%s -> HTTP %d",
+                    domain,
+                    service,
+                    resp.status_code,
+                )
+                return None
+            return response_json(resp, check_type=False)
+        except (WirehawkError, TimeoutError) as exc:
             log.warning(
                 "ha_client: call_service %s.%s failed: %s",
                 domain,
@@ -417,20 +425,20 @@ class HaClient:
         """``POST /api/events/{event_type}`` — ``True`` on 2xx, ``False`` otherwise."""
         url = f"{self._base_url}/api/events/{event_type}"
         try:
-            async with self._session.post(
+            resp = await self._session.post(
                 url,
                 headers=self._headers(),
                 json=data or {},
-            ) as resp:
-                if 200 <= resp.status < 300:
-                    return True
-                log.debug(
-                    "ha_client: fire_event %s -> HTTP %d",
-                    event_type,
-                    resp.status,
-                )
-                return False
-        except aiohttp.ClientError as exc:
+            )
+            if 200 <= resp.status_code < 300:
+                return True
+            log.debug(
+                "ha_client: fire_event %s -> HTTP %d",
+                event_type,
+                resp.status_code,
+            )
+            return False
+        except WirehawkError as exc:
             log.debug("ha_client: fire_event %s failed: %s", event_type, exc)
             return False
 
@@ -445,13 +453,17 @@ class HaClient:
     ) -> dict | None:
         """``POST /api/stt/{entity_id}`` with a chunked PCM16 body.
 
-        aiohttp sends the async iterable with ``Transfer-Encoding: chunked``
-        so HA starts consuming bytes before we finish reading from the
-        browser. Returns the parsed response body or ``None`` on error.
+        The body is sent with ``Transfer-Encoding: chunked`` so HA starts
+        consuming bytes before we finish reading from the browser. The call
+        opens its own connection: a streamed body cannot be sent again when
+        a kept-alive one turns out to be closed. Returns the parsed response
+        body or ``None`` on error; raises ``TimeoutError`` when HA did not
+        answer within :data:`_STT_TIMEOUT`.
         """
         url = f"{self._base_url}/api/stt/{entity_id}"
         headers = self._headers(
             {
+                "Content-Type": "application/octet-stream",
                 "X-Speech-Content": (
                     f"format=wav; codec=pcm; sample_rate={sample_rate}; "
                     f"bit_rate=16; channel={channels}; language={language}"
@@ -459,26 +471,26 @@ class HaClient:
             }
         )
         try:
-            async with self._session.post(
+            resp = await self._session.post(
                 url,
                 headers=headers,
-                data=audio,
-            ) as resp:
-                if resp.status not in (200, 201):
-                    log.debug(
-                        "ha_client: stt %s -> HTTP %d",
-                        entity_id,
-                        resp.status,
-                    )
-                    return None
-                return await resp.json(content_type=None)
-        except aiohttp.ClientError as exc:
+                content=audio,
+                timeout=_STT_TIMEOUT,
+                fresh_connection=True,
+            )
+        except TotalTimeout:
+            raise
+        except WirehawkError as exc:
             log.debug("ha_client: stt %s failed: %s", entity_id, exc)
             return None
+        if resp.status_code not in (200, 201):
+            log.debug("ha_client: stt %s -> HTTP %d", entity_id, resp.status_code)
+            return None
+        return response_json(resp, check_type=False)
 
 
 def build_ha_client(
-    session: aiohttp.ClientSession,
+    session: AsyncClient,
     *,
     supervisor_token: str,
     ha_url: str,

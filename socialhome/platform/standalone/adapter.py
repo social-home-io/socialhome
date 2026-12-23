@@ -22,7 +22,8 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-import aiohttp
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ... import app_keys as K
 from ...identity_bootstrap import derive_local_user_id
@@ -46,7 +47,7 @@ from ..local_credentials import (
 )
 
 if TYPE_CHECKING:
-    from aiohttp import web
+    from wirehawk import web
 
     from ...config import Config
     from ...db import AsyncDatabase
@@ -70,7 +71,7 @@ class StandaloneAuthProvider:
 
     async def authenticate(
         self,
-        request: web.Request,
+        request: web.AsyncRequest,
     ) -> ExternalUser | None:
         token = _extract_bearer(request)
         if not token:
@@ -149,12 +150,12 @@ class StandalonePushProvider:
     def __init__(
         self,
         db: AsyncDatabase,
-        session: aiohttp.ClientSession | None,
+        session: AsyncClient | None,
     ) -> None:
         self._db = db
         self._session = session
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_session(self, session: AsyncClient) -> None:
         self._session = session
 
     async def send(
@@ -182,14 +183,14 @@ class StandalonePushProvider:
             )
             return
         try:
-            async with session.post(endpoint, json=payload) as resp:
-                if resp.status not in (200, 201, 204):
-                    log.debug(
-                        "standalone: send_push to %r returned %d",
-                        user.username,
-                        resp.status,
-                    )
-        except aiohttp.ClientError as exc:
+            resp = await session.post(endpoint, json=payload)
+            if resp.status_code not in (200, 201, 204):
+                log.debug(
+                    "standalone: send_push to %r returned %d",
+                    user.username,
+                    resp.status_code,
+                )
+        except WirehawkError as exc:
             log.debug(
                 "standalone: send_push to %r failed: %s",
                 user.username,
@@ -254,13 +255,13 @@ class StandaloneAdapter(PlatformAdapter):
         options: Mapping[str, Any] | None = None,
         *,
         instance_config: AbstractInstanceConfigRepo,
-        session: aiohttp.ClientSession | None = None,
+        session: AsyncClient | None = None,
     ) -> None:
         self._db = db
         self._instance_config = instance_config
         self._config = config
         self._options: Mapping[str, Any] = options or MappingProxyType({})
-        self._session: aiohttp.ClientSession | None = session
+        self._session: AsyncClient | None = session
         self._credentials = LocalCredentialStore(db)
 
         # Compose providers — each owns one slice of behaviour.
@@ -394,7 +395,7 @@ class StandaloneAdapter(PlatformAdapter):
     async def on_startup(self, app: web.Application) -> None:
         """Standalone-mode startup wiring.
 
-        Picks up the shared aiohttp session and forwards it to
+        Picks up the shared HTTP client and forwards it to
         :class:`StandalonePushProvider` for outbound push.
 
         First-boot admin provisioning lives in :meth:`provision_admin`,

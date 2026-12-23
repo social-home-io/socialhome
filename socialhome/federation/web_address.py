@@ -38,9 +38,10 @@ test_web_address.py``):
   EVERY connection by :class:`PublicOnlyResolver`, which refuses the whole
   name if ANY answer is not public — so a name that rebinds to an
   internal address later, or a redirect onto another name, is refused at
-  connect time too. Last, the connector's socket factory
-  (:func:`public_socket`) refuses to open a socket towards any
-  non-public address, so nothing can skip the resolver. Redirects are followed at most once and only on the
+  connect time too. Last, the client's address filter
+  (:func:`public_address_filter`) refuses to dial any non-public address
+  — an IP literal, which no resolver is asked about, and every redirect
+  hop included — so nothing can skip the resolver. Redirects are followed at most once and only on the
   same host (:func:`~socialhome.peer_http.post_to_peer`).
 * **Proven before any media byte** (round 6). Answering 2xx proves
   nothing (any web server does): the inbox answers a binary media body —
@@ -85,13 +86,12 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-import aiohttp
-from aiohttp.abc import AbstractResolver, ResolveResult
-from aiohttp.resolver import DefaultResolver
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from yarl import URL
+from wirehawk.client import AsyncClient, IPAddress
 
+from ..http_client import UnsafeUrlError, new_client, parse_dialled_url
+from ..outbound_fetch import HostResolver, system_resolve
 from ..peer_url import InvalidPeerUrlError, validate_peer_url
 
 log = logging.getLogger(__name__)
@@ -237,6 +237,14 @@ def _public(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
+def _ip_literal(host: str) -> IPAddress | None:
+    """*host* as an IP address, ``None`` for a name."""
+    try:
+        return ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return None
+
+
 def _numeric_ipv4(host: str) -> bool:
     """Whether the C resolver would read *host* as an IPv4 address — a
     shorthand (``127.1``), octal / hex parts (``0177.0.0.1``,
@@ -259,10 +267,10 @@ def check_web_address(url: object) -> str:
     The host is judged in the form the HTTP client connects to: the URL
     must be plain ASCII (a name in its IDNA ``xn--`` form) — full-width or
     circled digits and ideographic dots would otherwise normalise into an
-    IP literal AFTER this check, and aiohttp skips the resolver for a
-    literal (Fable round 3, I1). The socket factory
-    (:func:`public_socket`) refuses a non-public address at connect time
-    whatever the parser did."""
+    IP literal AFTER this check, and the client skips the resolver for a
+    literal (Fable round 3, I1). The address filter
+    (:func:`public_address_filter`) refuses a non-public address at connect
+    time whatever the parser did."""
     if not isinstance(url, str) or not url:
         raise _refuse("empty or not text")
     if len(url) > MAX_WEB_ADDRESS_CHARS:
@@ -278,16 +286,21 @@ def check_web_address(url: object) -> str:
     if "?" in url:
         raise _refuse("an inbox address has no query")
     try:
-        sent_path = URL(url).path
-    except ValueError as exc:
+        dialled = parse_dialled_url(url, schemes=frozenset({"https"}))
+    except UnsafeUrlError as exc:
+        raise _refuse("it cannot be parsed") from exc
+    # Re-review M5: judged in the form the client sends too (``%2e%2e`` is a
+    # dot segment the client resolves away).
+    try:
+        path = unquote(parts.path, errors="strict")
+        sent_path = unquote(dialled.path, errors="strict")
+    except UnicodeDecodeError as exc:
         raise _refuse("unreadable path") from exc
-    # Re-review M5: judged in the form the client sends too (``%2e%2e``
-    # decodes to a dot segment that yarl resolves away).
     if any(
         seg in (".", "..")
-        for path in (parts.path, sent_path)
-        for seg in path.split("/")
-    ) or sent_path.rstrip("/") != unquote(parts.path).rstrip("/"):
+        for form in (parts.path, path, sent_path)
+        for seg in form.split("/")
+    ) or sent_path.rstrip("/") != path.rstrip("/"):
         raise _refuse("an inbox address has no dot segments")
     try:
         port = parts.port
@@ -299,19 +312,13 @@ def check_web_address(url: object) -> str:
         raise _refuse("a privileged port other than 443")
     if parts.path.strip("/") == "":
         raise _refuse("it names no inbox")
-    try:
-        raw_host = URL(url).raw_host or ""
-    except ValueError as exc:
-        raise _refuse("unreadable host") from exc
-    host = raw_host.rstrip(".").lower()
+    host = dialled.host.strip("[]").rstrip(".").lower()
     if host != (parts.hostname or "").rstrip(".").lower():
         raise _refuse("the host is not in its canonical form")
-    try:
-        ipaddress.ip_address(host)
-        literal = True
-    except ValueError:
-        literal = False
-    if literal:
+    literal = _ip_literal(host)
+    if literal is not None:
+        if getattr(literal, "ipv4_mapped", None) is not None:
+            raise _refuse("an IPv4 address must be written as one")
         if not is_public_ip(host):
             raise _refuse("not a public address")
         return url
@@ -329,67 +336,71 @@ def check_web_address(url: object) -> str:
 def canonical_web_address(url: str) -> str:
     """*url* with its host in the IDNA ASCII form :func:`check_web_address`
     asks for (this household's own base may be an internationalised
-    name)."""
-    return str(URL(url))
+    name); a plain ASCII one is unchanged. ``ValueError`` when it cannot be
+    parsed or its Unicode host is an IP address in disguise."""
+    if url.isascii():
+        return url
+    parsed = parse_dialled_url(url)
+    if _ip_literal(parsed.host) is not None:
+        raise _refuse("the host is not in its canonical form")
+    return str(parsed)
 
 
-def public_socket(addr_info: tuple[Any, ...]) -> socket.socket:
-    """The connector's socket factory for announced addresses: refuse to
-    open a socket towards a non-public address (:func:`is_public_ip`) —
-    whatever the URL parser or the resolver produced, an IP literal
-    included (aiohttp does not resolve those)."""
-    family, type_, proto, _canon, sockaddr = addr_info
-    if not is_public_ip(str(sockaddr[0])):
-        log.warning("web address: refusing to connect to non-public %s", sockaddr[0])
-        raise OSError(f"{sockaddr[0]} is not a public address")
-    return socket.socket(family=family, type=type_, proto=proto)
+def public_address_filter(host: str, address: IPAddress, port: int) -> bool:
+    """The client's ``address_filter`` for announced addresses: dial only a
+    public address (:func:`is_public_ip`) — whatever the URL parser or the
+    resolver produced, an IP literal and every redirect hop included."""
+    if is_public_ip(str(address)):
+        return True
+    log.warning("web address: refusing to connect to non-public %s", address)
+    return False
 
 
-class PublicOnlyResolver(AbstractResolver):
+class PublicOnlyResolver:
     """Resolve through *inner*; refuse the whole name if any answer is not
     a public address (:func:`is_public_ip`) — at every connection."""
 
-    def __init__(self, inner: AbstractResolver | Any | None = None) -> None:
-        self._inner = inner if inner is not None else DefaultResolver()
+    __slots__ = ("_inner",)
 
-    async def resolve(
-        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
-    ) -> list[ResolveResult]:
-        answers = await self._inner.resolve(host, port, family)
-        if not answers or any(not is_public_ip(str(a["host"])) for a in answers):
+    def __init__(self, inner: HostResolver = system_resolve) -> None:
+        self._inner = inner
+
+    async def __call__(self, host: str, port: int) -> list[str]:
+        answers = await self._inner(host, port)
+        if not answers or any(not is_public_ip(a) for a in answers):
             log.warning(
                 "web address %s: resolves to a non-public address — refused", host
             )
             raise OSError(f"{host} does not resolve to public addresses only")
         return answers
 
-    async def close(self) -> None:
-        await self._inner.close()
-
 
 class WebAddressSession:
-    """The one HTTP client for announced web addresses: its connector
-    resolves through :class:`PublicOnlyResolver`. Built on first use."""
+    """The one HTTP client for announced web addresses: it resolves through
+    :class:`PublicOnlyResolver` and dials through
+    :func:`public_address_filter`. No proxy from the environment and no
+    cookie jar (household-to-household traffic only). Built on first use."""
 
-    __slots__ = ("_session",)
+    __slots__ = ("_client",)
 
     def __init__(self) -> None:
-        self._session: aiohttp.ClientSession | None = None
+        self._client: AsyncClient | None = None
 
-    async def get(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(
-                    resolver=PublicOnlyResolver(), socket_factory=public_socket
-                ),
+    async def get(self) -> AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = new_client(
+                resolver=PublicOnlyResolver(),
+                address_filter=public_address_filter,
+                dns_cache_ttl=None,
+                cookie_jar=False,
                 trust_env=False,
             )
-        return self._session
+        return self._client
 
     async def close(self) -> None:
-        if self._session is not None and not self._session.closed:
-            await self._session.close()
-        self._session = None
+        if self._client is not None and not self._client.is_closed:
+            await self._client.close()
+        self._client = None
 
 
 def web_host(address: str) -> str:
@@ -690,7 +701,7 @@ __all__ = [
     "check_web_receipt",
     "is_public_ip",
     "parse_web_receipt",
-    "public_socket",
+    "public_address_filter",
     "web_host",
     "web_receipt",
 ]

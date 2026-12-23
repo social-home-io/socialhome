@@ -31,7 +31,7 @@ async def test_a_member_viewing_a_space_reaches_the_ring_client(client, monkeypa
     monkeypatch.setattr(ChannelRingClient, "viewing", viewing)
     await _space(client, "sp-mine", member=True)
     await _space(client, "sp-other", member=False)
-    ws = await client.ws_connect(f"/api/ws?token={client._tok}")
+    ws = await client.websocket(f"/api/ws?token={client._tok}")
     try:
         for body in (
             {"type": "space.viewing", "data": {"space_id": "sp-other"}},
@@ -39,13 +39,13 @@ async def test_a_member_viewing_a_space_reaches_the_ring_client(client, monkeypa
             {"type": "space.viewing", "data": "x"},
             {"type": "space.viewing", "data": {"space_id": "sp-mine"}},
         ):
-            await ws.send_str(json.dumps(body))
+            await ws.send_text(json.dumps(body))
         for _ in range(40):
             if seen:
                 break
             await asyncio.sleep(0.05)
         # The socket survived every frame.
-        await ws.send_str("ping")
+        await ws.send_text("ping")
         msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
         assert msg.data == "pong"
     finally:

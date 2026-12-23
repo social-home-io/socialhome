@@ -8,8 +8,7 @@ import json
 import re
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from wirehawk import web
 
 from socialhome.capabilities_sig import (
     CAPS_SIG_SUITE_ED25519,
@@ -52,6 +51,8 @@ from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClusterNode
 from socialhome.global_server.repositories import SqliteClusterRepo
 from socialhome.global_server.server import create_gfs_app
+from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 
 # ``cluster_nodes.added_at`` is SQLite's naive ``datetime('now')`` default
 # shape — UTC, no ``T``, no zone designator. ``last_seen`` must match it.
@@ -575,22 +576,17 @@ async def test_unverified_sync_budget_gates_the_address_read_only(gfs_db):
 # ─── Frame wire shape: nonce + sig_suite ─────────────────────────────
 
 
-class _FakeResp:
-    status = 200
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
+class _FakeResp(FakeResponse):
+    def __init__(self) -> None:
+        super().__init__(200)
 
 
-class _FakeSession:
+class _FakeSession(StreamFromVerbs):
     def __init__(self) -> None:
         self.posts: list[tuple[str, bytes, dict]] = []
 
-    def post(self, url, *, data, headers, **_kw):
-        self.posts.append((url, data, headers))
+    def post(self, url, *, content, headers, **_kw):
+        self.posts.append((url, content, headers))
         return _FakeResp()
 
 
@@ -1877,7 +1873,7 @@ async def test_healthz_never_fails_on_an_identity_mismatch(tmp_dir, hello_replie
     """Failing /healthz would pull EVERY node of a misconfigured cluster out
     of the balancer at once — an outage worse than the misconfiguration."""
     app = await _healthz_app(tmp_dir)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         svc = app[gfs_cluster_key]
         await svc.handle_hello(
             from_node_id="node-c",
@@ -1887,7 +1883,7 @@ async def test_healthz_never_fails_on_an_identity_mismatch(tmp_dir, hello_replie
         )
         assert svc.identity_mismatches() != []
         resp = await tc.get("/healthz")
-        assert (resp.status, await resp.json()) == (200, {"status": "ok"})
+        assert (resp.status_code, resp.json()) == (200, {"status": "ok"})
 
 
 def test_a_cluster_node_without_a_node_id_still_starts(tmp_dir):
@@ -2143,18 +2139,17 @@ async def test_a_drain_hint_reply_is_read_only_when_it_is_a_small_object(
         return web.Response(body=body, content_type="application/json")
 
     app = web.Application()
-    app.router.add_post("/cluster/sync", _answer)
-    server = TestServer(app)
-    await server.start_server()
+    app.router.add_route("POST", "/cluster/sync", _answer)
+    server = AsyncTestServer(app)
+    await server.start()
     try:
         svc = _drain_cluster(gfs_db)
         reply = await svc._post_to_peer(
-            str(server.make_url("")), NODE_DRAIN_HINT, {}, read_reply=True
+            str(server.base_url), NODE_DRAIN_HINT, {}, read_reply=True
         )
         assert reply == want
         assert (
-            await svc._post_to_peer(str(server.make_url("")), NODE_DRAIN_HINT, {})
-            is None
+            await svc._post_to_peer(str(server.base_url), NODE_DRAIN_HINT, {}) is None
         )
     finally:
         await server.close()

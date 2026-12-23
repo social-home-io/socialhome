@@ -23,13 +23,15 @@ import logging
 from datetime import UTC, datetime
 from typing import Protocol
 
-import aiohttp
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..canonical_json import canonical_bytes
 from ..crypto import b64url_encode, sign_ed25519
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import CodedError
+from ..domain.errors import CodedError, TextTooLongError
 from ..domain.federation import GfsConnection
+from ..http_client import response_json, total_timeout
 from ..pinned_viewer import (
     PinnedViewer,
     pinned_link,
@@ -48,11 +50,14 @@ from .protection_gate import ProtectionGateMixin
 
 log = logging.getLogger(__name__)
 
+#: The longest name of a share link ("for-twitter").
+HIGHLIGHT_LABEL_MAX_CHARS: int = 120
+
 
 class HighlightPublicationError(Exception):
     """Raised when a publish / revoke / unpublish round-trip fails.
 
-    Mapped centrally by :class:`BaseView._iter` to HTTP 502 so the SPA
+    Mapped centrally by :class:`BaseView.dispatch` to HTTP 502 so the SPA
     surfaces a "GFS unavailable" message rather than a generic 500.
     """
 
@@ -107,7 +112,7 @@ class HighlightPublicationService(ProtectionGateMixin):
         highlight_repo: AbstractHighlightRepo,
         gfs_repo: AbstractGfsConnectionRepo,
         *,
-        http_client: aiohttp.ClientSession | None = None,
+        http_client: AsyncClient | None = None,
         gfs_capabilities: SealedHighlightCapability | None = None,
         public_viewer_base_url: str = "",
         pinned_viewer: PinnedViewer | None = None,
@@ -124,7 +129,7 @@ class HighlightPublicationService(ProtectionGateMixin):
         self._own_instance_id: str = ""
         self._child_protection = None
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_session(self, session: AsyncClient) -> None:
         if self._http_client is None:
             self._http_client = session
 
@@ -156,7 +161,12 @@ class HighlightPublicationService(ProtectionGateMixin):
         calls — each call mints a *new* token (one per platform pattern),
         but the parent ``gfs_highlight_publications`` row is upserted, so
         the second call doesn't double-up that row.
+
+        Raises :class:`TextTooLongError` for a *label* over
+        :data:`HIGHLIGHT_LABEL_MAX_CHARS`.
         """
+        if label is not None and len(label) > HIGHLIGHT_LABEL_MAX_CHARS:
+            raise TextTooLongError("label", HIGHLIGHT_LABEL_MAX_CHARS)
         # §CP.R: a protected account can't put a highlight on the open web.
         await self._require_unrestricted(
             author_user_id, ProtectedCapability.PUBLIC_LINKS
@@ -192,18 +202,18 @@ class HighlightPublicationService(ProtectionGateMixin):
                     exc,
                 )
         try:
-            async with client.post(
+            resp = await client.post(
                 f"{conn.inbox_url}/gfs/highlights/{highlight.id}/publish",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                payload = await resp.json()
-                if resp.status >= 300:
-                    raise HighlightPublicationError(
-                        f"GFS rejected publish: HTTP {resp.status} {payload}"
-                    )
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(15),
+            )
+            payload = response_json(resp)
+            if resp.status_code >= 300:
+                raise HighlightPublicationError(
+                    f"GFS rejected publish: HTTP {resp.status_code} {payload}"
+                )
+        except WirehawkError as exc:
             raise HighlightPublicationError(
                 f"GFS publish request failed: {exc}"
             ) from exc
@@ -261,17 +271,17 @@ class HighlightPublicationService(ProtectionGateMixin):
         body = {"token": token, "instance_id": self._require_instance_id()}
         signed = self._sign_body(body)
         try:
-            async with self._client().post(
+            resp = await self._client().post(
                 f"{conn.inbox_url}/gfs/highlight_tokens/{token}/revoke",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status >= 300:
-                    raise HighlightPublicationError(
-                        f"GFS rejected revoke: HTTP {resp.status} {await resp.text()}"
-                    )
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(15),
+            )
+            if resp.status_code >= 300:
+                raise HighlightPublicationError(
+                    f"GFS rejected revoke: HTTP {resp.status_code} {resp.text}"
+                )
+        except WirehawkError as exc:
             raise HighlightPublicationError(
                 f"GFS revoke request failed: {exc}"
             ) from exc
@@ -294,19 +304,18 @@ class HighlightPublicationService(ProtectionGateMixin):
                 "instance_id": self._require_instance_id(),
             }
             signed = self._sign_body(body)
-            async with self._client().post(
+            resp = await self._client().post(
                 f"{conn.inbox_url}/gfs/highlights/{highlight.id}/unpublish",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status >= 300 and resp.status != 404:
-                    # 404 means the GFS row already vanished — fine.
-                    raise HighlightPublicationError(
-                        f"GFS rejected unpublish: HTTP {resp.status} "
-                        f"{await resp.text()}"
-                    )
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(15),
+            )
+            if resp.status_code >= 300 and resp.status_code != 404:
+                # 404 means the GFS row already vanished — fine.
+                raise HighlightPublicationError(
+                    f"GFS rejected unpublish: HTTP {resp.status_code} {resp.text}"
+                )
+        except WirehawkError as exc:
             # Log but still clear the local flag — author has explicitly
             # asked to unpublish; we honour that locally even if the GFS
             # is unreachable. The retention scheduler on the GFS side
@@ -419,7 +428,7 @@ class HighlightPublicationService(ProtectionGateMixin):
             )
         return self._own_instance_id
 
-    def _client(self) -> aiohttp.ClientSession:
+    def _client(self) -> AsyncClient:
         if self._http_client is None:
             raise HighlightPublicationError(
                 "HighlightPublicationService used before attach_session",

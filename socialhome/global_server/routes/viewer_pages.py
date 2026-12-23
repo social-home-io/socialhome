@@ -31,7 +31,7 @@ from __future__ import annotations
 import base64
 import binascii
 
-from aiohttp import web
+from wirehawk import web
 
 from ...csp import media_response_headers
 from .. import app_keys as K

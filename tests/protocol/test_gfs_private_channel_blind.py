@@ -26,7 +26,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from socialhome.crypto import (
@@ -53,6 +52,7 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.services.gfs_channel_service import GfsChannelService
 from socialhome.services.gfs_member_publish_service import (
@@ -60,6 +60,7 @@ from socialhome.services.gfs_member_publish_service import (
     parse_item_plaintext,
 )
 from socialhome.writer_cert import bind_writer_users, sign_writer_cert
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -93,6 +94,10 @@ class _Session:
     def get(self, url, *a, **kw):
         self._log.append(("GET", str(url), None))
         return self._session.get(url, *a, **kw)
+
+    def stream(self, method, url, *, json=None, **kw):
+        self._log.append((method, str(url), json))
+        return self._session.stream(method, url, json=json, **kw)
 
 
 class _Gfs:
@@ -351,7 +356,7 @@ async def world(tmp_dir, caplog):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc, new_client() as http:
         owner_h, a_h, b_h = _Household(), _Household(), _Household()
         fed = app[gfs_fed_repo_key]
         for h in (owner_h, a_h, b_h):
@@ -369,12 +374,12 @@ async def world(tmp_dir, caplog):
             gfs_instance_id=GFS_ID,
             display_name="GFS",
             public_key="00" * 32,
-            inbox_url=str(tc.make_url("")).rstrip("/"),
+            inbox_url=tc.server.base_url,
             status="active",
             paired_at="",
         )
         requests: list = []
-        session = _Session(tc.session, requests)
+        session = _Session(http, requests)
         peers = {a_h.instance_id: a_h.pk, b_h.instance_id: b_h.pk}
         seats = {a_h.instance_id, b_h.instance_id}
         common = {

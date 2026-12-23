@@ -1,8 +1,8 @@
 """Integration tests for the GFS cluster mode (spec §24.10).
 
 Exercises the NODE_* dispatch, ban-wins LWW, /cluster/health, and the
-admin /admin/api/cluster endpoints. Uses an in-process aiohttp
-:class:`TestClient` so the full HTTP signature + verification path runs.
+admin /admin/api/cluster endpoints. Uses an in-process test
+server so the full HTTP signature + verification path runs.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import time
 from pathlib import Path
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import b64url_encode, ed25519_public_key, sign_ed25519
 from socialhome.db.migrations import discover_migrations
@@ -51,6 +50,7 @@ from socialhome.global_server.public import RATE_LIMIT_MAX_TRACKED_IPS
 from socialhome.global_server.repositories import SqliteClusterRepo
 from socialhome.global_server.routes import cluster as cluster_routes
 from socialhome.global_server.server import SIGNING_SEED_FILENAME, create_gfs_app
+from tests.http_harness import AsyncTestClient
 
 _GFS_MIGRATIONS_DIR = (
     Path(__file__).resolve().parent.parent.parent
@@ -110,7 +110,7 @@ def clock():
 async def client(tmp_dir, clock, monkeypatch):
     app = create_gfs_app(_config(tmp_dir))
     monkeypatch.setattr(app[gfs_cluster_key], "_clock", clock)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         # Seed an admin password so the admin routes accept our cookie.
         await app[gfs_admin_repo_key].set_config(
             "admin_password_hash",
@@ -153,8 +153,8 @@ def _post_node_payload(
 
 async def test_cluster_health_returns_this_node(client):
     resp = await client.get("/cluster/health")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["node_id"] == "gfs-node-a"
     assert body["peers"] == []
 
@@ -179,10 +179,10 @@ async def test_node_hello_registers_peer(client, outbound_hellos):
     )
     resp = await client.post(
         "/cluster/sync",
-        data=canonical,
+        content=canonical,
         headers={"Content-Type": "application/json", "X-Node-Signature": sig},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     nodes = await client._app[gfs_cluster_repo_key].list_nodes()
     (row,) = [n for n in nodes if n.node_id == "gfs-node-b"]
     assert row.public_key == svc.own_public_key_hex
@@ -206,8 +206,8 @@ async def test_node_hello_under_an_unknown_key_is_refused(client, outbound_hello
             "public_key": pub_hex,
         },
     )
-    assert resp.status == 403
-    assert (await resp.json())["error"] == "unapproved_node"
+    assert resp.status_code == 403
+    assert resp.json()["error"] == "unapproved_node"
     assert await client._app[gfs_cluster_repo_key].list_nodes() == []
     assert outbound_hellos == []
     assert ATTACKER_IP in client._app[gfs_cluster_key]._sync_unverified_limiter
@@ -229,8 +229,8 @@ async def test_node_hello_with_a_different_key_is_a_mismatch(client, caplog):
             type_=NODE_HELLO,
             payload={"node_id": PEER, "url": "http://evil.test", "public_key": pub_hex},
         )
-    assert resp.status == 403
-    assert (await resp.json())["error"] == "key_mismatch"
+    assert resp.status_code == 403
+    assert resp.json()["error"] == "key_mismatch"
     (row,) = await client._app[gfs_cluster_repo_key].list_nodes()
     assert row.approved_key == pinned_hex
     assert row.url == f"http://{PEER}.test"
@@ -257,7 +257,7 @@ async def test_self_hello_is_a_no_op(client, outbound_hellos):
             "public_key": svc.own_public_key_hex,
         },
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert await client._app[gfs_cluster_repo_key].list_nodes() == []
     assert outbound_hellos == []
 
@@ -278,14 +278,14 @@ async def test_cluster_sync_unknown_node_is_403(client):
     ).encode()
     resp = await client.post(
         "/cluster/sync",
-        data=canonical,
+        content=canonical,
         headers={
             "Content-Type": "application/json",
             "X-Node-Signature": "sig",
             "X-Node-Id": "ghost",
         },
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 # ─── NODE_SYNC_CLIENT / SPACE apply via app.ClusterService ──────────
@@ -392,8 +392,8 @@ async def test_apply_sync_report_persists_idempotent(client):
 
 async def test_admin_cluster_list_returns_health(client):
     resp = await client.get("/admin/api/cluster")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["node_id"] == "gfs-node-a"
 
 
@@ -409,8 +409,8 @@ async def test_admin_cluster_add_and_remove_peer(client, outbound_hellos):
             "public_key": pub_hex.upper(),
         },
     )
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert body == {
         "node_id": "gfs-node-c",
         "url": "http://peer-c.test",
@@ -429,7 +429,7 @@ async def test_admin_cluster_add_and_remove_peer(client, outbound_hellos):
     resp = await client.delete(
         f"/admin/api/cluster/peers/{quote(body['node_id'], safe='')}",
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert await cluster_repo.list_nodes() == []
 
 
@@ -491,8 +491,8 @@ _VALID_KEY = ed25519_public_key(b"\x01" * 32).hex()
 )
 async def test_admin_cluster_add_peer_rejects_bad_input(client, body, error):
     resp = await client.post("/admin/api/cluster/peers", json=body)
-    assert resp.status == 422
-    assert (await resp.json())["error"] == error
+    assert resp.status_code == 422
+    assert resp.json()["error"] == error
     assert await client._app[gfs_cluster_repo_key].list_nodes() == []
 
 
@@ -515,7 +515,7 @@ async def test_admin_cluster_add_peer_rejects_unsafe_node_id_characters(
         "/admin/api/cluster/peers",
         json={"node_id": node_id, "url": "http://c.test", "public_key": _VALID_KEY},
     )
-    assert (resp.status, await resp.json()) == (422, {"error": "invalid_node_id"})
+    assert (resp.status_code, resp.json()) == (422, {"error": "invalid_node_id"})
 
 
 @pytest.mark.parametrize(
@@ -533,8 +533,8 @@ async def test_admin_cluster_add_peer_accepts_existing_node_id_shapes(client, no
         "/admin/api/cluster/peers",
         json={"node_id": node_id, "url": "http://c.test", "public_key": pub_hex},
     )
-    assert resp.status == 201
-    assert (await resp.json())["node_id"] == node_id
+    assert resp.status_code == 201
+    assert resp.json()["node_id"] == node_id
 
 
 @pytest.mark.parametrize("payload", [[], 0, "x", None, [{"a": 1}], True])
@@ -551,7 +551,7 @@ async def test_non_object_payload_is_malformed(client, payload):
         seed,
     )
     resp = await _post_raw(client, canonical, sig, GENUINE_IP)
-    assert (resp.status, await resp.json()) == (400, {"error": "invalid_message"})
+    assert (resp.status_code, resp.json()) == (400, {"error": "invalid_message"})
 
 
 @pytest.mark.security
@@ -564,15 +564,15 @@ async def test_admin_cluster_add_peer_never_moves_a_pin(client):
         "/admin/api/cluster/peers",
         json={"node_id": PEER, "url": "http://b.test", "public_key": _VALID_KEY},
     )
-    assert resp.status == 409
-    assert (await resp.json())["error"] == "key_mismatch"
+    assert resp.status_code == 409
+    assert resp.json()["error"] == "key_mismatch"
     (row,) = await client._app[gfs_cluster_repo_key].list_nodes()
     assert row.approved_key == pinned
     resp = await client.post(
         "/admin/api/cluster/peers",
         json={"node_id": PEER, "url": "http://b2.test", "public_key": pinned},
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
     (row,) = await client._app[gfs_cluster_repo_key].list_nodes()
     assert (row.url, row.approved_key, row.status) == (
         "http://b2.test",
@@ -590,7 +590,7 @@ async def test_admin_added_peer_is_answered_on_its_first_hello(client, outbound_
         "/admin/api/cluster/peers",
         json={"node_id": "gfs-node-c", "url": "http://c.test", "public_key": pub_hex},
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
     outbound_hellos.clear()
     hello = {"node_id": "gfs-node-c", "url": "http://c.test", "public_key": pub_hex}
     resp = await _sync(
@@ -601,7 +601,7 @@ async def test_admin_added_peer_is_answered_on_its_first_hello(client, outbound_
         type_=NODE_HELLO,
         payload=hello,
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert outbound_hellos == [("http://c.test", NODE_HELLO)]
     (row,) = await client._app[gfs_cluster_repo_key].list_nodes()
     assert row.status == "online" and row.last_seen is not None
@@ -615,14 +615,14 @@ async def test_admin_added_peer_is_answered_on_its_first_hello(client, outbound_
         type_=NODE_HELLO,
         payload=hello,
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert outbound_hellos == []
 
 
 async def test_admin_cluster_publishes_our_own_key(client):
     """The operator needs this node's key to pin it on the other nodes."""
     resp = await client.get("/admin/api/cluster")
-    body = await resp.json()
+    body = resp.json()
     svc = client._app[gfs_cluster_key]
     assert body["public_key"] == svc.own_public_key_hex
     assert len(body["public_key"]) == 64
@@ -630,7 +630,7 @@ async def test_admin_cluster_publishes_our_own_key(client):
 
 async def test_admin_cluster_ping_unknown_is_404(client):
     resp = await client.post("/admin/api/cluster/peers/ghost/ping")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 @pytest.mark.security
@@ -655,13 +655,13 @@ async def test_admin_ping_refuses_a_row_that_is_not_a_member(client, monkeypatch
         )
     )
     resp = await client.post("/admin/api/cluster/peers/tofu/ping")
-    assert (resp.status, await resp.json()) == (409, {"error": "not_a_member"})
+    assert (resp.status_code, resp.json()) == (409, {"error": "not_a_member"})
     assert pinged == []
 
 
 async def test_admin_cluster_add_peer_missing_url_422(client):
     resp = await client.post("/admin/api/cluster/peers", json={})
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 # ─── Single-node health (cluster disabled) ────────────────────────────
@@ -669,9 +669,9 @@ async def test_admin_cluster_add_peer_missing_url_422(client):
 
 async def test_single_node_health_reports_single_node(tmp_dir):
     app = create_gfs_app(_config(tmp_dir, cluster=False))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         resp = await tc.get("/cluster/health")
-        body = await resp.json()
+        body = resp.json()
         assert body["status"] == "single-node"
 
 
@@ -725,7 +725,7 @@ async def _sync(
         )
     return await client.post(
         "/cluster/sync",
-        data=canonical,
+        content=canonical,
         headers={
             "Content-Type": "application/json",
             "X-Node-Signature": sig,
@@ -746,9 +746,9 @@ async def test_spoofed_flood_cannot_rate_limit_a_genuine_peer(client):
     seed = await _register_peer(client)
     for _ in range(CLUSTER_RATE_LIMIT_PER_MIN + 10):
         resp = await _sync(client, from_node=PEER, seed=None, ip=ATTACKER_IP)
-        assert resp.status in (401, 429)
+        assert resp.status_code in (401, 429)
     resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 @pytest.mark.security
@@ -757,19 +757,19 @@ async def test_verified_peer_over_budget_is_rate_limited(client, clock):
     seed = await _register_peer(client)
     for _ in range(CLUSTER_RATE_LIMIT_PER_MIN):
         resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-        assert resp.status == 200
+        assert resp.status_code == 200
     resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert resp.headers["Retry-After"] == "60"
     # The budget is per verified node, not per address: another peer on the
     # same host is unaffected.
     other = await _register_peer(client, "gfs-node-c")
     resp = await _sync(client, from_node="gfs-node-c", seed=other, ip=GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
     # The window slides: a minute later the peer is welcome again.
     clock.now += 61
     resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 @pytest.fixture
@@ -793,15 +793,15 @@ async def test_unverified_flood_hits_the_per_address_bound(client, clock, verify
     await _register_peer(client)
     for _ in range(CLUSTER_UNVERIFIED_RATE_LIMIT_PER_MIN):
         resp = await _sync(client, from_node="ghost", seed=None, ip=ATTACKER_IP)
-        assert resp.status == 403
+        assert resp.status_code == 403
     for bad in (b"not json", b"[]", b'{"type": "x"}'):
         resp = await client.post(
-            "/cluster/sync", data=bad, headers={"X-Forwarded-For": ATTACKER_IP}
+            "/cluster/sync", content=bad, headers={"X-Forwarded-For": ATTACKER_IP}
         )
-        assert resp.status == 429
+        assert resp.status_code == 429
     for node in ("ghost", "ghost-2"):
         resp = await _sync(client, from_node=node, seed=None, ip=ATTACKER_IP)
-        assert resp.status == 429
+        assert resp.status_code == 429
     seed, pub = _keypair()
     resp = await _sync(
         client,
@@ -811,14 +811,14 @@ async def test_unverified_flood_hits_the_per_address_bound(client, clock, verify
         type_=NODE_HELLO,
         payload={"node_id": "sybil", "url": "", "public_key": pub},
     )
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert verify_calls == []
     # Another address still gets a real answer.
     resp = await _sync(client, from_node="ghost", seed=None, ip=GENUINE_IP)
-    assert resp.status == 403
+    assert resp.status_code == 403
     clock.now += 61
     resp = await _sync(client, from_node="ghost", seed=None, ip=ATTACKER_IP)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 @pytest.mark.security
@@ -830,16 +830,16 @@ async def test_junk_from_a_peers_address_cannot_lock_the_peer_out(client):
     for i in range(CLUSTER_UNVERIFIED_RATE_LIMIT_PER_MIN + 1):
         resp = await client.post(
             "/cluster/sync",
-            data=b"not json" if i % 2 else b'{"from": "x"}',
+            content=b"not json" if i % 2 else b'{"from": "x"}',
             headers={"X-Forwarded-For": GENUINE_IP},
         )
-        assert resp.status in (400, 429)
-    assert resp.status == 429
+        assert resp.status_code in (400, 429)
+    assert resp.status_code == 429
     resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
     # …and keeps being accepted, within its own (verified) budget.
     resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 @pytest.mark.security
@@ -854,11 +854,11 @@ async def test_forged_frames_naming_a_peer_from_a_shed_address_are_bounded(
     seed = await _register_peer(client)
     for _ in range(CLUSTER_UNVERIFIED_RATE_LIMIT_PER_MIN):
         await client.post(
-            "/cluster/sync", data=b"junk", headers={"X-Forwarded-For": ATTACKER_IP}
+            "/cluster/sync", content=b"junk", headers={"X-Forwarded-For": ATTACKER_IP}
         )
     verify_calls.clear()
     statuses = [
-        (await _sync(client, from_node=PEER, seed=None, ip=ATTACKER_IP)).status
+        (await _sync(client, from_node=PEER, seed=None, ip=ATTACKER_IP)).status_code
         for _ in range(CLUSTER_FAILED_VERIFY_RATE_LIMIT_PER_MIN + 20)
     ]
     # Every rejection from a shed address is a 429; only the first 30 cost
@@ -869,11 +869,11 @@ async def test_forged_frames_naming_a_peer_from_a_shed_address_are_bounded(
     assert PEER not in svc._sync_node_limiter
     # From an address that is NOT shed, the genuine node is unaffected.
     resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
     # The bound is per minute.
     clock.now += 61
     resp = await _sync(client, from_node=PEER, seed=None, ip=ATTACKER_IP)
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 @pytest.mark.security
@@ -883,14 +883,14 @@ async def test_malformed_bodies_count_against_the_address(client):
     for i in range(CLUSTER_UNVERIFIED_RATE_LIMIT_PER_MIN):
         resp = await client.post(
             "/cluster/sync",
-            data=bodies[i % len(bodies)],
+            content=bodies[i % len(bodies)],
             headers={"X-Forwarded-For": ATTACKER_IP},
         )
-        assert resp.status == 400
+        assert resp.status_code == 400
     resp = await client.post(
-        "/cluster/sync", data=b"{}", headers={"X-Forwarded-For": ATTACKER_IP}
+        "/cluster/sync", content=b"{}", headers={"X-Forwarded-For": ATTACKER_IP}
     )
-    assert resp.status == 429
+    assert resp.status_code == 429
 
 
 @pytest.mark.security
@@ -911,7 +911,7 @@ async def test_unapproved_hellos_spend_the_address_budget_not_a_node_budget(
             type_=NODE_HELLO,
             payload={"node_id": node, "url": "", "public_key": pub_hex},
         )
-        assert resp.status == 403
+        assert resp.status_code == 403
     seed, pub_hex = _keypair()
     resp = await _sync(
         client,
@@ -921,7 +921,7 @@ async def test_unapproved_hellos_spend_the_address_budget_not_a_node_budget(
         type_=NODE_HELLO,
         payload={"node_id": "sybil-x", "url": "", "public_key": pub_hex},
     )
-    assert resp.status == 429
+    assert resp.status_code == 429
     svc = client._app[gfs_cluster_key]
     assert len(svc._sync_node_limiter) == 0
     assert await client._app[gfs_cluster_repo_key].list_nodes() == []
@@ -939,7 +939,7 @@ async def test_unapproved_hellos_spend_the_address_budget_not_a_node_budget(
             "public_key": ed25519_public_key(peer_seed).hex(),
         },
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert PEER in svc._sync_node_limiter
     assert GENUINE_IP not in svc._sync_unverified_limiter
 
@@ -980,7 +980,7 @@ async def test_sender_id_comes_only_from_the_signed_body(client):
     canonical = json.dumps(body, separators=(",", ":"), sort_keys=True).encode()
     resp = await client.post(
         "/cluster/sync",
-        data=canonical,
+        content=canonical,
         headers={
             "Content-Type": "application/json",
             "X-Node-Signature": b64url_encode(sign_ed25519(seed, canonical)),
@@ -988,8 +988,8 @@ async def test_sender_id_comes_only_from_the_signed_body(client):
             "X-Forwarded-For": GENUINE_IP,
         },
     )
-    assert resp.status == 400
-    assert (await resp.json())["error"] == "invalid_message"
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "invalid_message"
 
 
 # ─── Timestamp window ─────────────────────────────────────────────────
@@ -1008,8 +1008,8 @@ async def test_stale_or_future_timestamp_is_refused(client, offset):
         ip=ATTACKER_IP,
         ts=int(time.time()) + offset,
     )
-    assert resp.status == 401
-    assert (await resp.json())["error"] == "stale_timestamp"
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "stale_timestamp"
     svc = client._app[gfs_cluster_key]
     assert ATTACKER_IP in svc._sync_unverified_limiter
     assert PEER not in svc._sync_node_limiter
@@ -1030,11 +1030,11 @@ async def test_non_integer_timestamp_is_malformed(client, bad_ts):
         sig = b64url_encode(sign_ed25519(seed, canonical))
     resp = await client.post(
         "/cluster/sync",
-        data=canonical,
+        content=canonical,
         headers={"X-Node-Signature": sig, "X-Forwarded-For": ATTACKER_IP},
     )
-    assert resp.status == 400
-    assert (await resp.json())["error"] == "invalid_timestamp"
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "invalid_timestamp"
     assert ATTACKER_IP in client._app[gfs_cluster_key]._sync_unverified_limiter
 
 
@@ -1046,9 +1046,9 @@ async def test_timestamp_window_follows_the_injected_wall_clock(client):
     resp = await _sync(
         client, from_node=PEER, seed=seed, ip=GENUINE_IP, ts=2_000_000_000 - 299
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 # ─── Replay cache ─────────────────────────────────────────────────────
@@ -1057,7 +1057,7 @@ async def test_timestamp_window_follows_the_injected_wall_clock(client):
 async def _post_raw(client, canonical: bytes, sig: str, ip: str):
     return await client.post(
         "/cluster/sync",
-        data=canonical,
+        content=canonical,
         headers={"X-Node-Signature": sig, "X-Forwarded-For": ip},
     )
 
@@ -1072,13 +1072,13 @@ async def test_replayed_frame_is_refused_and_charged_to_the_address(client):
         NODE_HEARTBEAT, {}, from_node=PEER, signing_key=seed
     )
     resp = await _post_raw(client, canonical, sig, GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
     svc = client._app[gfs_cluster_key]
     assert svc._sync_node_limiter.exhausted(PEER) is False
     for _ in range(3):
         resp = await _post_raw(client, canonical, sig, ATTACKER_IP)
-        assert resp.status == 409
-        assert (await resp.json())["error"] == "replay"
+        assert resp.status_code == 409
+        assert resp.json()["error"] == "replay"
     assert ATTACKER_IP in svc._sync_unverified_limiter
     # The node budget was spent once — by the genuine delivery.
     assert len(svc._sync_node_limiter._hits[PEER]) == 1
@@ -1096,7 +1096,7 @@ async def test_a_rejected_frame_does_not_poison_the_replay_cache(client):
         NODE_HEARTBEAT, {}, from_node=PEER, signing_key=seed
     )
     resp = await _post_raw(client, canonical, sig, GENUINE_IP)
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert len(svc._seen_frames) == 0
 
 
@@ -1112,8 +1112,8 @@ async def test_frames_signed_before_this_process_started_are_refused(client):
         ip=GENUINE_IP,
         ts=int(time.time()) - 60,
     )
-    assert resp.status == 401
-    assert (await resp.json())["error"] == "stale_timestamp"
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "stale_timestamp"
 
 
 async def test_replay_cache_is_sized_from_the_cluster_constants(gfs_db):
@@ -1161,8 +1161,8 @@ async def test_unknown_sig_suite_is_refused_without_fallback(client, suite):
         seed,
     )
     resp = await _post_raw(client, canonical, sig, ATTACKER_IP)
-    assert resp.status == 400
-    assert (await resp.json())["error"] == "unsupported_sig_suite"
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "unsupported_sig_suite"
     assert ATTACKER_IP in client._app[gfs_cluster_key]._sync_unverified_limiter
 
 
@@ -1181,7 +1181,7 @@ async def test_current_frame_with_ed25519_suite_is_accepted(client):
         seed,
     )
     resp = await _post_raw(client, canonical, sig, GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 @pytest.mark.security
@@ -1195,10 +1195,10 @@ async def test_old_shape_frame_without_nonce_or_suite_still_syncs(client):
         seed,
     )
     resp = await _post_raw(client, canonical, sig, GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
     # Without a nonce, a resend of the same bytes is still a replay.
     resp = await _post_raw(client, canonical, sig, GENUINE_IP)
-    assert resp.status == 409
+    assert resp.status_code == 409
 
 
 # ─── Upgrade compatibility ────────────────────────────────────────────
@@ -1253,7 +1253,7 @@ async def test_upgrade_trusts_no_pre_existing_key_and_shared_seed_siblings_stay(
         [("sibling", own_key), ("old-peer", foreign_key), ("legacy-node", derived_key)],
     )
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         repo = app[gfs_cluster_repo_key]
         rows = {n.node_id: n for n in await repo.list_nodes()}
         assert {k: (r.public_key, r.approved_key) for k, r in rows.items()} == {
@@ -1273,24 +1273,24 @@ async def test_upgrade_trusts_no_pre_existing_key_and_shared_seed_siblings_stay(
             )
 
         # The shared-seed sibling is still a member, under our own key.
-        assert (await hello("sibling", own_seed, own_key)).status == 200
+        assert (await hello("sibling", own_seed, own_key)).status_code == 200
         assert (
             await _sync(tc, from_node="sibling", seed=own_seed, ip=GENUINE_IP)
-        ).status == 200
+        ).status_code == 200
 
         # The foreign (TOFU) peer lost membership: re-add it to come back.
         resp = await hello("old-peer", foreign_seed, foreign_key)
-        assert (resp.status, await resp.json()) == (403, {"error": "unapproved_node"})
+        assert (resp.status_code, resp.json()) == (403, {"error": "unapproved_node"})
         resp = await _sync(tc, from_node="old-peer", seed=foreign_seed, ip=GENUINE_IP)
-        assert (resp.status, await resp.json()) == (403, {"error": "unapproved_node"})
+        assert (resp.status_code, resp.json()) == (403, {"error": "unapproved_node"})
 
         # A forger holding the legacy derived key gets nowhere either.
         resp = await hello("legacy-node", derived_seed, derived_key)
-        assert (resp.status, await resp.json()) == (403, {"error": "unapproved_node"})
+        assert (resp.status_code, resp.json()) == (403, {"error": "unapproved_node"})
         resp = await _sync(
             tc, from_node="legacy-node", seed=derived_seed, ip=GENUINE_IP
         )
-        assert (resp.status, await resp.json()) == (403, {"error": "unapproved_node"})
+        assert (resp.status_code, resp.json()) == (403, {"error": "unapproved_node"})
 
         # The admin view: the sibling shares our key; the others need re-adding.
         view = await app[gfs_cluster_key].admin_cluster()
@@ -1316,7 +1316,7 @@ async def test_a_foreign_peer_rejoins_once_an_admin_re_adds_it(client, outbound_
         )
     )
     resp = await _sync(client, from_node="old-peer", seed=seed, ip=GENUINE_IP)
-    assert (resp.status, await resp.json()) == (403, {"error": "unapproved_node"})
+    assert (resp.status_code, resp.json()) == (403, {"error": "unapproved_node"})
     resp = await client.post(
         "/admin/api/cluster/peers",
         json={
@@ -1325,10 +1325,10 @@ async def test_a_foreign_peer_rejoins_once_an_admin_re_adds_it(client, outbound_
             "public_key": pub_hex,
         },
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
     resp = await _sync(client, from_node="old-peer", seed=seed, ip=GENUINE_IP)
-    assert resp.status == 200
-    body = await (await client.get("/admin/api/cluster")).json()
+    assert resp.status_code == 200
+    body = (await client.get("/admin/api/cluster")).json()
     (row,) = [n for n in body["nodes"] if n["node_id"] == "old-peer"]
     assert (row["key_source"], row["public_key"]) == ("approved", pub_hex)
 
@@ -1360,21 +1360,21 @@ async def test_frame_for_another_node_is_refused_and_charged_to_the_address(
     seed = await _register_peer(client)
     canonical, sig = _frame_to(seed, "gfs-node-x")
     resp = await _post_raw(client, canonical, sig, ATTACKER_IP)
-    assert (resp.status, await resp.json()) == (409, {"error": "wrong_recipient"})
+    assert (resp.status_code, resp.json()) == (409, {"error": "wrong_recipient"})
     svc = client._app[gfs_cluster_key]
     assert PEER not in svc._sync_node_limiter
     for _ in range(CLUSTER_UNVERIFIED_RATE_LIMIT_PER_MIN - 1):
         canonical, sig = _frame_to(seed, "gfs-node-x")
         resp = await _post_raw(client, canonical, sig, ATTACKER_IP)
-        assert resp.status == 409
+        assert resp.status_code == 409
     canonical, sig = _frame_to(seed, "gfs-node-x")
-    assert (await _post_raw(client, canonical, sig, ATTACKER_IP)).status == 429
+    assert (await _post_raw(client, canonical, sig, ATTACKER_IP)).status_code == 429
 
 
 async def test_frame_addressed_to_us_is_accepted(client):
     seed = await _register_peer(client)
     canonical, sig = _frame_to(seed, "gfs-node-a")
-    assert (await _post_raw(client, canonical, sig, GENUINE_IP)).status == 200
+    assert (await _post_raw(client, canonical, sig, GENUINE_IP)).status_code == 200
 
 
 @pytest.mark.parametrize("bad", [7, None, ["gfs-node-a"], {"id": "gfs-node-a"}])
@@ -1382,7 +1382,7 @@ async def test_mistyped_recipient_is_malformed(client, bad):
     seed = await _register_peer(client)
     canonical, sig = _frame_to(seed, bad)
     resp = await _post_raw(client, canonical, sig, GENUINE_IP)
-    assert (resp.status, await resp.json()) == (400, {"error": "invalid_message"})
+    assert (resp.status_code, resp.json()) == (400, {"error": "invalid_message"})
 
 
 async def test_frame_without_a_recipient_is_accepted_from_an_older_sender(client):
@@ -1402,7 +1402,7 @@ async def test_frame_without_a_recipient_is_accepted_from_an_older_sender(client
         },
         seed,
     )
-    assert (await _post_raw(client, canonical, sig, GENUINE_IP)).status == 200
+    assert (await _post_raw(client, canonical, sig, GENUINE_IP)).status_code == 200
 
 
 # ─── Peer URL hygiene (admin add-peer, HELLO, /cluster/health) ────────
@@ -1425,7 +1425,7 @@ async def test_admin_add_peer_refuses_an_unsafe_url(client, url):
         "/admin/api/cluster/peers",
         json={"node_id": "c", "url": url, "public_key": _VALID_KEY},
     )
-    assert (resp.status, await resp.json()) == (422, {"error": "invalid_url"})
+    assert (resp.status_code, resp.json()) == (422, {"error": "invalid_url"})
 
 
 @pytest.mark.security
@@ -1443,8 +1443,8 @@ async def test_an_unsafe_hello_url_is_never_stored_or_echoed(client, url):
         type_=NODE_HELLO,
         payload={"node_id": "sibling", "url": url, "public_key": own_key},
     )
-    assert resp.status == 200
-    health = await (await client.get("/cluster/health")).text()
+    assert resp.status_code == 200
+    health = (await client.get("/cluster/health")).text
     peers = {p["node_id"]: p for p in json.loads(health)["peers"]}
     assert "url" not in peers["sibling"]
     for needle in ("X-Inj", "evil", "\\u202e", "\\r", "\\n", "\\u0000"):
@@ -1472,15 +1472,15 @@ async def test_cluster_health_never_lists_peer_urls(client):
             "public_key": own_key,
         },
     )
-    assert resp.status == 200
-    health = await (await client.get("/cluster/health")).text()
+    assert resp.status_code == 200
+    health = (await client.get("/cluster/health")).text
     peers = json.loads(health)["peers"]
     assert {p["node_id"] for p in peers} == {PEER, "sibling"}
     for peer in peers:
         assert set(peer) == {"node_id", "status", "last_seen"}
     for needle in ("10.0.0.5", "28467", f"{PEER}.test"):
         assert needle not in health
-    admin = await (await client.get("/admin/api/cluster")).json()
+    admin = (await client.get("/admin/api/cluster")).json()
     urls = {n["node_id"]: n["url"] for n in admin["nodes"]}
     assert urls["sibling"] == "http://10.0.0.5:28467"
 
@@ -1502,7 +1502,7 @@ async def test_own_key_hello_moves_a_sibling_url_a_foreign_key_cannot(client):
             type_=NODE_HELLO,
             payload={"node_id": "sibling", "url": url, "public_key": own_key},
         )
-        assert resp.status == 200
+        assert resp.status_code == 200
     repo = client._app[gfs_cluster_repo_key]
     (row,) = [n for n in await repo.list_nodes() if n.node_id == "sibling"]
     assert row.url == "http://10.0.0.5:2222"
@@ -1519,7 +1519,7 @@ async def test_own_key_hello_moves_a_sibling_url_a_foreign_key_cannot(client):
             "public_key": pub_hex,
         },
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     (row,) = [n for n in await repo.list_nodes() if n.node_id == "sibling"]
     assert row.url == "http://10.0.0.5:2222"
 
@@ -1534,7 +1534,7 @@ async def test_admin_add_peer_refuses_a_link_local_or_metadata_url(client, url):
         "/admin/api/cluster/peers",
         json={"node_id": "c", "url": url, "public_key": _VALID_KEY},
     )
-    assert (resp.status, await resp.json()) == (422, {"error": "invalid_url"})
+    assert (resp.status_code, resp.json()) == (422, {"error": "invalid_url"})
 
 
 # ─── Failed-verify budget per (node, address) ─────────────────────────
@@ -1545,7 +1545,7 @@ async def _shed(client, ip: str) -> None:
     default ``trusted_proxies``)."""
     for _ in range(CLUSTER_UNVERIFIED_RATE_LIMIT_PER_MIN):
         await client.post(
-            "/cluster/sync", data=b"junk", headers={"X-Forwarded-For": ip}
+            "/cluster/sync", content=b"junk", headers={"X-Forwarded-For": ip}
         )
 
 
@@ -1561,9 +1561,9 @@ async def test_forgeries_from_other_hosts_cannot_lock_a_member_out(client):
     await _shed(client, ATTACKER_IP)
     for _ in range(CLUSTER_FAILED_VERIFY_RATE_LIMIT_PER_MIN):
         resp = await _sync(client, from_node=PEER, seed=None, ip=ATTACKER_IP)
-        assert resp.status == 429
+        assert resp.status_code == 429
     resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 @pytest.mark.security
@@ -1596,7 +1596,7 @@ async def test_every_rejection_from_a_shed_address_is_429(client):
     await _register_peer(client)
     await _shed(client, ATTACKER_IP)
     resp = await _sync(client, from_node=PEER, seed=None, ip=ATTACKER_IP)
-    assert (resp.status, await resp.json()) == (429, {"error": "rate_limited"})
+    assert (resp.status_code, resp.json()) == (429, {"error": "rate_limited"})
     assert resp.headers["Retry-After"] == "60"
 
 
@@ -1612,12 +1612,12 @@ async def test_a_node_over_its_replay_share_is_refused_503(client, monkeypatch):
     monkeypatch.setattr(client._app[gfs_cluster_key]._seen_frames, "_per_node_cap", 2)
     for _ in range(2):
         resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-        assert resp.status == 200
+        assert resp.status_code == 200
     resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
-    assert (resp.status, await resp.json()) == (503, {"error": "replay_cache_full"})
+    assert (resp.status_code, resp.json()) == (503, {"error": "replay_cache_full"})
     assert resp.headers["Retry-After"] == "60"
     resp = await _sync(client, from_node="gfs-node-c", seed=other, ip=GENUINE_IP)
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 @pytest.mark.security
@@ -1643,13 +1643,13 @@ async def test_own_key_hellos_cannot_grow_the_roster_without_bound(client):
         )
 
     resp = await hello("sib-new")
-    assert (resp.status, await resp.json()) == (403, {"error": "cluster_full"})
+    assert (resp.status_code, resp.json()) == (403, {"error": "cluster_full"})
     assert "sib-new" not in {n.node_id for n in await repo.list_nodes()}
     # A sibling already on the roster still gets through.
-    assert (await hello("sib-0")).status == 200
+    assert (await hello("sib-0")).status_code == 200
     # And once one is removed, a new one can join.
     await repo.remove_node("sib-1")
-    assert (await hello("sib-new")).status == 200
+    assert (await hello("sib-new")).status_code == 200
 
 
 # ─── Stale shared-seed siblings (Nomad allocation churn) ─────────────────
@@ -1688,10 +1688,10 @@ async def test_stale_siblings_are_collected_so_a_new_one_can_join(client, monkey
             )
         )
     resp = await _own_key_hello(client, "alloc-new")
-    assert (resp.status, await resp.json()) == (403, {"error": "cluster_full"})
+    assert (resp.status_code, resp.json()) == (403, {"error": "cluster_full"})
     await svc._heartbeat_tick()
     assert await repo.list_nodes() == []
-    assert (await _own_key_hello(client, "alloc-new")).status == 200
+    assert (await _own_key_hello(client, "alloc-new")).status_code == 200
 
 
 async def _never_reachable(self, peer_url: str) -> bool:
@@ -1757,7 +1757,7 @@ async def test_only_shared_seed_rows_count_towards_cluster_full(client, tmp_dir)
         await repo.insert_node(
             ClusterNode(node_id=f"tofu-{i}", url=f"http://t{i}.test", public_key=key)
         )
-    assert (await _own_key_hello(client, "sibling")).status == 200
+    assert (await _own_key_hello(client, "sibling")).status_code == 200
 
 
 # ─── Admin approval race ──────────────────────────────────────────────────
@@ -1786,7 +1786,7 @@ async def test_a_losing_concurrent_approval_moves_nothing_and_is_a_conflict(
         "/admin/api/cluster/peers",
         json={"node_id": "node-c", "url": "http://loser.test", "public_key": loser_key},
     )
-    assert (resp.status, await resp.json()) == (409, {"error": "key_mismatch"})
+    assert (resp.status_code, resp.json()) == (409, {"error": "key_mismatch"})
     (row,) = await repo.list_nodes()
     assert (row.approved_key, row.approved_url, row.url) == (
         winner_key,
@@ -1817,7 +1817,7 @@ async def test_node_drain_hint_is_dispatched(client, monkeypatch):
         type_=NODE_DRAIN_HINT,
         payload={"instances": [_HOUSEHOLD]},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert seen == [[_HOUSEHOLD]]
 
 
@@ -1838,7 +1838,7 @@ async def test_a_drain_hint_flushes_an_envelope_queued_by_another_node(client):
     peer_seed = await _register_peer(client)
     sealed = {"kem_suite": "x25519", "eph_pk": "ZXBo", "ciphertext": "cross-node"}
 
-    async with client.ws_connect("/gfs/ws") as ws:
+    async with await client.websocket("/gfs/ws") as ws:
         ts = int(time.time())
         await ws.send_json(
             {
@@ -1876,7 +1876,7 @@ async def test_a_drain_hint_flushes_an_envelope_queued_by_another_node(client):
             type_=NODE_DRAIN_HINT,
             payload={"instances": [_HOUSEHOLD]},
         )
-        assert resp.status == 200
+        assert resp.status_code == 200
         frame = await asyncio.wait_for(ws.receive_json(), timeout=5)
 
     assert frame == {"type": "envelope", "sealed": sealed}
@@ -1917,8 +1917,8 @@ async def test_node_drain_hint_relays_are_dispatched_and_answer_held(
             type_=NODE_DRAIN_HINT,
             payload=payload,
         )
-        assert resp.status == 200
-        replies.append(await resp.json())
+        assert resp.status_code == 200
+        replies.append(resp.json())
     assert seen == [relays]
     assert replies == [
         {"status": "ok", "held": {"space:sp": [_HOUSEHOLD]}},

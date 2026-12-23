@@ -7,14 +7,14 @@ Author-only HTTP surface that drives :class:`HighlightPublicationService`:
 * ``DELETE /api/highlights/{id}/publish``        full unpublish (drops every token)
 * ``DELETE /api/highlights/{id}/publish/{token}`` revoke a single share token
 
-Errors flow through :class:`BaseView._iter` — the service raises
+Errors flow through :class:`BaseView.dispatch` — the service raises
 :class:`HighlightNotFoundError` (→ 404) on author mismatches and
 :class:`HighlightPublicationError` (→ 502) on GFS round-trip failures.
 """
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     highlight_publication_service_key,

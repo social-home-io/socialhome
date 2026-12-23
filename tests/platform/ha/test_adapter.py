@@ -6,9 +6,8 @@ import asyncio
 import json
 from collections.abc import AsyncIterable
 
-import aiohttp
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.app_keys import (
     db_key,
@@ -19,6 +18,7 @@ from socialhome.app_keys import (
 )
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
 from socialhome.db.database import AsyncDatabase
+from socialhome.http_client import new_client
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.platform.adapter import Capability
 from socialhome.platform.ha.adapter import HomeAssistantAdapter
@@ -301,7 +301,7 @@ async def test_local_password_login_round_trip(tmp_path):
     app[db_key] = db
     app[instance_config_repo_key] = SqliteInstanceConfigRepo(db)
     app[event_bus_key] = EventBus()
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app[http_session_key] = session
         adapter = HomeAssistantAdapter(
             ha_url="http://ha.local:8123",
@@ -346,7 +346,7 @@ async def test_local_password_wrong_returns_none(tmp_path):
     app[db_key] = db
     app[instance_config_repo_key] = SqliteInstanceConfigRepo(db)
     app[event_bus_key] = EventBus()
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app[http_session_key] = session
         adapter = HomeAssistantAdapter(
             ha_url="http://ha.local",
@@ -376,7 +376,7 @@ async def test_change_password_keeps_admin_and_display_name(tmp_path):
     app[db_key] = db
     app[instance_config_repo_key] = SqliteInstanceConfigRepo(db)
     app[event_bus_key] = EventBus()
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app[http_session_key] = session
         adapter = HomeAssistantAdapter(
             ha_url="http://ha.local",
@@ -890,7 +890,7 @@ async def test_on_startup_does_not_provision_users(tmp_path, monkeypatch):
     app[db_key] = db
     app[instance_config_repo_key] = SqliteInstanceConfigRepo(db)
     app[event_bus_key] = EventBus()
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app[http_session_key] = session
         adapter = HomeAssistantAdapter(
             ha_url="http://ha.local:8123",
@@ -948,7 +948,7 @@ async def test_get_federation_base_appends_inbox_path(tmp_path):
     app[db_key] = db
     app[instance_config_repo_key] = SqliteInstanceConfigRepo(db)
     app[event_bus_key] = EventBus()
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app[http_session_key] = session
         adapter = HomeAssistantAdapter(
             ha_url="http://ha.local:8123",
@@ -987,7 +987,7 @@ async def test_get_federation_base_strips_trailing_slash(tmp_path):
     app[db_key] = db
     app[instance_config_repo_key] = SqliteInstanceConfigRepo(db)
     app[event_bus_key] = EventBus()
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app[http_session_key] = session
         adapter = HomeAssistantAdapter(
             ha_url="http://ha.local:8123",
@@ -1027,7 +1027,7 @@ async def test_get_federation_base_idempotent_if_already_appended(tmp_path):
     app[db_key] = db
     app[instance_config_repo_key] = SqliteInstanceConfigRepo(db)
     app[event_bus_key] = EventBus()
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app[http_session_key] = session
         adapter = HomeAssistantAdapter(
             ha_url="http://ha.local:8123",
@@ -1096,7 +1096,7 @@ async def test_on_startup_wires_the_ice_sync_and_applies_to_federation(
     """``on_startup`` must start the pull and route it to the federation
     service — the ``_apply`` closure had no test at all, so nothing pinned
     that the fetched list actually lands anywhere."""
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app = _ha_adapter_app(ice_db, db_key, event_bus_key, session)
         fed = _RecordingFederation()
         app[federation_service_key] = fed
@@ -1121,7 +1121,7 @@ async def test_on_startup_wires_the_ice_sync_and_applies_to_federation(
 
 async def test_on_startup_tolerates_no_federation_service(tmp_path, ice_db):
     """Federation unwired (or wired later) must not break adapter startup."""
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app = _ha_adapter_app(ice_db, db_key, event_bus_key, session)
         adapter = HomeAssistantAdapter(
             ha_url="http://ha.local:8123",
@@ -1137,7 +1137,7 @@ async def test_on_startup_tolerates_no_federation_service(tmp_path, ice_db):
 async def test_empty_ha_reply_leaves_federation_untouched(tmp_path, ice_db):
     """The #1 finding, at the wiring level: HA with nothing to offer must
     not blank out the operator's configured ICE servers."""
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app = _ha_adapter_app(ice_db, db_key, event_bus_key, session)
         fed = _RecordingFederation()
         app[federation_service_key] = fed
@@ -1195,7 +1195,7 @@ async def test_on_startup_releases_the_ice_gate_after_the_first_attempt(
     """Even when HA has nothing usable to offer, the first fetch attempt must
     release the transport's ICE gate — otherwise every haos/ha boot pays the
     full prime timeout on its first outbound federation send."""
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app = _ha_adapter_app(ice_db, db_key, event_bus_key, session)
         fed = _PrimingFederation()
         app[federation_service_key] = fed

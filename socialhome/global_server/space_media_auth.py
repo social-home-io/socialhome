@@ -33,7 +33,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from aiohttp import web
+from wirehawk import web
 
 from ..crypto import counting_ed25519_verifies, verify_ed25519
 from ..domain.gfs_space_media import (
@@ -46,12 +46,17 @@ from ..domain.gfs_space_media import (
     SpaceMediaUploadAuth,
     media_delete_payload,
 )
+from ..http_server import routed_path
 from .federation import (
     TIMING_UNIFORM_DUMMY_KEY_HEX,
     TIMING_UNIFORM_DUMMY_SIG,
     SeenPayloadCache,
 )
-from .public import ClientIpResolver, SlidingWindowCounter, node_share
+from .public import (
+    ClientIpResolver,
+    SlidingWindowCounter,
+    node_share,
+)
 
 if TYPE_CHECKING:
     from .channels import GfsChannelService
@@ -230,7 +235,8 @@ def _burn_verifies(n: int) -> None:
         verify_ed25519(key, _BURN_MESSAGE, TIMING_UNIFORM_DUMMY_SIG)
 
 
-#: The routed writes, by aiohttp canonical path → method. One scope-free
+#: The routed writes, by route path (parameters without their patterns,
+#: :func:`~socialhome.http_server.routed_path`) → method. One scope-free
 #: path: the scope rides only inside the signed claim / delete body, never
 #: in a URL an access log or a proxy keeps.
 SPACE_MEDIA_WRITE_ROUTES: dict[str, str] = {
@@ -255,12 +261,8 @@ def build_space_media_rate_limit(
     its :func:`~.public.node_share` of the budget."""
     counter = SlidingWindowCounter(SPACE_MEDIA_MAX_PER_MINUTE_PER_IP)
 
-    @web.middleware
-    async def _rate_limit(request: web.Request, handler):
-        route = request.match_info.route
-        resource = route.resource if route is not None else None
-        canonical = resource.canonical if resource is not None else None
-        if not is_space_media_write(request.method, canonical):
+    async def _rate_limit(request: web.AsyncRequest, handler):
+        if not is_space_media_write(request.method, routed_path(request)):
             return await handler(request)
         limit = SPACE_MEDIA_MAX_PER_MINUTE_PER_IP
         share = limit if nodes is None else node_share(limit, nodes())

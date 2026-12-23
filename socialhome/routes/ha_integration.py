@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import logging
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     instance_config_repo_key,

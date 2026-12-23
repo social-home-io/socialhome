@@ -23,9 +23,9 @@ the full `pnpm build` at pre-push.
   `tests/services/test_foo_service.py`. Adding a new source file
   without its mirror test file is a smell.
 - **No real network, no real disk in unit tests.** Repositories are
-  in-memory stubs; HTTP calls are mocked via `aioresponses`. Real
-  SQLite (in `tmp_path`) and a real `aiohttp` `TestClient` only
-  appear in integration tests.
+  in-memory stubs; HTTP calls are mocked via `wirehawk_mock`. Real
+  SQLite (in `tmp_path`) and a real wirehawk server only appear in
+  integration tests.
 - **Federation tests** spin up two in-process instances sharing an
   in-memory queue — never sockets.
 - **Tests mock at the test boundary.** No env-var-gated stubs or
@@ -68,7 +68,7 @@ Two `pytest.ini_options` markers are registered:
 | Marker | Meaning |
 |---|---|
 | `security` | Spec §27 release-blocker protocol / security test. Failure blocks deployment regardless of overall coverage. |
-| `integration` | Touches a real SQLite (in `tmp_path`) and a real `aiohttp` `TestClient` (§27.5). |
+| `integration` | Touches a real SQLite (in `tmp_path`) and a real wirehawk server (§27.5). |
 
 Run only the release-blockers (the fast local pre-commit check):
 
@@ -362,8 +362,8 @@ How to change the set (run with [uv](https://docs.astral.sh/uv/) on
 
 - **Bump a direct dependency:** edit its `==` pin in `pyproject.toml`,
   then `scripts/lock.sh`.
-- **Bump one transitive dependency** (e.g. a security fix in `yarl`):
-  `scripts/lock.sh --upgrade-package yarl`.
+- **Bump one transitive dependency** (e.g. a security fix in `cffi`):
+  `scripts/lock.sh --upgrade-package cffi`.
 - **Refresh every transitive dependency** the pins allow:
   `scripts/lock.sh --upgrade`.
 - **Check without changing anything:** `scripts/lock.sh --check` (what
@@ -452,17 +452,16 @@ instead of being killed as an orphan process with no clue.
 
 `[tool.pytest.ini_options] filterwarnings = ["error", …]` turns every
 warning into a test failure, so a new one is fixed in the PR that adds it
-instead of joining a summary nobody reads. The only exception is a narrow,
-commented third-party one (aiohttp's advisory about posting a >1 MiB
-`bytes` body, which the upload-limit tests do on purpose). The patterns
-that used to warn, and what to do instead:
+instead of joining a summary nobody reads. There is no exception today; add
+one only for a third-party warning that cannot be fixed here, narrow and
+commented. The patterns that used to warn, and what to do instead:
 
 - **Close every `sqlite3` connection.** An `AsyncDatabase` a fixture
   starts is shut down in its teardown (`yield`, then `await
   db.shutdown()`). Raw connections in `tests/db/` go through
   `tests.db.connections.connect`, which closes them after the test.
-- **Never mutate a started aiohttp app.** `app[key] = …` after startup is
-  deprecated ("Changing state of started or joined application"). Route
+- **Never mutate a started app.** `app[key] = …` after startup is refused:
+  the state is frozen. Route
   tests build the client with the double already in place:
   `await make_client({key: stub})` (or a callable that receives the
   started app), `client_with_stubs` for a stub fixture, and
@@ -470,11 +469,10 @@ that used to warn, and what to do instead:
   the override is the app's last startup step, before the freeze.
   Patching a method on a service object (`monkeypatch.setattr(db,
   "fetchone", …)`) is fine; the app dict is what is frozen.
-- **Route tests run the server with production's handler cancellation**
-  (`ProductionLikeTestServer`, `handler_cancellation=False` like
-  `web.run_app`). aiohttp's `TestServer` cancels a handler as soon as its
-  client hangs up, which stranded files that a streaming handler had open
-  mid-read.
+- **Route tests run on wirehawk's real server** (`AsyncTestServer`), with
+  the app's own `ServerConfig`. As in production a handler is not cancelled
+  when its client hangs up; it runs to its end, or to its next read from or
+  write to that client.
 - **Give an `AsyncMock` the plain attributes the code reads.** Every
   attribute of an `AsyncMock` is another `AsyncMock`; `fed.own_identity_pk.hex()`
   on one returns a coroutine nobody awaits.
@@ -541,7 +539,7 @@ Rules for new tests, from the root causes fixed so far:
   (`test_relay_failure_is_uniform_and_immediate`).
 - **A fake server must behave like the real one at shutdown** — e.g. read
   its WebSocket so it answers the client's CLOSE, or the client's close
-  handshake waits out aiohttp's timeout.
+  handshake waits out its close timeout.
 - Check with `pytest --durations=25`; CI prints the same list, so a new
   multi-second test is visible in every run.
 

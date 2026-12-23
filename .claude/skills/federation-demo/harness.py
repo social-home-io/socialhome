@@ -58,6 +58,8 @@ from pathlib import Path
 from typing import Any
 
 import av
+from wirehawk import WebSocketConfig, WSMsgType, web
+from wirehawk.client import AsyncClient
 
 #: The checkout this harness lives in — ``<repo>/.claude/skills/federation-demo``.
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -450,6 +452,16 @@ _ALL_SECTIONS = {
     "gallery": True,
     "stickies": True,
 }
+
+
+def _http_client(total: float = 300.0) -> AsyncClient:
+    """An async client with one deadline of *total* seconds per request, no
+    cookies kept, no redirects followed and no proxy from the environment."""
+    from socialhome.http_client import new_client, total_timeout
+
+    return new_client(
+        timeout=total_timeout(total), cookie_jar=False, follow_redirects=False
+    )
 
 
 def _request(
@@ -1353,8 +1365,6 @@ def _gfs_cluster_cross_node_media(urls: list[str]) -> None:
     import asyncio
     import os as _os
 
-    import aiohttp
-
     from socialhome.crypto import (
         b64url_encode,
         derive_instance_id,
@@ -1392,14 +1402,14 @@ def _gfs_cluster_cross_node_media(urls: list[str]) -> None:
             "accepts": ["envelope_media"],
         }
 
-    async def _post(http: aiohttp.ClientSession, body: bytes) -> None:
-        async with http.post(
+    async def _post(http: AsyncClient, body: bytes) -> None:
+        r = await http.post(
             f"{urls[0]}/gfs/envelope",
-            data=body,
+            content=body,
             headers={"Content-Type": "application/octet-stream"},
-        ) as r:
-            if r.status != 202:
-                raise SystemExit(f"gfs-cluster: media frame via node 0 → {r.status}")
+        )
+        if r.status_code != 202:
+            raise SystemExit(f"gfs-cluster: media frame via node 0 → {r.status_code}")
 
     async def _binary(ws, timeout: float = 15.0) -> bytes:
         deadline = time.monotonic() + timeout
@@ -1408,18 +1418,20 @@ def _gfs_cluster_cross_node_media(urls: list[str]) -> None:
                 msg = await ws.receive(timeout=left)
             except TimeoutError:
                 break
-            if msg.type == aiohttp.WSMsgType.BINARY:
+            if msg.type == WSMsgType.BINARY:
                 return msg.data
-            if msg.type != aiohttp.WSMsgType.TEXT:
+            if msg.type != WSMsgType.TEXT:
                 break
         raise SystemExit(
             "gfs-cluster: no binary media frame on the socket held by node 1 — "
             "cross-node media delivery is broken (shared media queue / drain hint)"
         )
 
+    media_ws = WebSocketConfig(max_message_size=4 << 20)
+
     async def _run() -> None:
-        async with aiohttp.ClientSession() as http:
-            ws = await http.ws_connect(f"{urls[1]}/gfs/ws", max_msg_size=4 << 20)
+        async with _http_client() as http:
+            ws = await http.websocket(f"{urls[1]}/gfs/ws", config=media_ws)
             await ws.send_json(_hello())
             await asyncio.sleep(0.5)
             live = build_relay_media_body(iid, _os.urandom(516 * 1024 + _SEAL))
@@ -1435,7 +1447,7 @@ def _gfs_cluster_cross_node_media(urls: list[str]) -> None:
             queued = build_relay_media_body(iid, _os.urandom(256 * 1024 + _SEAL))
             await _post(http, queued)
             await asyncio.sleep(1.0)
-            ws = await http.ws_connect(f"{urls[1]}/gfs/ws", max_msg_size=4 << 20)
+            ws = await http.websocket(f"{urls[1]}/gfs/ws", config=media_ws)
             await ws.send_json(_hello())
             if await _binary(ws) != queued:
                 raise SystemExit("gfs-cluster: the queued media frame changed")
@@ -1455,8 +1467,6 @@ async def _gfs_cluster_ticket_cache(
     from *url*'s signed ``/gfs/info`` (verified under the GFS key) and
     cross-checked by the key guard against a second read over a separate,
     cookie-less session — from *anon_url* (another node) when given."""
-    import aiohttp
-
     from socialhome.federation.gfs_mailbox import (
         MailboxTicketCache,
         TicketKeyGuard,
@@ -1472,8 +1482,7 @@ async def _gfs_cluster_ticket_cache(
     iid, seed = household
 
     async def anon_view():
-        jar = aiohttp.DummyCookieJar()
-        async with aiohttp.ClientSession(cookie_jar=jar) as anon:
+        async with _http_client() as anon:
             return await read_ticket_issuer(
                 anon, anon_url or url, gfs_public_key=gfs_pk
             )
@@ -1498,8 +1507,6 @@ def _gfs_cluster_mailbox_tickets(urls: list[str]) -> None:
     is refused ``403 ticket_required``. No ticket shows in any node's log."""
     import asyncio
 
-    import aiohttp
-
     from socialhome.crypto import b64url_encode
     from socialhome.federation.gfs_mailbox import (
         build_register_body,
@@ -1514,7 +1521,7 @@ def _gfs_cluster_mailbox_tickets(urls: list[str]) -> None:
     spent: list[str] = []
 
     async def _run() -> None:
-        async with aiohttp.ClientSession() as http:
+        async with _http_client() as http:
             tickets = await _gfs_cluster_ticket_cache(
                 http, urls[0], household, anon_url=urls[1]
             )
@@ -1531,18 +1538,18 @@ def _gfs_cluster_mailbox_tickets(urls: list[str]) -> None:
             print("  a ticket from node 0 registered a new mailbox on node 1 ✓")
             second = derive_mailbox_keys(root, gfs_id, 937300)
             body = build_register_body(second, gfs_id, ticket=ticket)
-            async with http.post(f"{urls[0]}/gfs/mailbox/register", json=body) as r:
-                err = (await r.json()).get("error")
-                if (r.status, err) != (409, "ticket_spent"):
-                    raise SystemExit(
-                        f"gfs-cluster: a reused ticket on node 0 → {r.status} {err}"
-                    )
+            r = await http.post(f"{urls[0]}/gfs/mailbox/register", json=body)
+            err = r.json().get("error")
+            if (r.status_code, err) != (409, "ticket_spent"):
+                raise SystemExit(
+                    f"gfs-cluster: a reused ticket on node 0 → {r.status_code} {err}"
+                )
             print("  the same ticket again on node 0 → 409 ticket_spent ✓")
             body = build_register_body(second, gfs_id)
-            async with http.post(f"{urls[1]}/gfs/mailbox/register", json=body) as r:
-                err = (await r.json()).get("error")
-                if (r.status, err) != (403, "ticket_required"):
-                    raise SystemExit(f"gfs-cluster: no ticket → {r.status} {err}")
+            r = await http.post(f"{urls[1]}/gfs/mailbox/register", json=body)
+            err = r.json().get("error")
+            if (r.status_code, err) != (403, "ticket_required"):
+                raise SystemExit(f"gfs-cluster: no ticket → {r.status_code} {err}")
             print("  a new mailbox without a ticket → 403 ticket_required ✓")
 
     asyncio.run(_run())
@@ -1565,8 +1572,6 @@ def _gfs_cluster_mailboxes(urls: list[str]) -> None:
     import asyncio
     import os as _os
 
-    import aiohttp
-
     from socialhome.domain.relay_media_frame import (
         RELAY_MEDIA_SEAL_OVERHEAD_BYTES as _SEAL,
         build_relay_media_body,
@@ -1587,10 +1592,13 @@ def _gfs_cluster_mailboxes(urls: list[str]) -> None:
     keys = derive_mailbox_keys(new_mailbox_root(), gfs_id, 413420)
     sealed = {"kem_suite": "x25519", "eph_pk": "ZXBo", "ciphertext": "bWFpbGJveA"}
 
-    async def _post(http: aiohttp.ClientSession, *, json=None, data=None) -> None:
-        async with http.post(f"{urls[0]}/gfs/envelope", json=json, data=data) as r:
-            if r.status != 202:
-                raise SystemExit(f"gfs-cluster: envelope via node 0 → {r.status}")
+    async def _post(http: AsyncClient, *, json=None, data=None) -> None:
+        headers = {"Content-Type": "application/octet-stream"} if data else None
+        r = await http.post(
+            f"{urls[0]}/gfs/envelope", json=json, content=data, headers=headers
+        )
+        if r.status_code != 202:
+            raise SystemExit(f"gfs-cluster: envelope via node 0 → {r.status_code}")
 
     async def _next(claim: MailboxClaim, what: str):
         frame = await claim.receive(timeout=15.0)
@@ -1602,7 +1610,7 @@ def _gfs_cluster_mailboxes(urls: list[str]) -> None:
         return frame
 
     async def _run() -> None:
-        async with aiohttp.ClientSession() as http:
+        async with _http_client() as http:
             tickets = await _gfs_cluster_ticket_cache(http, urls[0], household)
             await tickets.refill()
             await register_mailbox(http, urls[0], keys, gfs_id, tickets=tickets)
@@ -1661,8 +1669,6 @@ def _gfs_cluster_mailbox_other_id(all_urls: list[str]) -> None:
     import asyncio
     import contextlib
     import os as _os
-
-    import aiohttp
 
     from socialhome.domain.relay_media_frame import (
         RELAY_MEDIA_SEAL_OVERHEAD_BYTES as _SEAL,
@@ -1728,26 +1734,28 @@ def _gfs_cluster_mailbox_other_id(all_urls: list[str]) -> None:
                     await asyncio.sleep(2.0)
 
         async def _run() -> None:
-            async with aiohttp.ClientSession() as http:
+            async with _http_client() as http:
                 tickets = await _gfs_cluster_ticket_cache(http, all_urls[0], household)
                 await tickets.refill()
                 await register_mailbox(http, all_urls[0], keys, id_0, tickets=tickets)
                 async with contextlib.aclosing(await _claim_when_known(http)) as claim:
-                    async with http.post(
+                    r = await http.post(
                         f"{all_urls[0]}/gfs/envelope",
                         json={"to_instance": keys.mailbox_id, "sealed": sealed},
-                    ) as r:
-                        assert r.status == 202
+                    )
+                    assert r.status_code == 202
                     got = await claim.receive(timeout=15.0)
                     if got != {"type": "envelope", "sealed": sealed}:
                         raise SystemExit(f"gfs-cluster: other-id envelope: {got!r}")
                     media = build_relay_media_body(
                         keys.mailbox_id, _os.urandom(256 * 1024 + _SEAL)
                     )
-                    async with http.post(
-                        f"{all_urls[0]}/gfs/envelope", data=media
-                    ) as r:
-                        assert r.status == 202
+                    r = await http.post(
+                        f"{all_urls[0]}/gfs/envelope",
+                        content=media,
+                        headers={"Content-Type": "application/octet-stream"},
+                    )
+                    assert r.status_code == 202
                     if await claim.receive(timeout=15.0) != media:
                         raise SystemExit("gfs-cluster: other-id media frame changed")
 
@@ -1818,8 +1826,6 @@ def _gfs_cluster_cross_node_moment(urls: list[str]) -> None:
     further 2 s window must stay empty).
     """
     import asyncio
-
-    import aiohttp
 
     from socialhome.crypto import b64url_encode, sign_ed25519
     from socialhome.moment_public_seal import seal_body
@@ -1901,7 +1907,7 @@ def _gfs_cluster_cross_node_moment(urls: list[str]) -> None:
                 msg = await ws.receive(timeout=left)
             except TimeoutError:
                 break
-            if msg.type != aiohttp.WSMsgType.TEXT:
+            if msg.type != WSMsgType.TEXT:
                 break
             frame = json.loads(msg.data)
             if frame.get("type") == frame_type:
@@ -1911,10 +1917,10 @@ def _gfs_cluster_cross_node_moment(urls: list[str]) -> None:
         return frames
 
     async def _run() -> None:
-        async with aiohttp.ClientSession() as http:
+        async with _http_client() as http:
             sockets = []
             for url, (iid, seed) in zip(urls, followers, strict=True):
-                ws = await http.ws_connect(f"{url}/gfs/ws")
+                ws = await http.websocket(f"{url}/gfs/ws")
                 await ws.send_json(_hello(iid, seed))
                 sockets.append(ws)
             await asyncio.sleep(1.0)  # every socket registered on its node
@@ -1923,11 +1929,9 @@ def _gfs_cluster_cross_node_moment(urls: list[str]) -> None:
                 ("delete", "incoming_public_moment_delete", 1 % len(urls)),
             ):
                 envelope = _envelope("create" if path == "publish" else "delete")
-                async with http.post(
-                    f"{urls[via]}/gfs/moments/{path}", json=envelope
-                ) as r:
-                    if r.status != 200:
-                        raise SystemExit(f"gfs-cluster: moment {path} → {r.status}")
+                r = await http.post(f"{urls[via]}/gfs/moments/{path}", json=envelope)
+                if r.status_code != 200:
+                    raise SystemExit(f"gfs-cluster: moment {path} → {r.status_code}")
                 for index, ws in enumerate(sockets):
                     got = await _frames(ws, frame_type, 10.0, first=True)
                     got += await _frames(ws, frame_type, 2.0, first=False)
@@ -2076,8 +2080,6 @@ def _gfs_cluster_cross_node_broadcast(urls: list[str]) -> None:
     """
     import asyncio
 
-    import aiohttp
-
     from socialhome.crypto import b64url_encode, sign_ed25519
     from socialhome.domain.gfs_channel import ChannelPublishAnonRequest
     from socialhome.gfs_channel import sign_publish_anon
@@ -2104,7 +2106,7 @@ def _gfs_cluster_cross_node_broadcast(urls: list[str]) -> None:
                 msg = await ws.receive(timeout=left)
             except TimeoutError:
                 break
-            if msg.type != aiohttp.WSMsgType.TEXT:
+            if msg.type != WSMsgType.TEXT:
                 break
             frame = json.loads(msg.data)
             if frame.get("type") == "relay" and frame.get("channel_id") == channel_id:
@@ -2114,10 +2116,10 @@ def _gfs_cluster_cross_node_broadcast(urls: list[str]) -> None:
         return frames
 
     async def _run() -> None:
-        async with aiohttp.ClientSession() as http:
+        async with _http_client() as http:
             sockets = []
             for url, (iid, seed) in zip(urls, seats, strict=True):
-                ws = await http.ws_connect(f"{url}/gfs/ws")
+                ws = await http.websocket(f"{url}/gfs/ws")
                 await ws.send_json(_hello(iid, seed))
                 sockets.append(ws)
             await asyncio.sleep(1.0)  # every socket registered on its node
@@ -2135,14 +2137,13 @@ def _gfs_cluster_cross_node_broadcast(urls: list[str]) -> None:
                 ),
                 writer_seed=channel["writer_seed"],
             )
-            async with http.post(
+            r = await http.post(
                 f"{urls[0]}/gfs/channels/publish-anon", json=req.to_wire()
-            ) as r:
-                if r.status not in (200, 202):
-                    raise SystemExit(
-                        f"gfs-cluster: channel publish-anon → {r.status} "
-                        f"{await r.text()}"
-                    )
+            )
+            if r.status_code not in (200, 202):
+                raise SystemExit(
+                    f"gfs-cluster: channel publish-anon → {r.status_code} {r.text}"
+                )
             for index, ws in enumerate(sockets):
                 got = await _relays(ws, 10.0, first=True)
                 got += await _relays(ws, 2.0, first=False)
@@ -2223,13 +2224,10 @@ backend gfs_app
 
 
 def _python_balancer(urls: list[str], tags: list[str]):
-    """An aiohttp stand-in for the HAProxy rules (round-robin, plus the
+    """An in-process stand-in for the HAProxy rules (round-robin, plus the
     route tag in a session, relay id or space-media serve ticket). Returns
     ``start`` / ``stop`` coroutines."""
     import itertools
-
-    import aiohttp
-    from aiohttp import web
 
     by_tag = dict(zip(tags, urls, strict=True))
     rotation = itertools.cycle(urls)
@@ -2239,7 +2237,7 @@ def _python_balancer(urls: list[str], tags: list[str]):
         tag = str(scoped or "").partition(".")[0]
         return by_tag.get(tag)
 
-    async def _proxy(request: web.Request) -> web.StreamResponse:
+    async def _proxy(request: web.AsyncRequest) -> web.AsyncStreamResponse:
         body = await request.read()
         path = request.path
         target = None
@@ -2258,37 +2256,37 @@ def _python_balancer(urls: list[str], tags: list[str]):
             for k, v in request.headers.items()
             if k.lower() not in ("host", "content-length", "transfer-encoding")
         }
-        async with state["http"].request(
+        async with state["http"].stream(
             request.method,
             target + request.path_qs,
-            data=body or None,
+            content=body or None,
             headers=headers,
-            allow_redirects=False,
         ) as upstream:
-            resp = web.StreamResponse(status=upstream.status)
-            for k, v in upstream.headers.items():
-                if k.lower() not in (
-                    "content-length",
-                    "transfer-encoding",
-                    "content-encoding",
-                ):
-                    resp.headers[k] = v
+            resp = web.AsyncStreamResponse(
+                status=upstream.status_code,
+                headers=[
+                    (k, v)
+                    for k, v in upstream.headers.multi_items()
+                    if k.lower()
+                    not in ("content-length", "transfer-encoding", "content-encoding")
+                ],
+            )
             await resp.prepare(request)
-            async for chunk in upstream.content.iter_any():
+            async for chunk in upstream.iter_bytes():
                 await resp.write(chunk)
             await resp.write_eof()
             return resp
 
     async def start() -> None:
-        state["http"] = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120))
+        state["http"] = _http_client(total=120.0)
         app = web.Application()
-        app.router.add_route("*", "/{tail:.*}", _proxy)
-        state["runner"] = web.AppRunner(app)
-        await state["runner"].setup()
-        await web.TCPSite(state["runner"], "127.0.0.1", GFS_CLUSTER_LB_PORT).start()
+        app.add_route("*", "/{tail:.*}", _proxy)
+        listen = web.ListenConfig(host="127.0.0.1", port=GFS_CLUSTER_LB_PORT)
+        state["server"] = app.make_async_server(web.ServerConfig(listen=[listen]))
+        await state["server"].start()
 
     async def stop() -> None:
-        await state["runner"].cleanup()
+        await state["server"].stop()
         await state["http"].close()
 
     return start, stop
@@ -2311,8 +2309,6 @@ def _gfs_cluster_highlight_link(urls: list[str], tags: list[str]) -> None:
     session.
     """
     import asyncio
-
-    import aiohttp
 
     from socialhome.crypto import b64url_encode, sign_ed25519
 
@@ -2361,7 +2357,7 @@ def _gfs_cluster_highlight_link(urls: list[str], tags: list[str]) -> None:
                 msg = await ws.receive(timeout=left)
             except TimeoutError:
                 break
-            if msg.type != aiohttp.WSMsgType.TEXT:
+            if msg.type != WSMsgType.TEXT:
                 break
             frame = json.loads(msg.data)
             if frame.get("type") == "highlight_signal" and frame.get("kind") == kind:
@@ -2383,8 +2379,8 @@ def _gfs_cluster_highlight_link(urls: list[str], tags: list[str]) -> None:
         else:
             await asyncio.sleep(1.5)  # haproxy up, health checks green
         try:
-            async with aiohttp.ClientSession() as http:
-                ws = await http.ws_connect(f"{urls[0]}/gfs/ws")
+            async with _http_client() as http:
+                ws = await http.websocket(f"{urls[0]}/gfs/ws")
                 ts = int(time.time())
                 await ws.send_json(
                     {
@@ -2399,7 +2395,7 @@ def _gfs_cluster_highlight_link(urls: list[str], tags: list[str]) -> None:
                 await asyncio.sleep(1.0)
                 nodes_seen: set[str] = set()
                 for _ in range(len(urls)):
-                    async with http.post(
+                    r = await http.post(
                         f"{lb}/gfs/highlight_rtc/offer",
                         json={
                             "instance_id": author_id,
@@ -2409,13 +2405,13 @@ def _gfs_cluster_highlight_link(urls: list[str], tags: list[str]) -> None:
                             "vk": viewer_key,
                         },
                         headers=_xff(),
-                    ) as r:
-                        if r.status != 201:
-                            raise SystemExit(
-                                f"gfs-cluster: highlight offer via the balancer → "
-                                f"{r.status} (the author's socket is on another node)"
-                            )
-                        sid = (await r.json())["session_id"]
+                    )
+                    if r.status_code != 201:
+                        raise SystemExit(
+                            f"gfs-cluster: highlight offer via the balancer → "
+                            f"{r.status_code} (the author's socket is on another node)"
+                        )
+                    sid = r.json()["session_id"]
                     nodes_seen.add(sid.partition(".")[0])
                     offer = await _signal(ws, "offer")
                     if offer.get("session_id") != sid:
@@ -2432,40 +2428,36 @@ def _gfs_cluster_highlight_link(urls: list[str], tags: list[str]) -> None:
                             {"session_id": sid, "candidate": {"candidate": "v"}},
                         ),
                     ):
-                        async with http.post(
-                            f"{lb}/gfs/highlight_rtc/{path}", json=body
-                        ) as r:
-                            if r.status != 200:
-                                raise SystemExit(
-                                    f"gfs-cluster: highlight {path} for session "
-                                    f"{sid} via the balancer → {r.status} — not "
-                                    "routed to the node holding it"
-                                )
+                        r = await http.post(f"{lb}/gfs/highlight_rtc/{path}", json=body)
+                        if r.status_code != 200:
+                            raise SystemExit(
+                                f"gfs-cluster: highlight {path} for session "
+                                f"{sid} via the balancer → {r.status_code} — not "
+                                "routed to the node holding it"
+                            )
                     ice = await _signal(ws, "ice")
                     if ice.get("candidate") != {"candidate": "v"}:
                         raise SystemExit(f"gfs-cluster: wrong viewer ICE {ice!r}")
                     for _poll in range(len(urls)):
-                        async with http.get(
-                            f"{lb}/gfs/highlight_rtc/session/{sid}"
-                        ) as r:
-                            poll = await r.json() if r.status == 200 else {}
-                            if (r.status, poll.get("answer_sdp")) != (
-                                200,
-                                "v=0 answer",
-                            ):
-                                raise SystemExit(
-                                    f"gfs-cluster: poll of session {sid} via the "
-                                    f"balancer → {r.status} {poll!r}"
-                                )
+                        r = await http.get(f"{lb}/gfs/highlight_rtc/session/{sid}")
+                        poll = r.json() if r.status_code == 200 else {}
+                        if (r.status_code, poll.get("answer_sdp")) != (
+                            200,
+                            "v=0 answer",
+                        ):
+                            raise SystemExit(
+                                f"gfs-cluster: poll of session {sid} via the "
+                                f"balancer → {r.status_code} {poll!r}"
+                            )
                 for _ in range(len(urls)):
 
                     async def _view() -> tuple[int, bytes]:
-                        async with http.get(
+                        r = await http.get(
                             f"{lb}/gfs/highlight_rtc/relay/{author_id}/{highlight_id}",
                             params={"token": token, "vk": viewer_key},
                             headers=_xff(),
-                        ) as r:
-                            return r.status, await r.read()
+                        )
+                        return r.status_code, r.content
 
                     viewer = asyncio.create_task(_view())
                     relay = await _signal(ws, "relay_offer")
@@ -2477,22 +2469,23 @@ def _gfs_cluster_highlight_link(urls: list[str], tags: list[str]) -> None:
                         separators=(",", ":"),
                         sort_keys=True,
                     ).encode()
-                    async with http.post(
+                    r = await http.post(
                         f"{lb}/gfs/highlight_rtc/relay-stream/{rid}",
-                        data=b"sealed-frames-" + rid.encode(),
+                        content=b"sealed-frames-" + rid.encode(),
                         headers={
+                            "Content-Type": "application/octet-stream",
                             "X-SH-Instance": author_id,
                             "X-SH-Timestamp": str(rts),
                             "X-SH-Signature": b64url_encode(
                                 sign_ed25519(author_seed, canonical)
                             ),
                         },
-                    ) as r:
-                        if r.status != 200:
-                            raise SystemExit(
-                                f"gfs-cluster: relay upload {rid} via the "
-                                f"balancer → {r.status}"
-                            )
+                    )
+                    if r.status_code != 200:
+                        raise SystemExit(
+                            f"gfs-cluster: relay upload {rid} via the "
+                            f"balancer → {r.status_code}"
+                        )
                     got = await asyncio.wait_for(viewer, timeout=15)
                     if got != (200, b"sealed-frames-" + rid.encode()):
                         raise SystemExit(f"gfs-cluster: relayed stream → {got!r}")
@@ -2786,8 +2779,6 @@ def _gfs_cluster_media_on_demand(urls: list[str], tags: list[str]) -> None:
     shared cache."""
     import asyncio
 
-    import aiohttp
-
     from socialhome.canonical_json import canonical_bytes
     from socialhome.crypto import b64url_encode, sign_ed25519
     from socialhome.domain.gfs_space_media import (
@@ -2884,7 +2875,7 @@ def _gfs_cluster_media_on_demand(urls: list[str], tags: list[str]) -> None:
                 msg = await ws.receive(timeout=left)
             except TimeoutError:
                 break
-            if msg.type != aiohttp.WSMsgType.TEXT:
+            if msg.type != WSMsgType.TEXT:
                 break
             frame = json.loads(msg.data)
             if frame.get("type") == "space_media_request":
@@ -2896,7 +2887,7 @@ def _gfs_cluster_media_on_demand(urls: list[str], tags: list[str]) -> None:
     async def _want(http, blob_id: str, n: int) -> tuple[int, bytes, str]:
         # A distinct client prefix per reader: the node trusts the loopback
         # proxy's X-Forwarded-For, and allows 4 waiting readers per client.
-        async with http.post(
+        r = await http.post(
             f"{node_b}/gfs/media/{blob_id}/wanted",
             json={
                 "scope": SCOPE_CHANNEL,
@@ -2904,18 +2895,16 @@ def _gfs_cluster_media_on_demand(urls: list[str], tags: list[str]) -> None:
                 "hint": _hint(blob_id),
             },
             headers={"X-Forwarded-For": f"10.{40 + n}.{secrets.randbelow(250)}.7"},
-        ) as r:
-            return r.status, await r.read(), r.headers.get("Cache-Control", "")
+        )
+        return r.status_code, r.content, r.headers.get("Cache-Control", "")
 
     readers_n = 10
     before = _gfs_admin_space_media(node_b)
 
     async def _run() -> dict:
         out: dict = {}
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=60)
-        ) as http:
-            ws = await http.ws_connect(f"{urls[0]}/gfs/ws")
+        async with _http_client(total=60.0) as http:
+            ws = await http.websocket(f"{urls[0]}/gfs/ws")
             ts = int(time.time())
             await ws.send_json(
                 {
@@ -2937,12 +2926,12 @@ def _gfs_cluster_media_on_demand(urls: list[str], tags: list[str]) -> None:
             out["stream_frames"] = frames
             if frames:
                 ticket = str(frames[0]["ticket"])
-                async with http.put(
+                r = await http.put(
                     f"{lb}/gfs/media/serve/{ticket}",
-                    data=stream_blob,
+                    content=stream_blob,
                     headers=_serve_headers(ticket),
-                ) as r:
-                    out["stream_put"] = (r.status, await r.json(content_type=None))
+                )
+                out["stream_put"] = (r.status_code, r.json())
             out["stream_readers"] = await asyncio.gather(*readers)
             if not frames:
                 return out
@@ -2954,10 +2943,12 @@ def _gfs_cluster_media_on_demand(urls: list[str], tags: list[str]) -> None:
                 ticket = str(frames[0]["ticket"])
                 headers = _serve_headers(ticket)
                 headers[SPACE_MEDIA_AUTH_HEADER] = _upload_auth(cache_blob, cache_id)
-                async with http.put(
-                    f"{lb}/gfs/media/serve/{ticket}", data=cache_blob, headers=headers
-                ) as r:
-                    out["cache_put"] = (r.status, await r.json(content_type=None))
+                r = await http.put(
+                    f"{lb}/gfs/media/serve/{ticket}",
+                    content=cache_blob,
+                    headers=headers,
+                )
+                out["cache_put"] = (r.status_code, r.json())
             out["cache_reader"] = await reader
             await ws.close()
         return out
@@ -3316,7 +3307,7 @@ def cmd_gfs_cluster() -> None:
         space_id = generate_identity_keypair().public_key.hex()[:32]
         authority_pk = generate_identity_keypair().public_key.hex()
         # A couple of publishes carry a ~1.5 MiB cover data URI — the shape
-        # aiohttp's 1 MiB default body limit used to bounce with "400 Content
+        # the server's 1 MiB default body limit used to bounce with "400 Content
         # Too Large" (a space with a cover could not publish). The publish
         # route now reads under its own ``SPACE_PUBLISH_MAX_BODY_BYTES``.
         # Exercises that on the real cluster, not just a unit test.
@@ -4732,15 +4723,13 @@ def _view_space(label: str, space_id: str) -> None:
     instead of a heads ping and a fetch on open)."""
     import asyncio
 
-    import aiohttp
-
     state = _load()
     inst = state["instances"][label]
     url = f"ws://127.0.0.1:{inst['port']}/api/ws?token={inst['token']}"
 
     async def _run() -> None:
-        async with aiohttp.ClientSession() as http:
-            ws = await http.ws_connect(url)
+        async with _http_client() as http:
+            ws = await http.websocket(url)
             await ws.send_json(
                 {"type": "space.viewing", "data": {"space_id": space_id}}
             )
@@ -15825,10 +15814,7 @@ _LOG_BENIGN: tuple[str, ...] = (
     # HTTPS-inbox transient failure during the inner-ring handshake
     # window. Pairs with the outbox-retry path above; the outbox
     # observes the error, reschedules, and the eventual delivery
-    # succeeds via the other transport. The trailing empty error
-    # text (``failed: ``) shows when ``str(aiohttp.ClientConnectorError)``
-    # returns empty — that's a cosmetic stdlib quirk, not a logic
-    # bug.
+    # succeeds via the other transport.
     "HTTPS-inbox send to ",
     # DTLS handshake timing out on the WebRTC peer-connection. On
     # loopback the perfect-negotiation glare resolution (PR #384)

@@ -32,7 +32,6 @@ from datetime import UTC, datetime, timedelta
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import (
@@ -84,6 +83,7 @@ from socialhome.moment_public_seal import (
 )
 from socialhome.services import moment_reaction_router as router_mod
 from socialhome.services.gfs_connection_service import GfsConnectionService
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -136,9 +136,9 @@ class _Session:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     own = app[federation_service_key].own_instance_id
     own_pk = app[instance_public_key_key]
@@ -514,7 +514,7 @@ def _gfs_config(tmp_dir):
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_gfs_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 
@@ -575,7 +575,7 @@ async def world(gfs):
             },
         ),
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
     resp = await gfs.post(
         "/gfs/moments/users/u-author/follow",
         json=_sign(
@@ -588,7 +588,7 @@ async def world(gfs):
             },
         ),
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
     return keys
 
 
@@ -612,7 +612,7 @@ async def test_gfs_pushes_a_followers_reaction_to_the_author_only(gfs, world, fr
     resp = await _react(
         gfs, world, body={"instance_id": "inst-follower", "sealed": sealed}
     )
-    assert resp.status == 202
+    assert resp.status_code == 202
     assert frames == [
         (
             "inst-author",
@@ -629,9 +629,9 @@ async def test_gfs_refuses_a_non_follower_and_the_authors_own_household(
     gfs, world, frames
 ):
     frames.clear()
-    assert (await _react(gfs, world, sender="inst-stranger")).status == 403
-    assert (await _react(gfs, world, sender="inst-author")).status == 403
-    assert (await _react(gfs, world, author="u-nobody")).status == 403
+    assert (await _react(gfs, world, sender="inst-stranger")).status_code == 403
+    assert (await _react(gfs, world, sender="inst-author")).status_code == 403
+    assert (await _react(gfs, world, author="u-nobody")).status_code == 403
     assert frames == []
 
 
@@ -649,7 +649,7 @@ async def test_gfs_refuses_anything_beyond_the_bare_seal(gfs, world, frames, ext
     read it (and push it on)."""
     frames.clear()
     body = {"instance_id": "inst-follower", "sealed": _sealed(), **extra}
-    assert (await _react(gfs, world, body=body)).status == 422
+    assert (await _react(gfs, world, body=body)).status_code == 422
     assert frames == []
 
 
@@ -665,7 +665,7 @@ async def test_gfs_refuses_anything_beyond_the_bare_seal(gfs, world, frames, ext
 async def test_gfs_refuses_a_malformed_seal(gfs, world, frames, sealed):
     frames.clear()
     body = {"instance_id": "inst-follower", "sealed": sealed}
-    assert (await _react(gfs, world, body=body)).status == 422
+    assert (await _react(gfs, world, body=body)).status_code == 422
     assert frames == []
 
 
@@ -679,7 +679,7 @@ async def test_gfs_refuses_a_spoofed_signer(gfs, world, frames):
             {"instance_id": "inst-follower", "sealed": _sealed()},
         ),
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
     assert frames == []
 
 
@@ -693,7 +693,7 @@ async def test_gfs_rate_limits_per_author_and_per_household(
         resp = await _react(
             gfs, world, body={"instance_id": "inst-follower", "sealed": _sealed(n)}
         )
-        statuses.append(resp.status)
+        statuses.append(resp.status_code)
     assert statuses == [202, 202, 429]
     assert len(frames) == 2
     monkeypatch.setattr(registry_mod, "REACTIONS_PER_AUTHOR_PER_MINUTE", 100)
@@ -701,7 +701,7 @@ async def test_gfs_rate_limits_per_author_and_per_household(
     resp = await _react(
         gfs, world, body={"instance_id": "inst-follower", "sealed": _sealed(9)}
     )
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert resp.headers["Retry-After"] == "60"
 
 
@@ -712,13 +712,13 @@ async def test_a_retried_post_is_not_pushed_twice_nor_charged(
     frames.clear()
     body = {"instance_id": "inst-follower", "sealed": _sealed()}
     for _ in range(3):
-        assert (await _react(gfs, world, body=body)).status == 202
+        assert (await _react(gfs, world, body=body)).status_code == 202
     assert len(frames) == 1
     # …and the one budgeted slot is still its own: a new reaction is over.
     resp = await _react(
         gfs, world, body={"instance_id": "inst-follower", "sealed": _sealed(1)}
     )
-    assert resp.status == 429
+    assert resp.status_code == 429
 
 
 async def test_an_offline_author_gets_the_reaction_when_it_reconnects(
@@ -730,7 +730,7 @@ async def test_an_offline_author_gets_the_reaction_when_it_reconnects(
     resp = await _react(
         gfs, world, body={"instance_id": "inst-follower", "sealed": sealed}
     )
-    assert resp.status == 202  # online or not is not told back
+    assert resp.status_code == 202  # online or not is not told back
     assert frames == []
     frames.offline.clear()
     assert await gfs._app[gfs_envelope_relay_key].drain("inst-author") == 1
@@ -780,7 +780,7 @@ async def test_reactions_never_evict_an_offline_authors_moments_or_space_items(
             resp = await _react(
                 gfs, world, body={"instance_id": "inst-follower", "sealed": sealed}
             )
-            assert resp.status == 202
+            assert resp.status_code == 202
             sent.append(sealed)
         clock[0] += 61
     frames.offline.clear()
@@ -808,7 +808,7 @@ async def test_reactions_delivered_on_another_node_spend_no_queue_room(
         resp = await _react(
             gfs, world, body={"instance_id": "inst-follower", "sealed": _sealed(n)}
         )
-        assert resp.status == 202
+        assert resp.status_code == 202
         if n % 30 == 29:
             clock[0] += 61
     assert all(f["queue_for"] == ["inst-author"] for f in fan_out.forwarded)
@@ -817,7 +817,7 @@ async def test_reactions_delivered_on_another_node_spend_no_queue_room(
     resp = await _react(
         gfs, world, body={"instance_id": "inst-follower", "sealed": sealed}
     )
-    assert resp.status == 202
+    assert resp.status_code == 202
     frames.offline.clear()
     frames.clear()
     assert await gfs._app[gfs_envelope_relay_key].drain("inst-author") == 1
@@ -852,7 +852,7 @@ async def test_a_reaction_reaches_the_node_holding_the_authors_socket(
     resp = await _react(
         gfs, world, body={"instance_id": "inst-follower", "sealed": sealed}
     )
-    assert resp.status == 202
+    assert resp.status_code == 202
     assert fan_out.forwarded == [
         {
             "kind": "instance",
@@ -888,5 +888,5 @@ def test_the_gfs_budgets():
 
 
 async def test_gfs_info_declares_moment_reactions(gfs):
-    info = await (await gfs.get("/gfs/info")).json()
+    info = (await gfs.get("/gfs/info")).json()
     assert info["capabilities"]["moment_reactions"] is True

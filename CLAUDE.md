@@ -70,7 +70,7 @@ PR-only and verify-before-claiming gates still hold for anything that lands.
   handlers in `routes/` are thin `BaseView` subclasses — one view class per
   REST resource, dispatched by HTTP method (`get/post/patch/delete`). Use
   `self.svc(key)`, `self.user`, `self._json(data)`. Domain exceptions are
-  mapped centrally by `BaseView._iter()` — handlers need no try/except. See
+  mapped centrally by `BaseView.dispatch()` — handlers need no try/except. See
   `routes/base.py`. No SQL in handlers; no business logic in repos.
 - **Repository pattern:** `repositories/` holds abstract bases + SQLite
   impls. Services depend on `Abstract*Repo` Protocols only, never concrete
@@ -162,7 +162,8 @@ PR-only and verify-before-claiming gates still hold for anything that lands.
 - `log = logging.getLogger(__name__)` at module level — never `print()`.
 - **JSON is nbjson.** Bytes a signature or a hash covers go only through
   `socialhome/canonical_json.py` (the one module allowed stdlib `json`;
-  ruff `TID251` bans it elsewhere). aiohttp hooks take `json_text.dumps_str`.
+  ruff `TID251` bans it elsewhere). HTTP bodies, in and out, use
+  `http_client.JSON_CODEC`.
 - **All imports at file top** — never inside a function/method. Only
   exception: `if TYPE_CHECKING:` for circular-import type annotations. If a
   top-level import is circular, restructure or use `TYPE_CHECKING`.
@@ -483,7 +484,8 @@ truth; the panel follows it.
 ### Testing
 
 - Unit tests: no real network/disk; all repos are in-memory stubs.
-- Integration tests: real SQLite in `tmp_path`, real aiohttp `TestClient`.
+- Integration tests: real SQLite in `tmp_path`, a real wirehawk server
+  (`tests/http_harness.py`).
 - **Every module under `socialhome/` has a same-named test** at
   `tests/<subpath>/test_<module>.py` (`services/foo.py` →
   `tests/services/test_foo.py`), added in the same commit as the production
@@ -845,7 +847,7 @@ bang.
   a generated password.
 - Write a function-based route handler — use a `BaseView` subclass
   (`routes/base.py`), grouped by URL resource.
-- Add try/except for domain exceptions in a handler — `BaseView._iter` maps
+- Add try/except for domain exceptions in a handler — `BaseView.dispatch` maps
   them. Only catch for a non-standard response code.
 - Write SQL in a route handler.
 - Write SQL in a service — extract into `Abstract*Repo` + `Sqlite*Repo`

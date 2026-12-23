@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     config_key,
@@ -44,7 +44,7 @@ class InstanceConfigView(BaseView):
         # behind ``pnpm dev``) or the bundle template is missing the
         # expected ``index-{hash}.js`` script tag.
         spa_bundle_hash: str | None = None
-        static_dir = self.request.app.get(_spa_static_dir_key)
+        static_dir = self.request.app.state.get(_spa_static_dir_key)
         if static_dir is not None:
             spa_bundle_hash = get_spa_bundle_hash(static_dir)
         # Surface this instance's stable id so SPA features that embed
@@ -54,7 +54,7 @@ class InstanceConfigView(BaseView):
         # ``None`` rather than fail the cold-start config probe.
         instance_id: str | None = None
         instance_display_name: str | None = None
-        fed_repo = self.request.app.get(federation_repo_key)
+        fed_repo = self.request.app.state.get(federation_repo_key)
         if fed_repo is not None:
             try:
                 identity = await fed_repo.get_local_identity()

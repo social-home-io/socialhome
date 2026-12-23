@@ -11,9 +11,10 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl
 
 import pytest
+from wirehawk import WirehawkError
 
 from socialhome.crypto import b64url_encode
-from socialhome.domain.errors import CodedError
+from socialhome.domain.errors import CodedError, TextTooLongError
 from socialhome.domain.federation import GfsConnection
 from socialhome.domain.highlight import Highlight, HighlightAudience
 from socialhome.pinned_viewer import PinnedViewer, load_pinned_viewer
@@ -25,35 +26,26 @@ from socialhome.services.highlight_public_seal import (
     token_digest,
 )
 from socialhome.services.highlight_publication_service import (
+    HIGHLIGHT_LABEL_MAX_CHARS,
     GfsTooOldError,
     HighlightNotFoundError,
     HighlightPublicationError,
     HighlightPublicationService,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 # ─── Helpers ─────────────────────────────────────────────────────────────
 
 
-class _StubResp:
+class _StubResp(FakeResponse):
     def __init__(self, status: int, body: dict | None = None, text: str = ""):
-        self.status = status
-        self._body = body or {}
-        self._text = text
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    async def json(self):
-        return self._body
-
-    async def text(self):
-        return self._text
+        if text:
+            super().__init__(status, text=text)
+        else:
+            super().__init__(status, json=body or {})
 
 
-class _StubSession:
+class _StubSession(StreamFromVerbs):
     def __init__(self, *, status: int = 201, body: dict | None = None):
         self._status = status
         self._body = body or {"token": "tok-A", "url": "https://gfs/example/url"}
@@ -173,6 +165,27 @@ async def test_publish_signs_body_and_marks_local_flag(repos, seeded_highlight):
     refreshed = await repos["highlights"].get_highlight(seeded_highlight.id)
     assert refreshed.public_gfs_id == "gfs-abc"
     assert refreshed.public_published_at is not None
+
+
+async def test_publish_refuses_an_overlong_label(repos, seeded_highlight):
+    sess = _StubSession(body={"token": "tok-A", "url": "https://gfs/u/s/A"})
+    svc = _make_service(repos, session=sess)
+    with pytest.raises(TextTooLongError) as exc:
+        await svc.publish(
+            seeded_highlight.id,
+            "u1",
+            gfs_id="gfs-abc",
+            label="x" * (HIGHLIGHT_LABEL_MAX_CHARS + 1),
+        )
+    assert exc.value.params == {"field": "label", "max": HIGHLIGHT_LABEL_MAX_CHARS}
+    assert sess.posts == []
+    out = await svc.publish(
+        seeded_highlight.id,
+        "u1",
+        gfs_id="gfs-abc",
+        label="x" * HIGHLIGHT_LABEL_MAX_CHARS,
+    )
+    assert out["label"] == "x" * HIGHLIGHT_LABEL_MAX_CHARS
 
 
 async def test_publish_mints_a_pinned_viewer_link(repos, seeded_highlight):
@@ -429,12 +442,9 @@ async def test_revoke_token_to_inactive_gfs_raises(repos, seeded_highlight):
         await svc.revoke_token(seeded_highlight.id, "u1", token="tok-A")
 
 
-async def test_unpublish_logs_and_clears_on_aiohttp_client_error(
-    repos, seeded_highlight
-):
+async def test_unpublish_logs_and_clears_on_client_error(repos, seeded_highlight):
     """If the GFS request raises ClientError (network down), the local
     flag is still cleared — author asked to unpublish."""
-    import aiohttp as _aiohttp
 
     await repos["highlights"].mark_published(
         seeded_highlight.id,
@@ -442,10 +452,10 @@ async def test_unpublish_logs_and_clears_on_aiohttp_client_error(
         published_at=datetime.now(UTC).isoformat(),
     )
 
-    class _BoomSession(_StubSession):
+    class _BoomSession(_StubSession, StreamFromVerbs):
         def post(self, url, *, json=None, **_kw):
             self.posts.append((url, json or {}))
-            raise _aiohttp.ClientError("network down")
+            raise WirehawkError("network down")
 
     svc = _make_service(repos, session=_BoomSession())
     await svc.unpublish(seeded_highlight.id, "u1")
@@ -490,27 +500,25 @@ async def test_publish_with_no_expires_at_raises(repos):
     assert sess.posts == []  # didn't reach GFS
 
 
-async def test_publish_aiohttp_client_error_wraps_as_service_error(
+async def test_publish_client_error_wraps_as_service_error(
     repos,
     seeded_highlight,
 ):
     """Network errors during publish are translated to service-level
     ``HighlightPublicationError`` so route handlers can map them
     uniformly to HTTP 502."""
-    import aiohttp as _aiohttp
 
-    class _BoomSession(_StubSession):
+    class _BoomSession(_StubSession, StreamFromVerbs):
         def post(self, url, *, json=None, **_kw):
             self.posts.append((url, json or {}))
-            raise _aiohttp.ClientError("network down")
+            raise WirehawkError("network down")
 
     svc = _make_service(repos, session=_BoomSession())
     with pytest.raises(HighlightPublicationError):
         await svc.publish(seeded_highlight.id, "u1", gfs_id="gfs-abc")
 
 
-async def test_revoke_token_aiohttp_client_error_wraps(repos, seeded_highlight):
-    import aiohttp as _aiohttp
+async def test_revoke_token_client_error_wraps(repos, seeded_highlight):
 
     await repos["highlights"].mark_published(
         seeded_highlight.id,
@@ -518,10 +526,10 @@ async def test_revoke_token_aiohttp_client_error_wraps(repos, seeded_highlight):
         published_at=datetime.now(UTC).isoformat(),
     )
 
-    class _BoomSession(_StubSession):
+    class _BoomSession(_StubSession, StreamFromVerbs):
         def post(self, url, *, json=None, **_kw):
             self.posts.append((url, json or {}))
-            raise _aiohttp.ClientError("network down")
+            raise WirehawkError("network down")
 
     svc = _make_service(repos, session=_BoomSession())
     with pytest.raises(HighlightPublicationError):

@@ -30,9 +30,11 @@ from typing import TYPE_CHECKING, Any
 
 import aiofiles
 import aiofiles.os
-import aiohttp
 from cryptography.exceptions import InvalidTag
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
+from ..http_client import read_capped, total_timeout
 from ..moment_public_media import (
     MAX_BLOB_BYTES,
     MEDIA_CONTENT_TYPES,
@@ -42,7 +44,6 @@ from ..moment_public_media import (
 )
 from .inbound_media_store import (
     media_file_path,
-    read_bounded,
     remove_quietly,
     write_once,
 )
@@ -89,7 +90,7 @@ class MomentPublicMediaInbound:
         *,
         gfs_repo: AbstractGfsConnectionRepo,
         media_dir: pathlib.Path,
-        http_client: aiohttp.ClientSession | None = None,
+        http_client: AsyncClient | None = None,
     ) -> None:
         self._gfs_repo = gfs_repo
         self._dir = media_dir
@@ -98,7 +99,7 @@ class MomentPublicMediaInbound:
         self._stop = asyncio.Event()
         self._task: asyncio.Task | None = None
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_session(self, session: AsyncClient) -> None:
         if self._http_client is None:
             self._http_client = session
 
@@ -283,19 +284,21 @@ class MomentPublicMediaInbound:
         if conn is None or conn.status != "active":
             return None
         try:
-            async with self._http_client.get(
+            async with self._http_client.stream(
+                "GET",
                 f"{conn.inbox_url}/gfs/moments/media/{blob_id}",
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=FETCH_TIMEOUT_S),
+                follow_redirects=False,
+                timeout=total_timeout(FETCH_TIMEOUT_S),
             ) as resp:
-                if resp.status != 200:
+                if resp.status_code != 200:
                     log.info(
                         "moment_public.media: GFS %s has no blob for it — HTTP %d",
                         gfs_id,
-                        resp.status,
+                        resp.status_code,
                     )
                     return None
-                return await read_bounded(resp.content, MAX_BLOB_BYTES)
-        except (aiohttp.ClientError, TimeoutError) as exc:
+                body, over = await read_capped(resp.iter_bytes(), MAX_BLOB_BYTES)
+                return None if over else body
+        except (WirehawkError, TimeoutError) as exc:
             log.warning("moment_public.media: fetch from %s failed: %s", gfs_id, exc)
             return None

@@ -64,7 +64,7 @@ async def test_compat_requires_admin(client):
         (client._uid,),
     )
     resp = await client.get("/api/admin/federation/compat", headers=_auth(client._tok))
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_compat_lists_peer_below_ours(client):
@@ -80,8 +80,8 @@ async def test_compat_lists_peer_below_ours(client):
         last_reachable_at="2026-06-02 10:00:00",
     )
     resp = await client.get("/api/admin/federation/compat", headers=_auth(client._tok))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["ours"] == OURS
     peers = {p["instance_id"]: p for p in body["peers"]}
     p = peers["peer-old"]
@@ -109,7 +109,7 @@ async def test_compat_peer_at_ours_lacks_nothing(client):
         capabilities_seen_at="2026-06-03T00:00:00+00:00",
     )
     resp = await client.get("/api/admin/federation/compat", headers=_auth(client._tok))
-    body = await resp.json()
+    body = resp.json()
     peers = {p["instance_id"]: p for p in body["peers"]}
     assert peers["peer-current"]["lacking_features"] == []
     assert peers["peer-current"]["lacking_feature_keys"] == []
@@ -134,7 +134,7 @@ async def test_compat_capabilities_known_distinguishes_never_advertised(client):
         capabilities_seen_at="2026-06-01T00:00:00+00:00",
     )
     resp = await client.get("/api/admin/federation/compat", headers=_auth(client._tok))
-    body = await resp.json()
+    body = resp.json()
     peers = {p["instance_id"]: p for p in body["peers"]}
     assert peers["peer-fresh"]["capabilities_known"] is False
     assert peers["peer-seen"]["capabilities_known"] is True
@@ -151,7 +151,7 @@ async def test_compat_excludes_pending_peers(client):
         status="pending_sent",
     )
     resp = await client.get("/api/admin/federation/compat", headers=_auth(client._tok))
-    body = await resp.json()
+    body = resp.json()
     ids = {p["instance_id"] for p in body["peers"]}
     assert "peer-pending" not in ids
 
@@ -172,7 +172,7 @@ async def test_resync_requires_admin(client):
         headers=_auth(client._tok),
         json={"instance_id": "peer-x", "scope": "capabilities"},
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_resync_rejects_bad_scope(client):
@@ -182,7 +182,7 @@ async def test_resync_rejects_bad_scope(client):
         headers=_auth(client._tok),
         json={"instance_id": "peer-x", "scope": "nonsense"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_resync_rejects_empty_instance(client):
@@ -192,7 +192,7 @@ async def test_resync_rejects_empty_instance(client):
         headers=_auth(client._tok),
         json={"instance_id": "", "scope": "capabilities"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_resync_rejects_space_scope_without_id(client):
@@ -202,7 +202,7 @@ async def test_resync_rejects_space_scope_without_id(client):
         headers=_auth(client._tok),
         json={"instance_id": "peer-x", "scope": "space:"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_resync_peer_too_old_is_409(client):
@@ -220,7 +220,7 @@ async def test_resync_peer_too_old_is_409(client):
         headers=_auth(client._tok),
         json={"instance_id": "peer-old", "scope": "capabilities"},
     )
-    assert resp.status == 409
+    assert resp.status_code == 409
 
 
 async def test_resync_unknown_peer_is_409(client):
@@ -230,7 +230,7 @@ async def test_resync_unknown_peer_is_409(client):
         headers=_auth(client._tok),
         json={"instance_id": "no-such-peer", "scope": "capabilities"},
     )
-    assert resp.status == 409
+    assert resp.status_code == 409
 
 
 async def test_resync_v19_peer_capabilities_is_200(client):
@@ -248,8 +248,8 @@ async def test_resync_v19_peer_capabilities_is_200(client):
         headers=_auth(client._tok),
         json={"instance_id": "peer-new", "scope": "capabilities"},
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {
         "status": "ok",
         "instance_id": "peer-new",
@@ -272,8 +272,8 @@ async def test_resync_v19_peer_space_scope_is_200(client):
         headers=_auth(client._tok),
         json={"instance_id": "peer-new2", "scope": "space:sp-1"},
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["scope"] == "space:sp-1"
 
 
@@ -299,15 +299,15 @@ async def test_external_url_requires_admin(client):
         ),
     ):
         resp = await call
-        assert resp.status == 403
+        assert resp.status_code == 403
 
 
 async def test_external_url_unset_reads_null(client):
     resp = await client.get(
         "/api/admin/federation/external-url", headers=_auth(client._tok)
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["base"] is None
 
 
@@ -317,8 +317,8 @@ async def test_external_url_round_trips(client):
         json={"base": "https://home.example.com"},
         headers=_auth(client._tok),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["ok"] is True
     assert body["base"] == "https://home.example.com"
     assert body["changed"] is True
@@ -326,7 +326,7 @@ async def test_external_url_round_trips(client):
     resp = await client.get(
         "/api/admin/federation/external-url", headers=_auth(client._tok)
     )
-    body = await resp.json()
+    body = resp.json()
     assert body["base"] == "https://home.example.com"
     assert body["source"] == "manual"
     # The adapter resolves it with Social Home's own inbox path appended —
@@ -341,15 +341,13 @@ async def test_external_url_strips_trailing_slash_and_inbox_path(client):
         json={"base": "https://home.example.com/federation/inbox/"},
         headers=_auth(client._tok),
     )
-    assert resp.status == 200
-    assert (await resp.json())["base"] == "https://home.example.com"
+    assert resp.status_code == 200
+    assert resp.json()["base"] == "https://home.example.com"
 
     resp = await client.get(
         "/api/admin/federation/external-url", headers=_auth(client._tok)
     )
-    assert (await resp.json())["effective"] == (
-        "https://home.example.com/federation/inbox"
-    )
+    assert resp.json()["effective"] == ("https://home.example.com/federation/inbox")
 
 
 async def test_external_url_rejects_non_http(client):
@@ -359,9 +357,9 @@ async def test_external_url_rejects_non_http(client):
             json={"base": bad},
             headers=_auth(client._tok),
         )
-        assert resp.status in (200, 422), bad
+        assert resp.status_code in (200, 422), bad
         if bad.strip():
-            assert resp.status == 422, bad
+            assert resp.status_code == 422, bad
 
 
 async def test_external_url_rejects_what_peers_would_refuse(client):
@@ -377,14 +375,14 @@ async def test_external_url_rejects_what_peers_would_refuse(client):
             json={"base": bad},
             headers=_auth(client._tok),
         )
-        assert resp.status == 422, bad
+        assert resp.status_code == 422, bad
     # A LAN name over plain http is still a valid household base.
     resp = await client.put(
         "/api/admin/federation/external-url",
         json={"base": "http://homeassistant.local:8123"},
         headers=_auth(client._tok),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_external_url_clears_back_to_the_automatic_source(client):
@@ -399,13 +397,13 @@ async def test_external_url_clears_back_to_the_automatic_source(client):
         json={"base": None},
         headers=_auth(client._tok),
     )
-    assert resp.status == 200
-    assert (await resp.json())["base"] is None
+    assert resp.status_code == 200
+    assert resp.json()["base"] is None
 
     resp = await client.get(
         "/api/admin/federation/external-url", headers=_auth(client._tok)
     )
-    body = await resp.json()
+    body = resp.json()
     assert body["base"] is None
     # No row left behind — a blank string would make the adapter's
     # "is it set?" check true while resolving to nothing useful.
@@ -423,8 +421,8 @@ async def test_external_url_unchanged_value_reports_not_changed(client):
             json={"base": "https://home.example.com"},
             headers=_auth(client._tok),
         )
-        assert resp.status == 200
-        body = await resp.json()
+        assert resp.status_code == 200
+        body = resp.json()
     assert body["changed"] is False
     assert body["peers_notified"] == 0
 
@@ -474,7 +472,7 @@ async def test_external_url_reports_manual_supported_by_default(client):
     resp = await client.get(
         "/api/admin/federation/external-url", headers=_auth(client._tok)
     )
-    assert (await resp.json())["manual_supported"] is True
+    assert resp.json()["manual_supported"] is True
 
 
 async def test_external_url_put_refused_where_the_platform_owns_it(client, monkeypatch):
@@ -486,8 +484,8 @@ async def test_external_url_put_refused_where_the_platform_owns_it(client, monke
         json={"base": "https://home.example.com"},
         headers=_auth(client._tok),
     )
-    assert resp.status == 422
-    err = (await resp.json())["error"]
+    assert resp.status_code == 422
+    err = resp.json()["error"]
     assert err["code"] == "FEDERATION_BASE_MANAGED_BY_PLATFORM"
     assert err["detail"] == "This home's address is managed by Home Assistant."
     # Nothing stored, nobody told about a move that never happened.
@@ -509,10 +507,8 @@ async def test_external_url_clear_refused_where_the_platform_owns_it(
         json={"base": None},
         headers=_auth(client._tok),
     )
-    assert resp.status == 422
-    assert (await resp.json())["error"]["code"] == (
-        "FEDERATION_BASE_MANAGED_BY_PLATFORM"
-    )
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == ("FEDERATION_BASE_MANAGED_BY_PLATFORM")
 
 
 async def test_external_url_get_reports_automatic_source_when_not_honoured(
@@ -530,8 +526,8 @@ async def test_external_url_get_reports_automatic_source_when_not_honoured(
     resp = await client.get(
         "/api/admin/federation/external-url", headers=_auth(client._tok)
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["base"] == "https://home.example.com"
     assert body["effective"] == _INTEGRATION_BASE
     assert body["source"] == "auto"
@@ -553,7 +549,7 @@ async def test_ice_servers_requires_admin(client):
     resp = await client.get(
         "/api/admin/federation/ice-servers", headers=_auth(client._tok)
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_ice_servers_never_leaks_the_credential(client):
@@ -576,8 +572,8 @@ async def test_ice_servers_never_leaks_the_credential(client):
     resp = await client.get(
         "/api/admin/federation/ice-servers", headers=_auth(client._tok)
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     # Serialise the whole response and scan it, so a secret leaking via
     # any field (not just the one we thought of) still fails the test.
     raw = str(body)
@@ -606,7 +602,7 @@ async def test_ice_servers_flags_a_credential_less_turn(client):
     resp = await client.get(
         "/api/admin/federation/ice-servers", headers=_auth(client._tok)
     )
-    body = await resp.json()
+    body = resp.json()
     assert body["has_turn"] is True
     assert body["turn_usable"] is False
 
@@ -620,7 +616,7 @@ async def test_ice_servers_reports_stun_only(client):
     resp = await client.get(
         "/api/admin/federation/ice-servers", headers=_auth(client._tok)
     )
-    body = await resp.json()
+    body = resp.json()
     assert body["has_turn"] is False
     assert body["turn_usable"] is False
     assert body["servers"][0]["kinds"] == ["stun"]
@@ -639,4 +635,4 @@ async def test_ice_servers_pull_flag_follows_the_adapter(client, monkeypatch):
     resp = await client.get(
         "/api/admin/federation/ice-servers", headers=_auth(client._tok)
     )
-    assert (await resp.json())["pulls_from_home_assistant"] is True
+    assert resp.json()["pulls_from_home_assistant"] is True

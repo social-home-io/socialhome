@@ -1,16 +1,14 @@
 """GFS mailbox registration tickets (Privacy Pass, RFC 9578 type 0x0002):
 issuance to registered households, single-use redemption, key epochs, the
 cluster-wide spent set, and the privacy properties. Real GFS app, real
-SQLite, real aiohttp client."""
+SQLite, real HTTP client."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome import privacy_pass as pp
 from socialhome.canonical_json import canonical_bytes
@@ -44,6 +42,7 @@ from socialhome.global_server.repositories import (
     SqliteGfsMailboxTicketRepo,
 )
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from tests.federation.test_gfs_mailbox import (
     HOME_ID,
     HOME_SEED,
@@ -53,6 +52,7 @@ from tests.federation.test_gfs_mailbox import (
 )
 from tests.global_server.test_mailbox_cluster import nodes  # noqa: F401
 from tests.global_server.test_mailboxes import Box, _cfg
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -83,15 +83,15 @@ async def _home(app, *, status: str = "active") -> None:
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_cfg(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await _home(app)
         yield tc
 
 
 async def _issue(tc, count: int = 1, **override):
     """POST a signed ticket request; ``(response, body, pending)``."""
-    url = str(tc.make_url("")).rstrip("/")
-    async with aiohttp.ClientSession() as session:
+    url = tc.server.base_url
+    async with new_client() as session:
         issuer = await _issuer(session, url)
     body, pending = build_ticket_request(
         issuer, count, instance_id=HOME_ID, signing_key=HOME_SEED
@@ -110,8 +110,8 @@ async def _issue(tc, count: int = 1, **override):
 
 async def _tokens(tc, count: int = 1) -> list[str]:
     resp, _body, (issuer, pending) = await _issue(tc, count)
-    assert resp.status == 200
-    data = await resp.json()
+    assert resp.status_code == 200
+    data = resp.json()
     return [
         b64url_encode(
             pp.finalize_token(issuer.public_key, p, b64url_decode(r)).encode()
@@ -134,11 +134,11 @@ async def test_a_registered_household_gets_blind_signed_tickets(gfs):
     tokens = await _tokens(gfs, 3)
     assert len(tokens) == 3
     for token in tokens:
-        assert (await _register(gfs, token)).status == 200
+        assert (await _register(gfs, token)).status_code == 200
 
 
 async def test_the_capability_is_signed_and_carries_the_suite(gfs):
-    info = await (await gfs.get("/gfs/info")).json()
+    info = (await gfs.get("/gfs/info")).json()
     cap = info["capabilities"]["mailbox_tickets"]
     assert cap["suite"] == pp.TICKET_SUITE_PP_BLINDRSA
     assert (cap["per_day"], cap["epoch_days"]) == (50, 30)
@@ -164,38 +164,38 @@ async def test_the_capability_is_signed_and_carries_the_suite(gfs):
 )
 async def test_a_bad_ticket_request_is_refused(gfs, override, status, error):
     resp, _body, _state = await _issue(gfs, 1, **override)
-    assert resp.status == status
-    assert (await resp.json())["error"] == error
+    assert resp.status_code == status
+    assert resp.json()["error"] == error
 
 
 async def test_an_unsigned_or_forged_request_is_refused(gfs):
     _resp, body, _state = await _issue(gfs, 1)
     body["signature"] = b64url_encode(bytes(64))
     resp = await gfs.post("/gfs/mailbox/tickets", json=body)
-    assert (resp.status, (await resp.json())["error"]) == (403, "unauthorized")
+    assert (resp.status_code, resp.json()["error"]) == (403, "unauthorized")
     resp = await gfs.post("/gfs/mailbox/tickets", json={"instance_id": HOME_ID})
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_a_pending_household_gets_no_tickets(tmp_dir):
     app = create_gfs_app(_cfg(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await _home(app, status="pending")
         resp, _b, _s = await _issue(tc, 1)
-        assert (resp.status, (await resp.json())["error"]) == (403, "unauthorized")
+        assert (resp.status_code, resp.json()["error"]) == (403, "unauthorized")
 
 
 async def test_the_daily_batch_is_counted_per_household(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(mailbox_tickets_per_day=5))
     )
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await _home(app)
         assert len(await _tokens(tc, 3)) == 3
         assert len(await _tokens(tc, 3)) == 2  # what is left today
         resp, _b, _s = await _issue(tc, 1)
-        assert resp.status == 429
-        assert (await resp.json())["error"] == "ticket_quota"
+        assert resp.status_code == 429
+        assert resp.json()["error"] == "ticket_quota"
         assert resp.headers["Retry-After"] == "3600"
 
 
@@ -213,9 +213,9 @@ async def test_tickets_off_drops_route_and_capability(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(enabled=False))
     )
-    async with TestClient(TestServer(app)) as tc:
-        assert (await tc.post("/gfs/mailbox/tickets", json={})).status == 404
-        info = await (await tc.get("/gfs/info")).json()
+    async with AsyncTestClient(app) as tc:
+        assert (await tc.post("/gfs/mailbox/tickets", json={})).status_code == 404
+        info = (await tc.get("/gfs/info")).json()
         assert "mailbox_tickets" not in info["capabilities"]
 
 
@@ -224,23 +224,23 @@ async def test_tickets_off_drops_route_and_capability(tmp_dir):
 
 async def test_a_double_spend_is_refused(gfs):
     (token,) = await _tokens(gfs, 1)
-    assert (await _register(gfs, token)).status == 200
+    assert (await _register(gfs, token)).status_code == 200
     again = await _register(gfs, token)
-    assert (again.status, (await again.json())["error"]) == (409, "ticket_spent")
+    assert (again.status_code, again.json()["error"]) == (409, "ticket_spent")
 
 
 async def test_a_refused_spend_gives_the_address_count_back(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(mailbox_max_per_ip=2))
     )
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await _home(app)
         (token,) = await _tokens(tc, 1)
-        assert (await _register(tc, token)).status == 200
+        assert (await _register(tc, token)).status_code == 200
         for _ in range(3):  # spent → refused, and nothing counted
-            assert (await _register(tc, token)).status == 409
+            assert (await _register(tc, token)).status_code == 409
         (fresh,) = await _tokens(tc, 1)
-        assert (await _register(tc, fresh)).status == 200
+        assert (await _register(tc, fresh)).status_code == 200
 
 
 async def test_the_address_backstop_still_binds_and_keeps_the_ticket(tmp_dir):
@@ -249,12 +249,12 @@ async def test_the_address_backstop_still_binds_and_keeps_the_ticket(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(mailbox_max_per_ip=1))
     )
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         await _home(app)
         first, second = await _tokens(tc, 2)
-        assert (await _register(tc, first)).status == 200
+        assert (await _register(tc, first)).status_code == 200
         capped = await _register(tc, second)
-        assert (capped.status, (await capped.json())["error"]) == (429, "mailbox_cap")
+        assert (capped.status_code, capped.json()["error"]) == (429, "mailbox_cap")
         spent = await app[gfs_db_key].fetchall("SELECT nonce FROM gfs_spent_tickets")
         assert len(spent) == 1  # only the first ticket
 
@@ -266,7 +266,7 @@ async def test_a_concurrent_register_of_one_mailbox_spends_one_ticket(gfs):
     first, second = await _tokens(gfs, 2)
     box = Box()
     a, b = await asyncio.gather(_register(gfs, first, box), _register(gfs, second, box))
-    assert (a.status, b.status) == (200, 200)
+    assert (a.status_code, b.status_code) == (200, 200)
     spent = await gfs.server.app[gfs_db_key].fetchall(
         "SELECT nonce FROM gfs_spent_tickets"
     )
@@ -278,12 +278,12 @@ async def test_a_forged_token_is_refused(gfs):
     raw = bytearray(b64url_decode(token))
     raw[-1] ^= 1  # flip one authenticator bit
     resp = await _register(gfs, b64url_encode(bytes(raw)))
-    assert (resp.status, (await resp.json())["error"]) == (403, "invalid_ticket")
+    assert (resp.status_code, resp.json()["error"]) == (403, "invalid_ticket")
     # A nonce of a valid token with someone else's authenticator: refused too.
     raw = bytearray(b64url_decode(token))
     raw[2:34] = bytes(32)
     resp = await _register(gfs, b64url_encode(bytes(raw)))
-    assert (resp.status, (await resp.json())["error"]) == (403, "invalid_ticket")
+    assert (resp.status_code, resp.json()["error"]) == (403, "invalid_ticket")
 
 
 async def test_a_token_for_another_challenge_is_refused(gfs):
@@ -296,16 +296,16 @@ async def test_a_token_for_another_challenge_is_refused(gfs):
         pp.blind_sign(live.private, pp.parse_token_request(request)[1]),
     )
     resp = await _register(gfs, b64url_encode(token.encode()))
-    assert (resp.status, (await resp.json())["error"]) == (403, "invalid_ticket")
+    assert (resp.status_code, resp.json()["error"]) == (403, "invalid_ticket")
 
 
 async def test_a_token_signed_under_another_gfs_key_is_refused(gfs, tmp_path):
     other = create_gfs_app(_cfg(tmp_path))
-    async with TestClient(TestServer(other)) as tc:
+    async with AsyncTestClient(other) as tc:
         await _home(other)
         (foreign,) = await _tokens(tc, 1)
     resp = await _register(gfs, foreign)
-    assert (resp.status, (await resp.json())["error"]) == (403, "stale_ticket_key")
+    assert (resp.status_code, resp.json()["error"]) == (403, "stale_ticket_key")
 
 
 @pytest.mark.parametrize(
@@ -323,7 +323,7 @@ async def test_a_malformed_ticket_is_refused(gfs, suite, ticket, status, error):
         body["ticket_suite"] = suite
         body["ticket"] = ticket
     resp = await gfs.post("/gfs/mailbox/register", json=body)
-    assert (resp.status, (await resp.json())["error"]) == (status, error)
+    assert (resp.status_code, resp.json()["error"]) == (status, error)
 
 
 # ── Key epochs ──────────────────────────────────────────────────────────
@@ -409,7 +409,7 @@ async def _all_cells(db) -> list[object]:
 
 async def test_the_gfs_keeps_no_issuance_to_redemption_mapping(gfs):
     resp, body, (issuer, pending) = await _issue(gfs, 2)
-    data = await resp.json()
+    data = resp.json()
     tokens = [
         pp.finalize_token(
             issuer.public_key,
@@ -419,7 +419,7 @@ async def test_the_gfs_keeps_no_issuance_to_redemption_mapping(gfs):
         for p, r in zip(pending, data["responses"], strict=True)
     ]
     for t in tokens:
-        assert (await _register(gfs, b64url_encode(t.encode()))).status == 200
+        assert (await _register(gfs, b64url_encode(t.encode()))).status_code == 200
     db = gfs.server.app[gfs_db_key]
     # Issuance: one row per household, a day and a count — nothing per token.
     rows = [dict(r) for r in await db.fetchall("SELECT * FROM gfs_ticket_issuance")]
@@ -441,7 +441,7 @@ async def test_the_gfs_keeps_no_issuance_to_redemption_mapping(gfs):
 async def test_no_token_or_request_reaches_the_logs(gfs, caplog):
     caplog.set_level(logging.DEBUG)
     resp, body, (issuer, pending) = await _issue(gfs, 1)
-    data = await resp.json()
+    data = resp.json()
     (token,) = [
         b64url_encode(
             pp.finalize_token(issuer.public_key, p, b64url_decode(r)).encode()
@@ -464,19 +464,19 @@ async def test_a_ticket_issued_on_node_a_is_redeemed_on_node_b_once(nodes):  # n
     """Keys and the spent set live in the shared DB: a ticket fetched from
     node A registers on node B, and the same ticket on node A is refused."""
     a, b, session = nodes
-    url_a = str(a.make_url("")).rstrip("/")
-    url_b = str(b.make_url("")).rstrip("/")
+    url_a = a.base_url
+    url_b = b.base_url
     tickets = await _ticket_cache(a.app, session, url_a, batch=1)
     await tickets.refill()
     (ticket,) = tickets._tickets
     keys = derive_mailbox_keys(ROOT, "gfs-shared", 800830)
     assert await register_mailbox(session, url_b, keys, "gfs-shared", tickets=tickets)
     other = derive_mailbox_keys(ROOT, "gfs-shared", 748850)
-    async with session.post(
+    resp = await session.post(
         url_a + "/gfs/mailbox/register",
         json=build_register_body(other, "gfs-shared", ticket=ticket),
-    ) as resp:
-        assert (resp.status, (await resp.json())["error"]) == (409, "ticket_spent")
+    )
+    assert (resp.status_code, resp.json()["error"]) == (409, "ticket_spent")
 
 
 async def test_a_spent_nonce_outlives_its_key_by_a_day(gfs_db):

@@ -139,9 +139,9 @@ def _config(tmp_dir) -> Config:
     )
 
 
-async def _registered(aiohttp_client, tmp_dir) -> set[FederationEventType]:
+async def _registered(app_client, tmp_dir) -> set[FederationEventType]:
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     registry = app[federation_service_key]._event_registry
     return {
         event_type
@@ -150,10 +150,8 @@ async def _registered(aiohttp_client, tmp_dir) -> set[FederationEventType]:
     }
 
 
-async def test_every_non_space_inbound_event_has_a_binding_rule(
-    aiohttp_client, tmp_dir
-):
-    registered = await _registered(aiohttp_client, tmp_dir)
+async def test_every_non_space_inbound_event_has_a_binding_rule(app_client, tmp_dir):
+    registered = await _registered(app_client, tmp_dir)
     non_space = {e for e in registered if not e.value.startswith(_SPACE_PREFIXES)}
     missing = sorted(e.value for e in non_space - BOUND.keys() - REASONED.keys())
     assert not missing, (
@@ -163,9 +161,9 @@ async def test_every_non_space_inbound_event_has_a_binding_rule(
 
 
 async def test_the_lists_name_only_registered_events_and_real_tests(
-    aiohttp_client, tmp_dir
+    app_client, tmp_dir
 ):
-    registered = await _registered(aiohttp_client, tmp_dir)
+    registered = await _registered(app_client, tmp_dir)
     assert not BOUND.keys() & REASONED.keys()
     stale = sorted(e.value for e in (BOUND.keys() | REASONED.keys()) - registered)
     assert not stale, f"no inbound handler is registered for: {stale}"

@@ -14,7 +14,7 @@ here.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import space_repo_key
 from .base import BaseView

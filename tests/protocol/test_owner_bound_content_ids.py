@@ -69,10 +69,10 @@ LEGACY_ID = "0123456789ab4def8123456789abcdef"  # a uuid4 hex, pre-binding
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir):
+async def env(app_client, tmp_dir):
     """The authorship suite's space: seats, seeded rows, the real registry."""
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     for sql, params in _SEED:
         await db.enqueue(sql, params)

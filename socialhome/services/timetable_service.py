@@ -19,7 +19,7 @@ differ only in their hooks:
   owner / admin (writes) and that the space has its ``timetable``
   feature on. No assignees; ids are owner-bound (they federate).
 
-Errors surface as domain exceptions that ``BaseView._iter`` maps:
+Errors surface as domain exceptions that ``BaseView.dispatch`` maps:
 
 * ``KeyError``                  → 404 (timetable / entry / override missing)
 * ``TimetableValidationError``  → 422 (a ``ValueError``)

@@ -1,7 +1,7 @@
 """Full HTTP-mocked tests for :class:`MomentPublicService`.
 
 Mirrors the shape of ``test_highlight_publication_service.py``:
-stubs the aiohttp session so the sign-then-POST pattern is
+stubs the client so the sign-then-POST pattern is
 exercised end-to-end without a real socket, and asserts the local
 state transitions on every flow (register / deregister / follow /
 unfollow / set_default_share / fetch_directory).
@@ -10,6 +10,7 @@ unfollow / set_default_share / fetch_directory).
 from __future__ import annotations
 
 import pytest
+from wirehawk import WirehawkError
 
 from socialhome.domain.child_protection import AccountProtectedError
 from socialhome.repositories.federation_repo import SqliteFederationRepo
@@ -24,24 +25,15 @@ from socialhome.services.moment_public_service import (
     MomentPublicFollowAtHomeError,
     MomentPublicService,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 
-class _StubResp:
+class _StubResp(FakeResponse):
     def __init__(self, status: int = 201, body: dict | None = None) -> None:
-        self.status = status
-        self._body = body or {}
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    async def json(self):
-        return self._body
+        super().__init__(status, json=body or {})
 
 
-class _StubSession:
+class _StubSession(StreamFromVerbs):
     """Captures every call so tests can assert URL + body shape."""
 
     def __init__(self, *, status: int = 201, body: dict | None = None) -> None:
@@ -359,9 +351,13 @@ async def test_fetch_directory_survives_a_body_that_is_not_an_object(repos):
 async def test_fetch_directory_bad_json_is_a_gfs_failure(repos):
     """A GFS answering 200 with junk is a GFS failure (502), not our 422."""
 
-    class _BadJson(_StubResp):
-        async def json(self):
-            raise ValueError("not json")
+    class _BadJson(FakeResponse):
+        def __init__(self, status: int) -> None:
+            super().__init__(
+                status,
+                content=b"not json",
+                headers={"Content-Type": "application/json"},
+            )
 
     sess = _StubSession(status=200)
     sess.get = lambda url, **_kw: _BadJson(200)
@@ -385,25 +381,21 @@ async def test_service_used_before_attach_raises(repos):
         await svc.register(user_id="u1", gfs_id="g1")
 
 
-# ── ``aiohttp.ClientError`` paths ───────────────────────────────────────
+# ── ``WirehawkError`` paths ───────────────────────────────────────────
 
 
-class _RaisingSession:
-    """Session whose POSTs raise ``aiohttp.ClientError`` synchronously."""
+class _RaisingSession(StreamFromVerbs):
+    """Session whose POSTs raise a ``WirehawkError`` synchronously."""
 
     def __init__(self) -> None:
         self.posts: list[str] = []
 
     def post(self, url, *, json=None, **_kw):
-        import aiohttp
-
         self.posts.append(url)
-        raise aiohttp.ClientError("connection refused")
+        raise WirehawkError("connection refused")
 
     def get(self, url, **_kw):
-        import aiohttp
-
-        raise aiohttp.ClientError("connection refused")
+        raise WirehawkError("connection refused")
 
 
 async def test_register_raises_on_client_error(repos):
@@ -559,15 +551,15 @@ async def test_register_skips_picture_when_hash_matches(repos, db):
 async def test_fetch_picture_proxies_bytes(repos):
     """``fetch_picture`` returns the (bytes, mime, etag) tuple."""
 
-    class _BytesResp(_StubResp):
+    class _BytesResp(FakeResponse):
         def __init__(self):
-            super().__init__(status=200)
-            self.headers = {"Content-Type": "image/webp", "ETag": '"abc"'}
+            super().__init__(
+                200,
+                content=b"webp-payload",
+                headers={"Content-Type": "image/webp", "ETag": '"abc"'},
+            )
 
-        async def read(self):
-            return b"webp-payload"
-
-    class _BytesSession(_StubSession):
+    class _BytesSession(_StubSession, StreamFromVerbs):
         def get(self, url, **_kw):
             self.gets.append(url)
             return _BytesResp()
@@ -622,7 +614,7 @@ async def test_push_picture_propagates_500(repos, db):
     )
 
     # Sequential responses: register success, picture upload 500.
-    class _SeqSession:
+    class _SeqSession(StreamFromVerbs):
         def __init__(self):
             self.posts = []
             self._statuses = [201, 500]

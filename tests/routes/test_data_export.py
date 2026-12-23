@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from socialhome.auth import sha256_token_hash
+from socialhome.http_server import PAUSED_WRITE_TIMEOUT_S
 
 from .conftest import _auth
 
@@ -13,17 +14,18 @@ from .conftest import _auth
 
 async def test_export_self_requires_auth(client):
     r = await client.get("/api/me/export")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
-async def test_export_self_returns_json_archive(client):
+async def test_export_self_returns_json_archive(write_timeouts, client):
     r = await client.get("/api/me/export", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert "application/json" in r.headers["Content-Type"]
     assert "attachment" in r.headers["Content-Disposition"]
-    body = json.loads(await r.read())
+    body = json.loads(r.content)
     assert body["user_id"] == client._uid
     assert "users" in body["tables"]
+    assert PAUSED_WRITE_TIMEOUT_S in write_timeouts
 
 
 async def test_export_self_includes_authored_post(client):
@@ -32,9 +34,9 @@ async def test_export_self_includes_authored_post(client):
         json={"type": "text", "content": "exported"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.get("/api/me/export", headers=_auth(client._tok))
-    body = json.loads(await r.read())
+    body = json.loads(r.content)
     assert "feed_posts" in body["tables"]
     assert any(p.get("content") == "exported" for p in body["tables"]["feed_posts"])
 
@@ -51,8 +53,8 @@ async def test_export_user_admin_succeeds(client):
         "/api/users/bob-id/export",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = json.loads(await r.read())
+    assert r.status_code == 200
+    body = json.loads(r.content)
     assert body["user_id"] == "bob-id"
 
 
@@ -72,16 +74,16 @@ async def test_export_user_non_admin_403(client):
         "/api/users/some-other-id/export",
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_export_user_unauth_401_or_403(client):
     r = await client.get("/api/users/anything/export")
-    assert r.status in (401, 403)
+    assert r.status_code in (401, 403)
 
 
 async def test_export_of_another_households_person_404(client):
     r = await client.get(
         "/api/users/remote-person-id/export", headers=_auth(client._tok)
     )
-    assert r.status == 404
+    assert r.status_code == 404

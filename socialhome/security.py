@@ -6,10 +6,10 @@ Two responsibilities:
   appear in any API response or federation payload. :func:`sanitise_for_api`
   applies the rule to a plain dict.
 * :func:`error_response` — the canonical JSON error shape used by every
-  aiohttp route handler.
+  route handler.
 
 Nothing else lives here. Business-logic error types live next to their
-service. This module has no dependency on aiohttp at import time so that it
+service. This module has no dependency on the web server at import time so that it
 can be imported from unit tests without bringing the web stack along.
 """
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from aiohttp import web
+from wirehawk import web
 
 #: Fields that MUST NEVER appear in any API response or federation payload.
 #:
@@ -116,7 +116,7 @@ def error_response(
     ``detail`` MUST be a human-readable string safe to display in the client
     UI. Never pass raw exception text, SQL errors, stack traces, internal IDs
     or filesystem paths. Pass a fixed string literal — never ``str(exc)``
-    directly. Unhandled exceptions are caught by the aiohttp error middleware
+    directly. Unhandled exceptions are caught by the server
     and returned as ``500 INTERNAL_ERROR`` with a generic message; the real
     stack trace is logged server-side only.
 

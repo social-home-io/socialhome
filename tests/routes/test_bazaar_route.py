@@ -60,8 +60,8 @@ async def _seed_listing(
 async def test_list_listings_returns_active(client):
     await _seed_listing(client, listing_id="lst-A")
     r = await client.get("/api/bazaar", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert any(lst["post_id"] == "lst-A" for lst in body)
 
 
@@ -70,14 +70,14 @@ async def test_list_listings_returns_active(client):
 
 async def test_get_listing_returns_404_when_missing(client):
     r = await client.get("/api/bazaar/missing", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_get_listing_returns_existing(client):
     await _seed_listing(client, listing_id="lst-B")
     r = await client.get("/api/bazaar/lst-B", headers=_auth(client._tok))
-    assert r.status == 200
-    assert (await r.json())["post_id"] == "lst-B"
+    assert r.status_code == 200
+    assert r.json()["post_id"] == "lst-B"
 
 
 # ─── Place bid ────────────────────────────────────────────────────────────
@@ -90,7 +90,7 @@ async def test_place_bid_requires_amount(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_place_bid_rejects_non_int_amount(client):
@@ -100,7 +100,7 @@ async def test_place_bid_rejects_non_int_amount(client):
         json={"amount": "lots"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_place_bid_returns_bid(client):
@@ -112,8 +112,8 @@ async def test_place_bid_returns_bid(client):
         json={"amount": 100, "message": "I'll take it"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["amount"] == 100
 
 
@@ -125,8 +125,8 @@ async def test_place_bid_on_own_listing_rejected(client):
         json={"amount": 100},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert "own listing" in body["error"]["detail"]
 
 
@@ -137,7 +137,7 @@ async def test_place_bid_rejects_zero_amount(client):
         json={"amount": 0},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── Accept offer ─────────────────────────────────────────────────────────
@@ -154,13 +154,13 @@ async def test_accept_offer_requires_seller(client):
         json={"amount": 100},
         headers=_auth(client._tok),
     )
-    bid_id = (await bid_r.json())["id"]
+    bid_id = bid_r.json()["id"]
     # client._uid is the bidder, not the seller — accept must 403.
     r = await client.post(
         f"/api/bazaar/lst-F/bids/{bid_id}/accept",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_accept_offer_unknown_listing_404(client):
@@ -168,7 +168,7 @@ async def test_accept_offer_unknown_listing_404(client):
         "/api/bazaar/missing/bids/x/accept",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_accept_offer_unknown_bid_404(client):
@@ -177,17 +177,17 @@ async def test_accept_offer_unknown_bid_404(client):
         "/api/bazaar/lst-G/bids/missing/accept",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_place_bid_invalid_json_400(client):
     await _seed_listing(client, listing_id="lst-H")
     r = await client.post(
         "/api/bazaar/lst-H/bids",
-        data="not-json",
+        content="not-json",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 # ─── Create listing ───────────────────────────────────────────────────────
@@ -208,8 +208,8 @@ async def test_create_listing_succeeds(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     assert body["title"] == "Classic bike"
     assert body["mode"] == "fixed"
     assert body["status"] == "active"
@@ -222,7 +222,7 @@ async def test_create_listing_missing_space_id_422(client):
         json={"title": "x", "mode": "fixed", "price": 100, "currency": "USD"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_create_listing_non_member_403(client):
@@ -247,7 +247,7 @@ async def test_create_listing_non_member_403(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_create_listing_missing_title_422(client):
@@ -262,7 +262,7 @@ async def test_create_listing_missing_title_422(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_create_listing_auction_requires_start_price(client):
@@ -275,7 +275,7 @@ async def test_create_listing_auction_requires_start_price(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── Reject / withdraw / cancel ──────────────────────────────────────────
@@ -289,14 +289,14 @@ async def test_reject_offer_seller_only(client):
         json={"amount": 100},
         headers=_auth(client._tok),
     )
-    bid_id = (await bid_r.json())["id"]
+    bid_id = bid_r.json()["id"]
     # Now our test user tries to reject their own bid — they aren't the seller.
     r = await client.post(
         f"/api/bazaar/lst-rej/bids/{bid_id}/reject",
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_withdraw_bid_by_bidder_succeeds(client):
@@ -306,12 +306,12 @@ async def test_withdraw_bid_by_bidder_succeeds(client):
         json={"amount": 100},
         headers=_auth(client._tok),
     )
-    bid_id = (await bid_r.json())["id"]
+    bid_id = bid_r.json()["id"]
     r = await client.delete(
         f"/api/bazaar/lst-wd/bids/{bid_id}",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_cancel_listing_seller_only(client):
@@ -320,7 +320,7 @@ async def test_cancel_listing_seller_only(client):
         "/api/bazaar/lst-cxl",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_cancel_own_listing_succeeds(client):
@@ -329,13 +329,13 @@ async def test_cancel_own_listing_succeeds(client):
         "/api/bazaar/lst-cxl-ok",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     # Listing status is now cancelled.
     got = await client.get(
         "/api/bazaar/lst-cxl-ok",
         headers=_auth(client._tok),
     )
-    assert (await got.json())["status"] == "cancelled"
+    assert got.json()["status"] == "cancelled"
 
 
 # ─── Fixed-price offers (§23.23) ──────────────────────────────────────────
@@ -348,8 +348,8 @@ async def test_make_offer_returns_pending(client):
         json={"amount": 4500, "message": "Trade for my bike?"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["status"] == "pending"
     assert body["amount"] == 4500
 
@@ -361,7 +361,7 @@ async def test_make_offer_on_own_listing_rejected(client):
         json={"amount": 4500},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_make_offer_requires_positive_amount(client):
@@ -371,7 +371,7 @@ async def test_make_offer_requires_positive_amount(client):
         json={"amount": 0},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_make_offer_amount_required(client):
@@ -381,7 +381,7 @@ async def test_make_offer_amount_required(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_offerer_sees_only_own_offer(client):
@@ -403,8 +403,8 @@ async def test_offerer_sees_only_own_offer(client):
         "/api/bazaar/lst-off-2/offers",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    offers = await r.json()
+    assert r.status_code == 200
+    offers = r.json()
     assert all(o["offerer_user_id"] == client._uid for o in offers)
     assert len(offers) == 1
 
@@ -422,7 +422,7 @@ async def test_seller_sees_every_offer(client):
         "/api/bazaar/lst-off-3/offers",
         headers=_auth(client._tok),
     )
-    offers = await r.json()
+    offers = r.json()
     assert len(offers) == 3
 
 
@@ -439,10 +439,10 @@ async def test_accept_offer_sells_listing_and_rejects_siblings(client):
         "/api/bazaar/lst-acc-1/offers/acc-1/accept",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["status"] == "accepted"
+    assert r.status_code == 200
+    assert r.json()["status"] == "accepted"
 
-    offers = await (
+    offers = (
         await client.get(
             "/api/bazaar/lst-acc-1/offers",
             headers=_auth(client._tok),
@@ -459,7 +459,7 @@ async def test_accept_offer_sells_listing_and_rejects_siblings(client):
         "/api/bazaar/lst-acc-1",
         headers=_auth(client._tok),
     )
-    listing = await r2.json()
+    listing = r2.json()
     assert listing["status"] == "sold"
     assert listing["winning_price"] == 200
 
@@ -474,7 +474,7 @@ async def test_accept_offer_non_seller_forbidden(client):
         "/api/bazaar/lst-acc-2/offers/acc-x/accept",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_reject_offer_leaves_listing_active(client):
@@ -488,14 +488,14 @@ async def test_reject_offer_leaves_listing_active(client):
         json={"reason": "too low"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["status"] == "rejected"
+    assert r.status_code == 200
+    assert r.json()["status"] == "rejected"
     # Listing still active.
     r2 = await client.get(
         "/api/bazaar/lst-rej-1",
         headers=_auth(client._tok),
     )
-    assert (await r2.json())["status"] == "active"
+    assert r2.json()["status"] == "active"
 
 
 async def test_withdraw_own_offer(client):
@@ -505,13 +505,13 @@ async def test_withdraw_own_offer(client):
         json={"amount": 100},
         headers=_auth(client._tok),
     )
-    offer_id = (await r1.json())["id"]
+    offer_id = r1.json()["id"]
     r = await client.delete(
         f"/api/bazaar/lst-wd-1/offers/{offer_id}",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["status"] == "withdrawn"
+    assert r.status_code == 200
+    assert r.json()["status"] == "withdrawn"
 
 
 async def test_withdraw_by_non_offerer_forbidden(client):
@@ -524,7 +524,7 @@ async def test_withdraw_by_non_offerer_forbidden(client):
         "/api/bazaar/lst-wd-2/offers/wd-foreign",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_double_accept_fails_with_state_error(client):
@@ -541,7 +541,7 @@ async def test_double_accept_fails_with_state_error(client):
         "/api/bazaar/lst-dbl/offers/dbl-1/accept",
         headers=_auth(client._tok),
     )
-    assert r.status == 409
+    assert r.status_code == 409
 
 
 # ─── Saved listings ───────────────────────────────────────────────────────
@@ -553,21 +553,21 @@ async def test_save_unsave_listing(client):
         "/api/bazaar/lst-save-1/save",
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    assert (await r.json())["saved"] is True
+    assert r.status_code == 201
+    assert r.json()["saved"] is True
     # Probe.
     r2 = await client.get(
         "/api/bazaar/lst-save-1/save",
         headers=_auth(client._tok),
     )
-    assert (await r2.json())["saved"] is True
+    assert r2.json()["saved"] is True
     # Unsave.
     r3 = await client.delete(
         "/api/bazaar/lst-save-1/save",
         headers=_auth(client._tok),
     )
-    assert r3.status == 200
-    assert (await r3.json())["saved"] is False
+    assert r3.status_code == 200
+    assert r3.json()["saved"] is False
 
 
 async def test_save_listing_is_idempotent(client):
@@ -581,7 +581,7 @@ async def test_save_listing_is_idempotent(client):
         "/api/me/bazaar/saved",
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert [s["post_id"] for s in body["saved"]] == ["lst-save-id"]
 
 
@@ -590,7 +590,7 @@ async def test_save_listing_404_when_missing(client):
         "/api/bazaar/no-such-listing/save",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_list_my_saved_returns_both(client):
@@ -602,7 +602,7 @@ async def test_list_my_saved_returns_both(client):
         "/api/me/bazaar/saved",
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     # Per-row saved_at has 1-second SQLite resolution — don't assert
     # relative ordering within a single test second.
     assert {s["post_id"] for s in body["saved"]} == {"lst-s1", "lst-s2"}
@@ -623,8 +623,8 @@ async def test_create_listing_with_non_local_image_is_422(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422, await r.text()
-    body = await r.json()
+    assert r.status_code == 422, r.text
+    body = r.json()
     assert body["error"]["code"] == "INVALID_MEDIA_URL"
     assert body["error"]["detail"].startswith("image_urls ")
 
@@ -643,10 +643,10 @@ async def test_a_declined_offer_shows_its_reason_to_the_seller(client):
         json={"reason": "already promised to a neighbour"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["rejection_reason"] == "already promised to a neighbour"
+    assert r.status_code == 200
+    assert r.json()["rejection_reason"] == "already promised to a neighbour"
     listed = await client.get("/api/bazaar/lst-why/offers", headers=_auth(client._tok))
-    [row] = await listed.json()
+    [row] = listed.json()
     assert row["rejection_reason"] == "already promised to a neighbour"
 
 
@@ -666,7 +666,7 @@ async def test_an_over_long_reason_is_refused(client):
             json={"reason": "x" * 281},
             headers=_auth(client._tok),
         )
-        assert r.status == 422, path
+        assert r.status_code == 422, path
 
 
 # ─── Card data in one read ────────────────────────────────────────────────
@@ -685,7 +685,7 @@ async def test_listing_detail_carries_the_cards_bids_offers_and_saved_flag(clien
         ("foreign-card-offer", "lst-card", "someone-else", 100, "pending"),
     )
     r = await client.get("/api/bazaar/lst-card", headers=h)
-    body = await r.json()
+    body = r.json()
     assert body["bids"] == []
     assert body["offers"] == []
     assert body["viewer_saved"] is False
@@ -693,7 +693,7 @@ async def test_listing_detail_carries_the_cards_bids_offers_and_saved_flag(clien
     await client.post("/api/bazaar/lst-card/bids", json={"amount": 300}, headers=h)
     await client.post("/api/bazaar/lst-card/offers", json={"amount": 200}, headers=h)
     await client.post("/api/bazaar/lst-card/save", json={}, headers=h)
-    body = await (await client.get("/api/bazaar/lst-card", headers=h)).json()
+    body = (await client.get("/api/bazaar/lst-card", headers=h)).json()
     assert [b["amount"] for b in body["bids"]] == [300]
     # Offers stay per viewer: only the caller's own, never someone else's.
     assert [o["offerer_user_id"] for o in body["offers"]] == [client._uid]
@@ -729,8 +729,8 @@ async def test_a_photo_listed_in_another_space_gets_a_copy_of_its_own(client):
             },
             headers=_auth(client._tok),
         )
-        assert r.status == 201, await r.text()
-        return (await r.json())["image_urls"]
+        assert r.status_code == 201, r.text
+        return r.json()["image_urls"]
 
     assert [u.split("?")[0] for u in await _list(first)] == ["api/media/bike.webp"]
     (copy_url,) = await _list(second)

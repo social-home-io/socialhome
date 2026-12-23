@@ -8,7 +8,6 @@ import asyncio
 import secrets
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import derive_instance_id, ed25519_public_key
 from socialhome.global_server.app_keys import (
@@ -23,6 +22,7 @@ from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.repositories import SqliteGfsFederationRepo
 from socialhome.global_server.server import create_gfs_app
 from tests.global_server.test_mailboxes import SEALED, _cfg
+from tests.http_harness import AsyncTestClient
 
 PK = ed25519_public_key(b"\x21" * 32).hex()
 HOME = derive_instance_id(bytes.fromhex(PK))
@@ -31,7 +31,7 @@ HOME = derive_instance_id(bytes.fromhex(PK))
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_cfg(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 
@@ -55,7 +55,7 @@ async def _register(tc, *, display_name: str = "Home"):
             "display_name": display_name,
         },
     )
-    return resp.status, await resp.json()
+    return resp.status_code, resp.json()
 
 
 async def _status(tc) -> str:

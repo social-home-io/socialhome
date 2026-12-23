@@ -8,10 +8,11 @@ Admin-only — it exports the household's crown-jewel key material.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..auth import require_admin
+from ..http_server import keep_while_paused
 from ..services.recovery_kit_service import RecoveryRestoreError
 from .base import BaseView
 
@@ -32,7 +33,7 @@ class RecoveryKitExportView(BaseView):
             blob = await svc.build_kit(passphrase)
         except RecoveryRestoreError as exc:
             return web.json_response({"error": str(exc)}, status=409)
-        return web.Response(
+        response = web.Response(
             body=blob,
             content_type="application/octet-stream",
             headers={
@@ -41,3 +42,5 @@ class RecoveryKitExportView(BaseView):
                 ),
             },
         )
+        keep_while_paused(response)
+        return response

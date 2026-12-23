@@ -47,8 +47,8 @@ async def seeded(client):
 
 
 async def _not_found(resp, album_id: str) -> None:
-    assert resp.status == 404, await resp.text()
-    body = await resp.json()
+    assert resp.status_code == 404, resp.text
+    body = resp.json()
     assert body["error"]["detail"] == f"album {album_id!r} not found"
 
 
@@ -57,8 +57,8 @@ async def test_a_follower_creates_no_album(seeded):
     r = await client.post(
         f"/api/spaces/{_SID}/gallery/albums", json={"name": "Mine"}, headers=hdr["fern"]
     )
-    assert r.status == 403, await r.text()
-    assert (await r.json())["error"]["code"] == "SUBSCRIBER_READ_ONLY"
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == "SUBSCRIBER_READ_ONLY"
     rows = await client._db.fetchall(
         "SELECT 1 FROM gallery_albums WHERE space_id=? AND name='Mine'", (_SID,)
     )
@@ -69,19 +69,19 @@ async def test_a_follower_uploads_nothing(seeded):
     client, hdr = seeded
     r = await client.post(
         f"/api/gallery/albums/{_ALBUM}/items",
-        data=b"\x89PNG not really",
+        content=b"\x89PNG not really",
         headers={**hdr["fern"], "Content-Type": "image/png"},
     )
-    assert r.status == 403, await r.text()
-    assert (await r.json())["error"]["code"] == "SUBSCRIBER_READ_ONLY"
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == "SUBSCRIBER_READ_ONLY"
 
 
 async def test_a_follower_still_reads_the_gallery(seeded):
     client, hdr = seeded
     r = await client.get(f"/api/gallery/albums/{_ALBUM}", headers=hdr["fern"])
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.get(f"/api/gallery/albums/{_ALBUM}/items", headers=hdr["fern"])
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 @pytest.mark.parametrize("suffix", ["", "/items"])
@@ -120,7 +120,7 @@ async def test_an_outsider_cannot_rename_or_delete_an_album(seeded):
         _ALBUM,
     )
     r = await client.delete(f"/api/gallery/albums/{_ALBUM}", headers=hdr["guest"])
-    assert r.status in (204, 404), await r.text()
+    assert r.status_code in (204, 404), r.text
     rows = await client._db.fetchall(
         "SELECT 1 FROM gallery_albums WHERE id=? AND deleted_at IS NULL", (_ALBUM,)
     )

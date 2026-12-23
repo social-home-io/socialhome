@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 import qrcode  # type: ignore[import-untyped]
-from aiohttp import web
+from wirehawk import web
 
 from ..domain.media_constraints import SPACE_IMAGE_DATA_URI_MAX_CHARS
 from ..domain.space import SPACE_CATEGORIES, normalize_category
@@ -165,7 +165,7 @@ PUBLISH_MAX_BODY_BYTES: int = 256 * 1024
 #: Hard body cap on ``POST /gfs/spaces/{id}/publish``, enforced by a bounded
 #: read before the bytes are buffered or parsed. The publish embeds the
 #: space's cover + icon as base64 ``data:`` URIs (each at most
-#: ``SPACE_IMAGE_DATA_URI_MAX_CHARS``, ~2 MiB), which overran aiohttp's 1 MiB
+#: ``SPACE_IMAGE_DATA_URI_MAX_CHARS``, ~2 MiB), which overran the server's 1 MiB
 #: app-wide default and bounced a space WITH a cover as "400 Content Too
 #: Large" before the handler ran. Two maximal images plus 1 MiB for the rest
 #: of the metadata. Scoped to this route (and ``/cluster/sync``, which
@@ -238,7 +238,10 @@ class ClientIpResolver:
             return "unknown"
         if not self._is_trusted(peer):
             return str(peer)
-        forwarded = request.headers.get("X-Forwarded-For", "")
+        # The last entry across every header line: the trusted proxy appends
+        # its own view of the client to the last one, and a client that sends
+        # a second ``X-Forwarded-For`` line must not get to pick the address.
+        forwarded = ",".join(request.headers.get_all("X-Forwarded-For"))
         last = self._parse_ip(forwarded.rsplit(",", 1)[-1])
         if last is None:
             # No header, or a malformed last hop — fall back to the real peer
@@ -261,12 +264,10 @@ class ClientIpResolver:
     def _peer_ip(
         request: web.Request,
     ) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-        transport = request.transport
-        peername = transport.get_extra_info("peername") if transport else None
-        raw = peername[0] if peername else request.remote
+        raw = request.remote_address.host
         if not raw:
             return None
-        return ClientIpResolver._parse_ip(str(raw))
+        return ClientIpResolver._parse_ip(raw)
 
     @staticmethod
     def _parse_ip(
@@ -496,9 +497,8 @@ def build_window_limiter(
     """
     counter = SlidingWindowCounter(limit)
 
-    @web.middleware
-    async def _rate_limit(request: web.Request, handler):
-        if not applies(request.rel_url.path):
+    async def _rate_limit(request: web.AsyncRequest, handler):
+        if not applies(request.path):
             return await handler(request)
         share = limit if nodes is None else node_share(limit, nodes())
         key = resolver.bucket(request)
@@ -669,9 +669,8 @@ def build_signup_rate_limit(resolver: ClientIpResolver):
     per_ip = SlidingWindowCounter(SIGNUP_MAX_PER_MINUTE)
     overall = SlidingWindowCounter(SIGNUP_MAX_PER_MINUTE_GLOBAL, max_keys=1)
 
-    @web.middleware
-    async def _signup_rate_limit(request: web.Request, handler):
-        if request.rel_url.path != SIGNUP_TOKEN_PATH:
+    async def _signup_rate_limit(request: web.AsyncRequest, handler):
+        if request.path != SIGNUP_TOKEN_PATH:
             return await handler(request)
         if not per_ip.allow(resolver.bucket(request)) or not overall.allow("*"):
             resp = web.json_response({"error": "rate_limited"}, status=429)
@@ -685,7 +684,7 @@ def build_signup_rate_limit(resolver: ClientIpResolver):
 # ─── Helpers ────────────────────────────────────────────────────────────
 
 
-def _client_bucket(request: web.Request) -> str:
+def _client_bucket(request: web.AsyncRequest) -> str:
     """The rate-limit key for this request's client
     (:meth:`ClientIpResolver.bucket`), per the app's trusted-proxy policy.
 
@@ -928,7 +927,7 @@ def _render_landing(
      * are copied verbatim from ``--sh-*`` in the SPA so a brand
      * tweak in the SPA tokens file is a small ``s/old/new/`` here
      * too. (We don't ``@import`` the SPA file because that would
-     * require shipping it from the GFS aiohttp app — keeping the
+     * require shipping it from the GFS app — keeping the
      * SSR pages self-contained avoids the round trip.) */
     :root {{
       --warm-bg:      #F4ECE0;       /* paper — primary surface */
@@ -1416,7 +1415,7 @@ def _invite_page_html(*, title: str, accent: str, body: str) -> tuple[str, str]:
 # ─── Handlers ────────────────────────────────────────────────────────────
 
 
-async def handle_landing(request: web.Request) -> web.Response:
+async def handle_landing(request: web.AsyncRequest) -> web.Response:
     """GET / — public landing page."""
     cfg = request.app[K.gfs_config_key]
     admin_repo = request.app[K.gfs_admin_repo_key]
@@ -1507,7 +1506,7 @@ async def handle_landing(request: web.Request) -> web.Response:
     return html_response(html, inline_styles=[css])
 
 
-async def handle_space_page(request: web.Request) -> web.Response:
+async def handle_space_page(request: web.AsyncRequest) -> web.Response:
     """GET /spaces/{slug} — per-space public page (or the hand-off to the
     viewer, :mod:`.link_preview`)."""
     slug = request.match_info["slug"]
@@ -1526,7 +1525,7 @@ async def handle_space_page(request: web.Request) -> web.Response:
     return html_response(html, inline_styles=[css])
 
 
-async def handle_invite_page(request: web.Request) -> web.Response:
+async def handle_invite_page(request: web.AsyncRequest) -> web.Response:
     """GET /join/{gfs_token} — invite-link landing.
 
     A pure READ. This handler writes nothing to the DATABASE: no use
@@ -1536,9 +1535,9 @@ async def handle_invite_page(request: web.Request) -> web.Response:
     invite. The ``uses`` / ``max_uses`` columns exist on the table and
     stay untouched (``migrations/0012_gfs_invite_tokens_blob.sql``).
 
-    **The residual is the access log.** aiohttp records the request line
-    with the visitor's IP and a timestamp; the GFS's
-    :class:`~socialhome.access_log.RedactingAccessLogger` writes it as
+    **The residual is the access log.** The server records the request
+    line with the visitor's IP and a timestamp; the GFS's
+    :func:`~socialhome.access_log.redacting_access_log_formatter` writes it as
     ``GET /join/***``, so the log keeps ``visitor IP → time`` but not
     which token. That is signed off in ``docs/principles.md`` alongside
     the relay's own IP residual, and it is the reason this handler adds

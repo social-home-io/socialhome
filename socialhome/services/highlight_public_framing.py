@@ -107,7 +107,7 @@ class FramingError(ValueError):
 
     Mapped to ``error`` frames at the protocol boundary. Inheriting
     from :class:`ValueError` so the central exception mapper in
-    :class:`BaseView._iter` returns 422 for any place this leaks.
+    :class:`BaseView.dispatch` returns 422 for any place this leaks.
     """
 
     __slots__ = ()

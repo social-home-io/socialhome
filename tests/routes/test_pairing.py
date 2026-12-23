@@ -104,8 +104,8 @@ async def test_initiate_pairing_returns_qr_payload(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    data = await r.json()
+    assert r.status_code == 201
+    data = r.json()
     assert "token" in data and "identity_pk" in data and "dh_pk" in data
     # Advertised URL = seeded base + "/" + generated own_local_inbox_id.
     assert data["inbox_url"].startswith(
@@ -113,9 +113,7 @@ async def test_initiate_pairing_returns_qr_payload(client):
     )
 
 
-async def test_initiate_pairing_not_configured_when_base_missing(
-    tmp_dir, aiohttp_client
-):
+async def test_initiate_pairing_not_configured_when_base_missing(tmp_dir, app_client):
     """422 NOT_CONFIGURED when [standalone].external_url is unset."""
     cfg = Config(
         data_dir=str(tmp_dir),
@@ -131,7 +129,7 @@ async def test_initiate_pairing_not_configured_when_base_missing(
     from socialhome.crypto import derive_user_id
 
     app = create_app(cfg)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[_db_key]
     row = await db.fetchone(
         "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -152,8 +150,8 @@ async def test_initiate_pairing_not_configured_when_base_missing(
         json={},
         headers={"Authorization": f"Bearer {raw}"},
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "NOT_CONFIGURED"
 
 
@@ -163,10 +161,10 @@ async def test_initiate_pairing_bad_json_still_ok(client):
     """
     r = await client.post(
         "/api/pairing/initiate",
-        data="nope",
+        content="nope",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
 
 # ── initiate: the code's reach (url / url_gfs / gfs) ──
@@ -202,8 +200,8 @@ async def test_initiate_url_reach_carries_no_gfs_information(client):
     await _connect_gfs(client, "g1", "https://gfs-1.example")
     for body in ({}, {"reach": "url"}):
         r = await _initiate(client, body)
-        assert r.status == 201
-        data = await r.json()
+        assert r.status_code == 201
+        data = r.json()
         assert data["inbox_url"].startswith("https://test.example/federation/inbox/")
         for key in ("reach", "gfs", "keywrap_pk", "keywrap_sig", "keywrap_suite"):
             assert key not in data
@@ -214,8 +212,8 @@ async def test_initiate_gfs_reach_names_one_relay_capable_gfs(client):
     await _connect_gfs(client, "g0", "https://gfs-0.example", relays=False)
     await _connect_gfs(client, "g1", "https://gfs-1.example")
     r = await _initiate(client, {"reach": "gfs"})
-    assert r.status == 201
-    data = await r.json()
+    assert r.status_code == 201
+    data = r.json()
     assert data["reach"] == "gfs"
     assert data["inbox_url"] == ""
     assert data["gfs"] == {"url": "https://gfs-1.example", "instance_id": "pinned-g1"}
@@ -229,34 +227,34 @@ async def test_initiate_url_gfs_reach_uses_the_chosen_gfs(client):
     await _connect_gfs(client, "g1", "https://gfs-1.example")
     await _connect_gfs(client, "g2", "https://gfs-2.example")
     r = await _initiate(client, {"reach": "url_gfs", "gfs_id": "g2"})
-    assert r.status == 201
-    data = await r.json()
+    assert r.status_code == 201
+    data = r.json()
     assert data["reach"] == "url_gfs"
     assert data["inbox_url"].startswith("https://test.example/federation/inbox/")
     assert data["gfs"]["url"] == "https://gfs-2.example"
     # An unknown gfs_id falls back to the first eligible connection.
     r = await _initiate(client, {"reach": "url_gfs", "gfs_id": "nope"})
-    assert (await r.json())["gfs"]["url"] == "https://gfs-1.example"
+    assert r.json()["gfs"]["url"] == "https://gfs-1.example"
 
 
 async def test_initiate_gfs_reach_without_a_relay_capable_gfs_is_422(client):
     await _connect_gfs(client, "g0", "https://gfs-0.example", relays=False)
     for reach in ("gfs", "url_gfs"):
         r = await _initiate(client, {"reach": reach})
-        assert r.status == 422
-        assert (await r.json())["error"]["code"] == "GFS_NOT_CONNECTED"
+        assert r.status_code == 422
+        assert r.json()["error"]["code"] == "GFS_NOT_CONNECTED"
 
 
 async def test_initiate_unknown_reach_is_422(client):
     r = await _initiate(client, {"reach": "pigeon"})
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "INVALID_REACH"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "INVALID_REACH"
 
 
 async def test_initiate_non_object_body_is_the_classic_code(client):
     r = await _initiate(client, ["gfs"])
-    assert r.status == 201
-    assert "reach" not in await r.json()
+    assert r.status_code == 201
+    assert "reach" not in r.json()
 
 
 async def test_initiate_without_a_url_only_the_gfs_reach_works(make_client):
@@ -268,11 +266,11 @@ async def test_initiate_without_a_url_only_the_gfs_reach_works(make_client):
     await _connect_gfs(client, "g1", "https://gfs-1.example")
     for reach in ("url", "url_gfs"):
         r = await _initiate(client, {"reach": reach})
-        assert r.status == 422
-        assert (await r.json())["error"]["code"] == "NOT_CONFIGURED"
+        assert r.status_code == 422
+        assert r.json()["error"]["code"] == "NOT_CONFIGURED"
     r = await _initiate(client, {"reach": "gfs"})
-    assert r.status == 201
-    assert (await r.json())["inbox_url"] == ""
+    assert r.status_code == 201
+    assert r.json()["inbox_url"] == ""
 
 
 def _gfs_code(*, gfs_url: str, bind: bool = True) -> dict:
@@ -301,8 +299,8 @@ async def test_accept_gfs_code_from_a_gfs_we_are_not_on_is_422(client):
         json=_gfs_code(gfs_url="https://other-gfs.example"),
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "GFS_NOT_SHARED"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "GFS_NOT_SHARED"
     assert await client.app[federation_repo_key].list_instances() == []
 
 
@@ -313,8 +311,8 @@ async def test_accept_gfs_code_with_an_unbound_keywrap_key_is_422(client):
         json=_gfs_code(gfs_url="https://gfs-1.example", bind=False),
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "KEYWRAP_INVALID"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "KEYWRAP_INVALID"
     assert await client.app[federation_repo_key].list_instances() == []
 
 
@@ -324,7 +322,7 @@ async def test_accept_pairing_rejects_malformed(client):
         json={"only": "this"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_accept_pairing_rejects_invalid_household_address(client):
@@ -342,8 +340,8 @@ async def test_accept_pairing_rejects_invalid_household_address(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "INVALID_PEER_URL"
     assert "household address" in body["error"]["detail"]
     fed_repo = client.server.app[federation_repo_key]
@@ -412,7 +410,7 @@ async def test_accept_pairing_requires_sign_in(client):
     rec = _record_outbound(client)
     code, peer_id = _scanned_code("tok-anon")
     r = await client.post("/api/pairing/accept", json=code)
-    assert r.status == 401
+    assert r.status_code == 401
     fed_repo = client.server.app[federation_repo_key]
     assert await fed_repo.get_instance(peer_id) is None
     assert await fed_repo.get_pairing("tok-anon") is None
@@ -428,7 +426,7 @@ async def test_accept_pairing_requires_admin(client):
         json=code,
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     fed_repo = client.server.app[federation_repo_key]
     assert await fed_repo.get_instance(peer_id) is None
     assert await fed_repo.get_pairing("tok-member") is None
@@ -443,8 +441,8 @@ async def test_accept_pairing_as_admin_stores_and_notifies_peer(client):
         json=code,
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["token"] == "tok-admin"
     assert len(body["verification_code"]) == 6
     fed_repo = client.server.app[federation_repo_key]
@@ -461,7 +459,7 @@ async def test_initiate_pairing_requires_admin(client):
         json={},
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_confirm_pairing_requires_admin(client):
@@ -471,7 +469,7 @@ async def test_confirm_pairing_requires_admin(client):
         json={"token": "t", "verification_code": "000000"},
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 class _SendRecorder:
@@ -510,7 +508,7 @@ async def test_introduce_requires_admin(make_client):
         json={"target_instance_id": "target-1", "via_instance_id": "via-1"},
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert rec.sent == []
 
 
@@ -526,7 +524,7 @@ async def test_introduce_as_admin_sends_intro_relay(make_client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     assert rec.sent == [
         {
             "to": "via-2",
@@ -552,7 +550,7 @@ async def test_auto_pair_via_requires_admin(client, monkeypatch):
         json={"via_instance_id": "via-3", "target_instance_id": "target-3"},
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert calls == []
     # Same body as an admin reaches the coordinator (guard is the only gate).
     r = await client.post(
@@ -560,7 +558,7 @@ async def test_auto_pair_via_requires_admin(client, monkeypatch):
         json={"via_instance_id": "via-3", "target_instance_id": "target-3"},
         headers=_auth(client._tok),
     )
-    assert r.status == 202
+    assert r.status_code == 202
     assert [c["via_instance_id"] for c in calls] == ["via-3"]
 
 
@@ -572,7 +570,7 @@ async def test_unpair_requires_admin(client):
         "/api/pairing/connections/peer-keep",
         headers=_auth(member_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert await fed_repo.get_instance("peer-keep") is not None
 
 
@@ -580,7 +578,7 @@ async def test_unpair_requires_sign_in(client):
     fed_repo = client.app[federation_repo_key]
     await fed_repo.save_instance(_fake_instance("peer-keep-2"))
     r = await client.delete("/api/pairing/connections/peer-keep-2")
-    assert r.status == 401
+    assert r.status_code == 401
     assert await fed_repo.get_instance("peer-keep-2") is not None
 
 
@@ -590,8 +588,8 @@ async def test_list_connections_stays_readable_for_members(client):
     await client.app[federation_repo_key].save_instance(_fake_instance("peer-ro"))
     member_tok = await _seed_member(client._db)
     r = await client.get("/api/connections", headers=_auth(member_tok))
-    assert r.status == 200
-    assert [row["instance_id"] for row in await r.json()] == ["peer-ro"]
+    assert r.status_code == 200
+    assert [row["instance_id"] for row in r.json()] == ["peer-ro"]
 
 
 async def test_confirm_pairing_missing_fields(client):
@@ -600,7 +598,7 @@ async def test_confirm_pairing_missing_fields(client):
         json={"token": "t"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_confirm_pairing_unknown_token(client):
@@ -609,7 +607,7 @@ async def test_confirm_pairing_unknown_token(client):
         json={"token": "nope", "verification_code": "000000"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_list_connections_empty(client):
@@ -617,8 +615,8 @@ async def test_list_connections_empty(client):
         "/api/pairing/connections",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_list_connections_returns_instances(client):
@@ -628,7 +626,7 @@ async def test_list_connections_returns_instances(client):
         "/api/pairing/connections",
         headers=_auth(client._tok),
     )
-    data = await r.json()
+    data = r.json()
     assert len(data) == 1
     assert data[0]["instance_id"] == "peer-1"
     assert data[0]["status"] == "confirmed"
@@ -638,8 +636,8 @@ async def test_connections_alias_matches_pairing_list(client):
     fed_repo = client.app[federation_repo_key]
     await fed_repo.save_instance(_fake_instance("peer-2"))
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    assert r.status == 200
-    assert (await r.json())[0]["instance_id"] == "peer-2"
+    assert r.status_code == 200
+    assert r.json()[0]["instance_id"] == "peer-2"
 
 
 async def test_unpair_missing_instance_returns_404(client):
@@ -647,7 +645,7 @@ async def test_unpair_missing_instance_returns_404(client):
         "/api/pairing/connections/nope",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_unpair_removes_instance(client):
@@ -657,13 +655,13 @@ async def test_unpair_removes_instance(client):
         "/api/pairing/connections/peer-3",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     # Gone from listing.
     r = await client.get(
         "/api/pairing/connections",
         headers=_auth(client._tok),
     )
-    assert (await r.json()) == []
+    assert r.json() == []
 
 
 async def test_unpair_publishes_peer_unpaired(client):
@@ -677,7 +675,7 @@ async def test_unpair_publishes_peer_unpaired(client):
         "/api/pairing/connections/peer-5",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert [e.instance_id for e in seen] == ["peer-5"]
 
 
@@ -688,7 +686,7 @@ async def test_unpair_404_publishes_nothing(client):
         "/api/pairing/connections/nope",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
     assert seen == []
 
 
@@ -696,7 +694,7 @@ async def test_connections_endpoint_does_not_leak_session_keys(client):
     fed_repo = client.app[federation_repo_key]
     await fed_repo.save_instance(_fake_instance("peer-4"))
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    data = await r.json()
+    data = r.json()
     row = data[0]
     assert "key_self_to_remote" not in row
     assert "key_remote_to_self" not in row
@@ -712,7 +710,7 @@ async def test_introduce_rejects_missing_fields(client):
         json={"target_instance_id": "iid"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_introduce_rejects_self_referential(client):
@@ -721,7 +719,7 @@ async def test_introduce_rejects_self_referential(client):
         json={"target_instance_id": "x", "via_instance_id": "x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_introduce_unknown_relay_peer_404(client):
@@ -730,16 +728,16 @@ async def test_introduce_unknown_relay_peer_404(client):
         json={"target_instance_id": "target", "via_instance_id": "nobody"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_introduce_bad_json_400(client):
     r = await client.post(
         "/api/pairing/introduce",
-        data="not-json",
+        content="not-json",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 # ─── Pairing relay requests (§11.9 approve/decline) ────────────────────────
@@ -750,8 +748,8 @@ async def test_relay_requests_list_empty(client):
         "/api/pairing/relay-requests",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_relay_approve_unknown_returns_404(client):
@@ -759,7 +757,7 @@ async def test_relay_approve_unknown_returns_404(client):
         "/api/pairing/relay-requests/nope/approve",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_relay_decline_unknown_returns_404(client):
@@ -767,7 +765,7 @@ async def test_relay_decline_unknown_returns_404(client):
         "/api/pairing/relay-requests/nope/decline",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_relay_list_approve_decline_full_flow(client):
@@ -797,8 +795,8 @@ async def test_relay_list_approve_decline_full_flow(client):
         "/api/pairing/relay-requests",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    items = await r.json()
+    assert r.status_code == 200
+    items = r.json()
     assert len(items) == 2
     req_id = items[0]["id"]
 
@@ -807,13 +805,13 @@ async def test_relay_list_approve_decline_full_flow(client):
         f"/api/pairing/relay-requests/{req_id}/decline",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
     r = await client.get(
         "/api/pairing/relay-requests",
         headers=_auth(client._tok),
     )
-    remaining = await r.json()
+    remaining = r.json()
     assert len(remaining) == 1
 
 
@@ -847,8 +845,8 @@ async def test_visible_users_get_returns_default_visible(client):
         "/api/pairing/connections/peer-vis-1/visible-users",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     rows = {u["user_id"]: u for u in body["users"]}
     # Both admin and the freshly-seeded ``lily`` default to visible.
     assert client._uid in rows and rows[client._uid]["visible"] is True
@@ -879,8 +877,8 @@ async def test_visible_users_patch_hides_user_and_sends_user_removed(make_client
         json={"updates": [{"user_id": extra_uid, "visible": False}]},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     rows = {u["user_id"]: u for u in body["users"]}
     assert rows[extra_uid]["visible"] is False
 
@@ -920,7 +918,7 @@ async def test_every_hide_sends_user_removed_again(make_client):
             json={"updates": updates},
             headers=_auth(client._tok),
         )
-        assert r.status == 200
+        assert r.status_code == 200
         assert captured == [removed]
 
 
@@ -963,7 +961,7 @@ async def test_visible_users_patch_unhide_sends_user_updated(client, monkeypatch
         json={"updates": [{"user_id": extra_uid, "visible": True}]},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
     from socialhome.domain.federation import FederationEventType
 
@@ -995,7 +993,7 @@ async def test_visible_users_patch_no_op_when_already_in_target_state(make_clien
         json={"updates": [{"user_id": extra_uid, "visible": True}]},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     # Already-visible to already-visible — no envelope sent.
     assert captured == []
 
@@ -1009,7 +1007,7 @@ async def test_visible_users_patch_rejects_unknown_user(client):
         json={"updates": [{"user_id": "not-a-real-user", "visible": False}]},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_visible_users_404_for_unknown_peer(client):
@@ -1017,7 +1015,7 @@ async def test_visible_users_404_for_unknown_peer(client):
         "/api/pairing/connections/no-such-peer/visible-users",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_visible_users_404_for_a_space_seat(client):
@@ -1030,13 +1028,13 @@ async def test_visible_users_404_for_a_space_seat(client):
         "/api/pairing/connections/peer-seat/visible-users",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.patch(
         "/api/pairing/connections/peer-seat/visible-users",
         json={"updates": [{"user_id": extra_uid, "visible": True}]},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
     vis = client.app[peer_user_visibility_repo_key]
     assert await vis.list_for_peer("peer-seat") == []
 
@@ -1057,7 +1055,7 @@ async def test_visible_users_requires_admin(client):
         "/api/pairing/connections/peer-vis-6/visible-users",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_relay_requests_require_admin(client):
@@ -1086,7 +1084,7 @@ async def test_relay_requests_require_admin(client):
         "/api/pairing/relay-requests",
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── Local alias on a paired peer (PR A) ──────────────────────────────────
@@ -1104,8 +1102,8 @@ async def test_alias_patch_sets_alias_and_returns_effective_name(client):
         json={"alias": "Brother's house"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["instance_id"] == "peer-alias-1"
     assert body["local_alias"] == "Brother's house"
     assert body["effective_display_name"] == "Brother's house"
@@ -1114,7 +1112,7 @@ async def test_alias_patch_sets_alias_and_returns_effective_name(client):
 
     # GET /api/pairing/connections now returns the effective name in
     # ``display_name`` (the SPA-facing field).
-    listing = await (
+    listing = (
         await client.get(
             "/api/pairing/connections",
             headers=_auth(client._tok),
@@ -1137,8 +1135,8 @@ async def test_alias_patch_clear_with_null(client):
         json={"alias": None},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["local_alias"] is None
     assert body["effective_display_name"] == "peer-alias-2"
 
@@ -1155,8 +1153,8 @@ async def test_alias_patch_whitespace_clears(client):
         json={"alias": "   "},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["local_alias"] is None
+    assert r.status_code == 200
+    assert r.json()["local_alias"] is None
 
 
 async def test_alias_patch_rejects_too_long(client):
@@ -1167,7 +1165,7 @@ async def test_alias_patch_rejects_too_long(client):
         json={"alias": "x" * 81},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_alias_patch_rejects_non_string(client):
@@ -1178,7 +1176,7 @@ async def test_alias_patch_rejects_non_string(client):
         json={"alias": 42},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_alias_patch_unknown_peer_returns_404(client):
@@ -1187,7 +1185,7 @@ async def test_alias_patch_unknown_peer_returns_404(client):
         json={"alias": "Anything"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_alias_patch_requires_admin(client):
@@ -1221,7 +1219,7 @@ async def test_alias_patch_requires_admin(client):
         json={"alias": "nope"},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_connections_response_carries_transport_rtc(make_client):
@@ -1251,8 +1249,8 @@ async def test_connections_response_carries_transport_rtc(make_client):
         "/api/connections",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    rows = await r.json()
+    assert r.status_code == 200
+    rows = r.json()
     row = next(x for x in rows if x["instance_id"] == peer.id)
     assert row["transport"] == "rtc"
 
@@ -1279,8 +1277,8 @@ async def test_connections_never_list_a_household_met_only_through_a_space(
 
     for path in ("/api/connections", "/api/pairing/connections"):
         r = await client.get(path, headers=_auth(client._tok))
-        assert r.status == 200
-        rows = await r.json()
+        assert r.status_code == 200
+        rows = r.json()
         assert sorted(row["instance_id"] for row in rows) == [
             "peer-paired",
             "peer-pending",
@@ -1318,7 +1316,7 @@ async def test_connections_show_a_peer_only_the_relay_has_accepted_for(client):
     client.app[federation_service_key].note_relay_accepted(peer.id)
 
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    row = next(x for x in await r.json() if x["instance_id"] == peer.id)
+    row = next(x for x in r.json() if x["instance_id"] == peer.id)
     assert row["relay_only"] is True
     assert row["last_relay_accepted_at"]
     assert row["last_reachable_at"] is None
@@ -1333,7 +1331,7 @@ async def test_connections_relay_only_clears_once_delivery_is_proven(client):
     await fed_repo.mark_reachable(peer.id)
 
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    row = next(x for x in await r.json() if x["instance_id"] == peer.id)
+    row = next(x for x in r.json() if x["instance_id"] == peer.id)
     assert row["relay_only"] is False
     assert row["last_relay_accepted_at"]
 
@@ -1343,7 +1341,7 @@ async def test_connections_without_relay_traffic_report_no_relay_state(client):
     await fed_repo.save_instance(_fake_instance("peer-no-relay"))
 
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    row = next(x for x in await r.json() if x["instance_id"] == "peer-no-relay")
+    row = next(x for x in r.json() if x["instance_id"] == "peer-no-relay")
     assert row["relay_only"] is False
     assert row["last_relay_accepted_at"] is None
 
@@ -1375,7 +1373,7 @@ async def test_connections_response_transport_https_when_channel_down(make_clien
         "/api/connections",
         headers=_auth(client._tok),
     )
-    rows = await r.json()
+    rows = r.json()
     row = next(x for x in rows if x["instance_id"] == peer.id)
     assert row["transport"] == "https"
 
@@ -1409,7 +1407,7 @@ async def test_connections_response_transport_null_when_unreachable(make_client)
         "/api/connections",
         headers=_auth(client._tok),
     )
-    rows = await r.json()
+    rows = r.json()
     row = next(x for x in rows if x["instance_id"] == peer.id)
     assert row["transport"] is None
 
@@ -1440,7 +1438,7 @@ async def test_connections_response_transport_https_when_no_rtc_wired(make_clien
         "/api/connections",
         headers=_auth(client._tok),
     )
-    rows = await r.json()
+    rows = r.json()
     row = next(x for x in rows if x["instance_id"] == peer.id)
     assert row["transport"] == "https"
 
@@ -1459,8 +1457,8 @@ async def test_transport_detail_returns_recent_relay(client):
         "/api/pairing/connections/peer-target/transport-detail",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["last_relay"] is not None
     assert body["last_relay"]["via"] == "peer-relay"
     assert body["last_relay"]["ts"]  # non-empty
@@ -1471,8 +1469,8 @@ async def test_transport_detail_returns_null_when_no_recent_relay(client):
         "/api/pairing/connections/peer-no-relay/transport-detail",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["last_relay"] is None
 
 
@@ -1485,8 +1483,8 @@ async def test_transport_detail_shows_inbox_url_for_confirmed_direct_peer(client
         f"/api/pairing/connections/{peer.id}/transport-detail",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["inbox_url"] == "https://peer/wh"
+    assert r.status_code == 200
+    assert r.json()["inbox_url"] == "https://peer/wh"
 
 
 async def test_transport_detail_hides_inbox_url_for_space_session_peer(client):
@@ -1501,8 +1499,8 @@ async def test_transport_detail_hides_inbox_url_for_space_session_peer(client):
         f"/api/pairing/connections/{peer.id}/transport-detail",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["inbox_url"] is None
+    assert r.status_code == 200
+    assert r.json()["inbox_url"] is None
 
 
 async def test_transport_detail_hides_inbox_url_for_relay_only_peer(client):
@@ -1513,7 +1511,7 @@ async def test_transport_detail_hides_inbox_url_for_relay_only_peer(client):
         f"/api/pairing/connections/{peer.id}/transport-detail",
         headers=_auth(client._tok),
     )
-    assert (await r.json())["inbox_url"] is None
+    assert r.json()["inbox_url"] is None
 
 
 async def test_transport_detail_inbox_url_null_for_unknown_or_pending_peer(client):
@@ -1534,8 +1532,8 @@ async def test_transport_detail_inbox_url_null_for_unknown_or_pending_peer(clien
             f"/api/pairing/connections/{iid}/transport-detail",
             headers=_auth(client._tok),
         )
-        assert r.status == 200
-        assert (await r.json())["inbox_url"] is None
+        assert r.status_code == 200
+        assert r.json()["inbox_url"] is None
 
 
 async def test_connections_listing_never_carries_inbox_url(client):
@@ -1543,7 +1541,7 @@ async def test_connections_listing_never_carries_inbox_url(client):
     peer = _fake_instance("peer-listing")
     await client.app[federation_repo_key].save_instance(peer)
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    for row in await r.json():
+    for row in r.json():
         assert "inbox_url" not in row
         assert "remote_inbox_url" not in row
 
@@ -1560,7 +1558,7 @@ async def test_transport_detail_admin_only(client):
         "/api/pairing/connections/peer-x/transport-detail",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── PATCH /api/pairing/connections/{instance_id} share_home ────────────────
@@ -1591,8 +1589,8 @@ async def test_patch_share_home_false_persists_and_calls_service(make_client):
         json={"share_home": False},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["instance_id"] == "peer-sh-1"
     assert stub.calls == [("peer-sh-1", False, client._uid)]
 
@@ -1610,8 +1608,8 @@ async def test_patch_share_home_true_persists_and_calls_service(make_client):
         json={"share_home": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["instance_id"] == "peer-sh-2"
     assert stub.calls == [("peer-sh-2", True, client._uid)]
 
@@ -1626,8 +1624,8 @@ async def test_patch_share_home_invalid_type_returns_400(client):
         json={"share_home": "yes"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -1660,7 +1658,7 @@ async def test_patch_share_home_requires_admin(client):
         json={"share_home": False},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── GET /api/connections includes share_home ───────────────────────────────
@@ -1676,8 +1674,8 @@ async def test_get_connections_includes_share_home(client):
         "/api/connections",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    rows = await r.json()
+    assert r.status_code == 200
+    rows = r.json()
     row = next(x for x in rows if x["instance_id"] == "peer-sh-list-1")
     # Default value is True — RemoteInstance.share_home defaults to True.
     assert row["share_home"] is True
@@ -1696,8 +1694,8 @@ async def test_get_connections_reports_zero_queued_envelopes(client):
     await fed_repo.save_instance(_fake_instance("peer-q-empty"))
 
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    assert r.status == 200
-    rows = await r.json()
+    assert r.status_code == 200
+    rows = r.json()
     row = next(x for x in rows if x["instance_id"] == "peer-q-empty")
     assert row["queued_envelopes"] == 0
 
@@ -1727,8 +1725,8 @@ async def test_get_connections_counts_pending_outbox_envelopes(client):
     )
 
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    assert r.status == 200
-    rows = await r.json()
+    assert r.status_code == 200
+    rows = r.json()
     backlog = next(x for x in rows if x["instance_id"] == "peer-q-backlog")
     other = next(x for x in rows if x["instance_id"] == "peer-q-other")
     assert backlog["queued_envelopes"] == 3
@@ -1749,7 +1747,7 @@ async def test_delivered_envelopes_are_not_counted_as_queued(client):
     await outbox.mark_delivered(entry_id)
 
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    rows = await r.json()
+    rows = r.json()
     row = next(x for x in rows if x["instance_id"] == "peer-q-delivered")
     assert row["queued_envelopes"] == 0
 
@@ -1788,8 +1786,8 @@ async def test_get_connections_reports_dropped_envelopes(client):
     await _seed_backlog(client, "peer-dropped", pending=2, failed=3)
 
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    assert r.status == 200
-    rows = await r.json()
+    assert r.status_code == 200
+    rows = r.json()
     row = next(x for x in rows if x["instance_id"] == "peer-dropped")
     assert row["queued_envelopes"] == 2
     assert row["dropped_envelopes"] == 3
@@ -1801,7 +1799,7 @@ async def test_get_connections_reports_zero_dropped_envelopes(client):
     await fed_repo.save_instance(_fake_instance("peer-nodrop"))
 
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    rows = await r.json()
+    rows = r.json()
     row = next(x for x in rows if x["instance_id"] == "peer-nodrop")
     assert row["dropped_envelopes"] == 0
 
@@ -1820,8 +1818,8 @@ async def test_patch_connection_reports_real_envelope_counts(make_client):
         json={"share_home": False},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["queued_envelopes"] == 2
     assert body["dropped_envelopes"] == 3
 
@@ -1859,8 +1857,8 @@ async def test_confirm_pairing_reports_real_envelope_counts(make_client):
         json={"token": "t", "verification_code": "123456"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["instance_id"] == "peer-confirm-counts"
     assert body["queued_envelopes"] == 2
     assert body["dropped_envelopes"] == 3
@@ -1920,8 +1918,8 @@ async def test_unpair_sends_signed_unpair_before_deleting_the_row(client):
         "/api/pairing/connections/peer-u1",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert await r.json() == {"ok": True, "peer_notified": True}
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "peer_notified": True}
 
     assert len(transport.sent) == 1
     env, row_present_at_send = transport.sent[0]
@@ -1963,8 +1961,8 @@ async def test_unpair_unreachable_peer_still_succeeds_promptly(client):
         headers=_auth(client._tok),
     )
     assert time.monotonic() - started < 3.0
-    assert r.status == 200
-    assert await r.json() == {"ok": True, "peer_notified": False}
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "peer_notified": False}
     assert await fed_repo.get_instance("peer-u2") is None
     assert [e.instance_id for e in seen] == ["peer-u2"]
 
@@ -2021,8 +2019,8 @@ async def test_patch_gfs_relay_on_opts_in_sends_key_and_probes(client):
 
     r = await _patch_relay(client, "peer-gr-1", True)
 
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["gfs_relay"] is True
     assert body["gfs_routes"] == 0
     assert body["peer_keywrap_known"] is False
@@ -2051,7 +2049,7 @@ async def test_patch_gfs_relay_on_sends_our_keywrap_key_in_capabilities(
 
     r = await _patch_relay(client, "peer-gr-key", True)
 
-    assert r.status == 200
+    assert r.status_code == 200
     caps = [
         m
         for m in sent
@@ -2072,12 +2070,12 @@ async def test_patch_gfs_relay_off_drops_routes_and_opt_in(client):
     calls = _record_switch(client)
 
     listed = await client.get("/api/connections", headers=_auth(client._tok))
-    assert [c["gfs_routes"] for c in await listed.json()] == [1]
+    assert [c["gfs_routes"] for c in listed.json()] == [1]
 
     r = await _patch_relay(client, "peer-gr-2", False)
 
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert (body["gfs_relay"], body["gfs_routes"]) == (False, 0)
     assert (await repo.get_instance("peer-gr-2")).gfs_relay is False
     assert await repo.list_gfs_routes("peer-gr-2") == []
@@ -2092,7 +2090,7 @@ async def test_patch_gfs_relay_requires_admin(client):
 
     r = await _patch_relay(client, "peer-gr-3", True, tok=member_tok)
 
-    assert r.status == 403
+    assert r.status_code == 403
     assert (
         await client.app[federation_repo_key].get_instance("peer-gr-3")
     ).gfs_relay is False
@@ -2111,8 +2109,8 @@ async def test_patch_gfs_relay_refused_for_a_link_joined_household(client):
 
     r = await _patch_relay(client, "peer-gr-4", True)
 
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "GFS_RELAY_NOT_ALLOWED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "GFS_RELAY_NOT_ALLOWED"
     assert calls.keywrap_to == [] and calls.probed == []
 
 
@@ -2121,15 +2119,15 @@ async def test_patch_gfs_relay_refused_while_pairing_is_pending(client):
 
     r = await _patch_relay(client, "peer-gr-5", True)
 
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "GFS_RELAY_NOT_ALLOWED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "GFS_RELAY_NOT_ALLOWED"
 
 
 async def test_patch_gfs_relay_unknown_peer_is_404(client):
     r = await _patch_relay(client, "nobody-here", True)
 
-    assert r.status == 404
-    assert (await r.json())["error"]["code"] == "NOT_FOUND"
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "NOT_FOUND"
 
 
 async def test_patch_gfs_relay_non_bool_is_422(client):
@@ -2137,7 +2135,7 @@ async def test_patch_gfs_relay_non_bool_is_422(client):
 
     r = await _patch_relay(client, "peer-gr-6", "yes")
 
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_get_connections_reports_gfs_fallback_availability(client):
@@ -2154,7 +2152,7 @@ async def test_get_connections_reports_gfs_fallback_availability(client):
 
     r = await client.get("/api/connections", headers=_auth(client._tok))
 
-    rows = {c["instance_id"]: c for c in await r.json()}
+    rows = {c["instance_id"]: c for c in r.json()}
     assert rows["peer-old"]["gfs_relay_available"] is False
     assert rows["peer-new"]["gfs_relay_available"] is True
     assert rows["peer-keyed"]["gfs_relay_available"] is True
@@ -2181,7 +2179,7 @@ async def test_patch_both_fields_a_bad_share_home_applies_neither(client):
         client, "peer-both-1", {"share_home": "no", "gfs_relay": True}
     )
 
-    assert r.status == 422
+    assert r.status_code == 422
     row = await client.app[federation_repo_key].get_instance("peer-both-1")
     assert row.gfs_relay is False
     assert calls.keywrap_to == [] and calls.probed == []
@@ -2196,7 +2194,7 @@ async def test_patch_both_fields_a_bad_gfs_relay_applies_neither(make_client):
         client, "peer-both-2", {"share_home": False, "gfs_relay": "yes"}
     )
 
-    assert r.status == 422
+    assert r.status_code == 422
     assert stub.calls == []
 
 
@@ -2215,7 +2213,7 @@ async def test_patch_both_fields_a_refused_switch_applies_neither(make_client):
         client, "peer-both-3", {"share_home": False, "gfs_relay": True}
     )
 
-    assert r.status == 409
+    assert r.status_code == 409
     assert stub.calls == []
 
 
@@ -2230,17 +2228,17 @@ async def test_managing_connections_has_its_own_rate_limit_bucket(client):
             "/api/pairing/connections/peer-rl/transport-detail",
             headers=_auth(client._tok),
         )
-        assert r.status == 200
+        assert r.status_code == 200
         r = await client.get(
             "/api/pairing/connections/peer-rl/visible-users",
             headers=_auth(client._tok),
         )
-        assert r.status == 200
+        assert r.status_code == 200
     r = await _patch_relay(client, "peer-rl", True)
-    assert r.status == 200
+    assert r.status_code == 200
     # …while the handshake endpoints keep a bucket of their own (30/min),
     # which the nine management calls above did not spend.
-    statuses = [(await _initiate(client)).status for _ in range(31)]
+    statuses = [(await _initiate(client)).status_code for _ in range(31)]
     assert statuses[:30].count(429) == 0
     assert statuses[-1] == 429
 
@@ -2284,7 +2282,7 @@ async def _issuer_half_pair(client) -> tuple[str, str, str, str]:
     """We showed a code; the scanner's signed peer-accept landed. Returns
     ``(token, sas, scanner_id, inbox_path)`` — our row is PENDING_RECEIVED
     with keys, our session holds the SAS."""
-    qr = await (
+    qr = (
         await client.post("/api/pairing/initiate", json={}, headers=_auth(client._tok))
     ).json()
     scanner = generate_identity_keypair()
@@ -2304,9 +2302,9 @@ async def _issuer_half_pair(client) -> tuple[str, str, str, str]:
     )
     path = urlparse(qr["inbox_url"]).path
     r = await client.post(
-        path, data=nbjson.dumps(body), headers={"Content-Type": "application/json"}
+        path, content=nbjson.dumps(body), headers={"Content-Type": "application/json"}
     )
-    assert r.status == 200
+    assert r.status_code == 200
     client._scanner = scanner  # for signing a late peer-confirm
     client._peer_accept = body
     return qr["token"], "424242", scanner_id, path
@@ -2344,8 +2342,8 @@ async def test_cancel_issuer_half_pair_tells_the_peer_and_forgets_it(
 
     r = await _cancel(client, scanner_id)
 
-    assert r.status == 200
-    assert await r.json() == {"ok": True, "peer_notified": True}
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "peer_notified": True}
     repo = client.app[federation_repo_key]
     assert await repo.get_instance(scanner_id, include_unpairing=True) is None
     assert await repo.get_pairing(token) is None
@@ -2358,7 +2356,7 @@ async def test_cancel_issuer_half_pair_tells_the_peer_and_forgets_it(
     ]
     assert [e.instance_id for e in seen] == [scanner_id]
     listing = await client.get("/api/connections", headers=_auth(client._tok))
-    assert await listing.json() == []
+    assert listing.json() == []
 
 
 async def test_cancel_reports_a_peer_that_was_not_told(client, monkeypatch):
@@ -2368,8 +2366,8 @@ async def test_cancel_reports_a_peer_that_was_not_told(client, monkeypatch):
 
     r = await _cancel(client, scanner_id)
 
-    assert r.status == 200
-    assert await r.json() == {"ok": True, "peer_notified": False}
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "peer_notified": False}
     assert await client.app[federation_repo_key].get_instance(scanner_id) is None
 
 
@@ -2379,8 +2377,8 @@ async def test_cancel_twice_is_404_the_second_time(client, monkeypatch):
     seen: list[PeerUnpaired] = []
     client.app[event_bus_key].subscribe(PeerUnpaired, seen.append)
 
-    assert (await _cancel(client, scanner_id)).status == 200
-    assert (await _cancel(client, scanner_id)).status == 404
+    assert (await _cancel(client, scanner_id)).status_code == 200
+    assert (await _cancel(client, scanner_id)).status_code == 404
     assert len(seen) == 1
 
 
@@ -2389,7 +2387,7 @@ async def test_cancelled_pairing_cannot_be_completed_late(client, monkeypatch):
     peer's signed peer-confirm are all refused once we cancelled."""
     _SendRecorderPatch().install(client, monkeypatch)
     token, sas, scanner_id, path = await _issuer_half_pair(client)
-    assert (await _cancel(client, scanner_id)).status == 200
+    assert (await _cancel(client, scanner_id)).status_code == 200
 
     # Our own admin entering the SAS.
     r = await client.post(
@@ -2397,14 +2395,14 @@ async def test_cancelled_pairing_cannot_be_completed_late(client, monkeypatch):
         json={"token": token, "verification_code": sas},
         headers=_auth(client._tok),
     )
-    assert r.status in (404, 422)
+    assert r.status_code in (404, 422)
     # The scanner retrying its peer-accept.
     r = await client.post(
         path,
-        data=nbjson.dumps(client._peer_accept),
+        content=nbjson.dumps(client._peer_accept),
         headers={"Content-Type": "application/json"},
     )
-    assert r.status == 404
+    assert r.status_code == 404
     # The scanner's admin confirmed on its side and sends the peer-confirm.
     confirm = sign_peer_body(
         {
@@ -2415,9 +2413,11 @@ async def test_cancelled_pairing_cannot_be_completed_late(client, monkeypatch):
         own_identity_seed=client._scanner.private_key,
     )
     r = await client.post(
-        path, data=nbjson.dumps(confirm), headers={"Content-Type": "application/json"}
+        path,
+        content=nbjson.dumps(confirm),
+        headers={"Content-Type": "application/json"},
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
     repo = client.app[federation_repo_key]
     assert await repo.get_instance(scanner_id) is None
@@ -2431,11 +2431,11 @@ async def test_cancel_scanner_half_pair_closes_its_session(client, monkeypatch):
     _record_outbound(client)
     code, owner_id = _scanned_code("tok-scan")
     r = await client.post("/api/pairing/accept", json=code, headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     repo = client.app[federation_repo_key]
     assert (await repo.get_instance(owner_id)).status is PairingStatus.PENDING_RECEIVED
 
-    assert (await _cancel(client, owner_id)).status == 200
+    assert (await _cancel(client, owner_id)).status_code == 200
 
     assert await repo.get_instance(owner_id) is None
     assert await repo.get_pairing("tok-scan") is None
@@ -2451,8 +2451,8 @@ async def test_cancel_trust_relay_request_sends_nothing(client, monkeypatch):
 
     r = await _cancel(client, "target-c")
 
-    assert r.status == 200
-    assert await r.json() == {"ok": True, "peer_notified": False}
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "peer_notified": False}
     assert await repo.get_instance("target-c") is None
     assert rec.sent == []
 
@@ -2460,7 +2460,7 @@ async def test_cancel_trust_relay_request_sends_nothing(client, monkeypatch):
 async def test_cancel_unknown_is_404(client, monkeypatch):
     rec = _SendRecorderPatch().install(client, monkeypatch)
     r = await _cancel(client, "nope")
-    assert r.status == 404
+    assert r.status_code == 404
     assert rec.sent == []
 
 
@@ -2471,8 +2471,8 @@ async def test_cancel_confirmed_pairing_is_409_and_keeps_it(client, monkeypatch)
 
     r = await _cancel(client, "peer-live")
 
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "PAIRING_CONFIRMED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "PAIRING_CONFIRMED"
     inst = await repo.get_instance("peer-live")
     assert inst is not None and inst.status is PairingStatus.CONFIRMED
     assert rec.sent == []
@@ -2505,7 +2505,7 @@ async def test_cancel_racing_a_confirm_is_409_and_told_the_peer_nothing(
 
     r = await _cancel(client, scanner_id)
 
-    assert r.status == 409
+    assert r.status_code == 409
     inst = await client.app[federation_repo_key].get_instance(scanner_id)
     assert inst is not None and inst.status is PairingStatus.CONFIRMED
     assert all(s["type"] is not FederationEventType.PAIRING_ABORT for s in rec.sent)
@@ -2519,21 +2519,21 @@ async def test_cancel_requires_admin(client, monkeypatch):
 
     r = await _cancel(client, scanner_id, member_tok)
 
-    assert r.status == 403
+    assert r.status_code == 403
     assert await client.app[federation_repo_key].get_instance(scanner_id) is not None
     assert rec.sent == []
 
 
 async def test_cancel_requires_sign_in(client):
     r = await client.delete("/api/pairing/pending/anything")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_cancel_has_its_own_rate_limit_bucket(client, monkeypatch):
     """Not the 5 / min handshake bucket: an admin clearing a few stale
     cards in a row must not be throttled."""
     _SendRecorderPatch().install(client, monkeypatch)
-    statuses = [(await _cancel(client, f"nope-{i}")).status for i in range(8)]
+    statuses = [(await _cancel(client, f"nope-{i}")).status_code for i in range(8)]
     assert statuses == [404] * 8
 
 
@@ -2555,7 +2555,7 @@ async def test_connections_list_names_the_pending_kind(client):
         )
     )
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    kinds = {row["instance_id"]: row["pending_kind"] for row in await r.json()}
+    kinds = {row["instance_id"]: row["pending_kind"] for row in r.json()}
     assert kinds == {
         "peer-live": None,
         "peer-code": "code",
@@ -2577,8 +2577,8 @@ async def test_unpair_endpoint_cancels_a_pending_pairing_without_a_tombstone(
         f"/api/pairing/connections/{scanner_id}", headers=_auth(client._tok)
     )
 
-    assert r.status == 200
-    assert await r.json() == {"ok": True, "peer_notified": True}
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "peer_notified": True}
     repo = client.app[federation_repo_key]
     assert await repo.get_instance(scanner_id, include_unpairing=True) is None
     assert await repo.get_pairing(token) is None
@@ -2593,7 +2593,7 @@ async def test_unpair_endpoint_still_unpairs_a_confirmed_pairing(client, monkeyp
         "/api/pairing/connections/peer-u", headers=_auth(client._tok)
     )
 
-    assert r.status == 200
+    assert r.status_code == 200
     assert [s["type"] for s in rec.sent] == [FederationEventType.UNPAIR]
     assert await client.app[federation_repo_key].get_instance("peer-u") is None
 
@@ -2610,7 +2610,7 @@ async def test_unpair_endpoint_unpairs_when_confirmed_mid_cancel(client, monkeyp
         f"/api/pairing/connections/{scanner_id}", headers=_auth(client._tok)
     )
 
-    assert r.status == 200
+    assert r.status_code == 200
     assert FederationEventType.PAIRING_ABORT not in [s["type"] for s in rec.sent]
     assert rec.sent[-1]["type"] is FederationEventType.UNPAIR
     assert await client.app[federation_repo_key].get_instance(scanner_id) is None
@@ -2636,7 +2636,7 @@ async def test_auto_pair_via_refuses_a_target_that_is_not_a_household_id(
         headers=_auth(client._tok),
     )
 
-    assert r.status == 422
+    assert r.status_code == 422
     assert await repo.list_instances() == [await repo.get_instance("peer-b")]
     assert rec.sent == []
 
@@ -2669,8 +2669,8 @@ async def test_approving_a_stale_request_is_410(client, monkeypatch):
         headers=_auth(client._tok),
     )
 
-    assert r.status == 410
-    assert (await r.json())["error"]["code"] == "REQUEST_EXPIRED"
+    assert r.status_code == 410
+    assert r.json()["error"]["code"] == "REQUEST_EXPIRED"
     assert rec.sent == []
 
 
@@ -2686,12 +2686,10 @@ async def test_approving_stores_a_pending_row_until_the_requester_confirms(
         headers=_auth(client._tok),
     )
 
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     listing = await client.get("/api/connections", headers=_auth(client._tok))
-    row = next(
-        c for c in await listing.json() if c["instance_id"] == body["instance_id"]
-    )
+    row = next(c for c in listing.json() if c["instance_id"] == body["instance_id"])
     assert row["status"] == "pending_sent"
     assert row["pending_kind"] == "approval"
     assert [s["type"] for s in rec.sent] == [
@@ -2736,7 +2734,7 @@ async def test_a_pending_pairing_over_a_seat_is_listed_as_pending(client):
     await fed_repo.save_instance(_fake_instance("peer-paired"))
 
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    rows = {row["instance_id"]: row for row in await r.json()}
+    rows = {row["instance_id"]: row for row in r.json()}
 
     # The seat-only household is not listed; the pending pairing is.
     assert sorted(rows) == ["peer-paired", "peer-seat"]
@@ -2756,7 +2754,7 @@ async def test_a_pending_pairing_over_a_seat_is_listed_as_pending(client):
         "local_inbox_id",
         "remote_inbox_url",
     } & set(staged)
-    assert "pair-peer-seat" not in (await r.text())
+    assert "pair-peer-seat" not in (r.text)
 
 
 async def test_cancelling_a_pending_pairing_over_a_seat_keeps_the_seat(client):
@@ -2768,7 +2766,7 @@ async def test_cancelling_a_pending_pairing_over_a_seat_keeps_the_seat(client):
         "/api/pairing/pending/peer-seat", headers=_auth(client._tok)
     )
 
-    assert r.status == 200
+    assert r.status_code == 200
     fed_repo = client.app[federation_repo_key]
     seat = await fed_repo.get_instance("peer-seat")
     assert seat.source is InstanceSource.SPACE_SESSION
@@ -2776,12 +2774,12 @@ async def test_cancelling_a_pending_pairing_over_a_seat_keeps_the_seat(client):
     assert [e.instance_id for e in events] == ["peer-seat"]
     # Back to a household we only share a space with: not a connection.
     r = await client.get("/api/connections", headers=_auth(client._tok))
-    assert await r.json() == []
+    assert r.json() == []
     # A second cancel: nothing pending — and still never the seat.
     r = await client.delete(
         "/api/pairing/pending/peer-seat", headers=_auth(client._tok)
     )
-    assert r.status == 404
+    assert r.status_code == 404
     assert await fed_repo.get_instance("peer-seat") is not None
 
 
@@ -2794,7 +2792,7 @@ async def test_removing_a_pending_card_over_a_seat_never_unpairs_the_seat(client
         "/api/pairing/connections/peer-seat", headers=_auth(client._tok)
     )
 
-    assert r.status == 200
+    assert r.status_code == 200
     seat = await client.app[federation_repo_key].get_instance("peer-seat")
     assert seat is not None and seat.source is InstanceSource.SPACE_SESSION
     pending = client.app[federation_service_key].pending_pairings
@@ -2813,7 +2811,7 @@ async def test_a_space_seat_is_never_unpaired_from_the_connections_endpoint(clie
         "/api/pairing/connections/peer-seat", headers=_auth(client._tok)
     )
 
-    assert r.status == 404
+    assert r.status_code == 404
     seat = await fed_repo.get_instance("peer-seat")
     assert seat is not None and seat.status is PairingStatus.CONFIRMED
     assert events == []

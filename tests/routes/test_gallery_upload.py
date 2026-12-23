@@ -7,7 +7,6 @@ import io
 import os
 import pathlib
 
-import aiohttp
 from PIL import Image
 
 from socialhome.app_keys import (
@@ -30,7 +29,7 @@ def _png_bytes() -> bytes:
 
 @functools.cache
 def _big_jpeg_bytes() -> bytes:
-    """A real JPEG well over aiohttp's 1 MiB default ``client_max_size``.
+    """A real JPEG well over the server's 1 MiB body ceiling.
 
     Random noise does not compress, so a modest canvas lands at a few MiB
     — the size of an ordinary phone photo."""
@@ -48,8 +47,7 @@ _BOUNDARY = "sh-test-boundary-7f3a"
 def _manual_multipart(data: bytes, *, content_type: str) -> tuple[bytes, str]:
     """A single-part ``multipart/form-data`` body + its Content-Type.
 
-    Built by hand so the test can stream it as an async generator —
-    ``aiohttp.MultipartWriter`` is not async-iterable."""
+    Built by hand so the test can stream it as an async generator."""
     head = (
         f"--{_BOUNDARY}\r\n"
         'Content-Disposition: form-data; name="file"; filename="big.jpg"\r\n'
@@ -65,7 +63,7 @@ async def _make_album(client) -> str:
         json={"name": "Photos"},
         headers=_auth(client._tok),
     )
-    return (await r.json())["id"]
+    return r.json()["id"]
 
 
 # ─── Raw-body upload path ────────────────────────────────────────────────
@@ -75,11 +73,11 @@ async def test_upload_raw_png_creates_item(client):
     aid = await _make_album(client)
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=_png_bytes(),
+        content=_png_bytes(),
         headers={**_auth(client._tok), "Content-Type": "image/png"},
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["item_type"] == "photo"
     # Server-emitted URLs are relative — see PR #291 (ingress).
     assert body["url"].startswith("api/media/")
@@ -90,11 +88,11 @@ async def test_upload_with_caption_query_param(client):
     aid = await _make_album(client)
     r = await client.post(
         f"/api/gallery/albums/{aid}/items?caption=summer-trip",
-        data=_png_bytes(),
+        content=_png_bytes(),
         headers={**_auth(client._tok), "Content-Type": "image/png"},
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["caption"] == "summer-trip"
 
 
@@ -104,12 +102,12 @@ async def test_upload_no_content_type_treated_as_octet_stream(client):
     aid = await _make_album(client)
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=_png_bytes(),
+        content=_png_bytes(),
         headers=_auth(client._tok),
     )
     # Acceptable: 422 (video processor rejects), 500 (ffmpeg missing
     # propagates), 503 (gallery service catches it).
-    assert r.status in (422, 500, 503, 201)
+    assert r.status_code in (422, 500, 503, 201)
 
 
 # ─── Multipart upload path ───────────────────────────────────────────────
@@ -117,43 +115,33 @@ async def test_upload_no_content_type_treated_as_octet_stream(client):
 
 async def test_upload_multipart_creates_item(client):
     aid = await _make_album(client)
-    import aiohttp
 
-    form = aiohttp.FormData()
-    form.add_field(
-        "file",
-        _png_bytes(),
-        filename="x.png",
-        content_type="image/png",
-    )
+    form = {"file": ("x.png", _png_bytes(), "image/png")}
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=form,
+        files=form,
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
 
-async def test_upload_multipart_jpeg_over_aiohttp_1mib_client_max_size_is_201(
+async def test_upload_multipart_jpeg_over_the_1mib_ceiling_is_201(
     client,
 ):
-    """Regression: aiohttp >= 3.13.3 (aio-libs/aiohttp#11889) makes
-    ``BodyPartReader.read()`` 413 once a part exceeds the app's
-    ``client_max_size`` (1 MiB default), so every phone photo failed with
-    ``Maximum request body size 1048576 exceeded``. The route streams the
-    part under its own 100 MiB cap instead."""
+    """Regression: a part read under the server's own 1 MiB ceiling made
+    every phone photo fail with a 413. The route raises the ceiling and
+    streams the part under its own 100 MiB cap instead."""
     aid = await _make_album(client)
     data = _big_jpeg_bytes()
     assert len(data) > DEFAULT_JSON_MAX_BYTES == 1_048_576
-    form = aiohttp.FormData()
-    form.add_field("file", data, filename="big.jpg", content_type="image/jpeg")
+    form = {"file": ("big.jpg", data, "image/jpeg")}
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=form,
+        files=form,
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     assert body["item_type"] == "photo"
     assert body["url"].startswith("api/media/")
 
@@ -163,7 +151,7 @@ async def test_upload_chunked_multipart_without_content_length_over_1mib_is_201(
 ):
     """Home Assistant ingress forwards uploads chunked — HA Core strips
     ``Content-Length`` — so the cap must hold while streaming, and a
-    multi-MiB part must still pass aiohttp's 1 MiB ``client_max_size``."""
+    multi-MiB part must still pass the server's 1 MiB ceiling."""
     aid = await _make_album(client)
     data = _big_jpeg_bytes()
     body, ctype = _manual_multipart(data, content_type="image/jpeg")
@@ -175,11 +163,11 @@ async def test_upload_chunked_multipart_without_content_length_over_1mib_is_201(
 
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=gen(),
+        content=gen(),
         headers={**_auth(client._tok), "Content-Type": ctype},
     )
-    assert r.status == 201, await r.text()
-    assert (await r.json())["item_type"] == "photo"
+    assert r.status_code == 201, r.text
+    assert r.json()["item_type"] == "photo"
 
 
 async def test_upload_multipart_part_over_cap_is_413_payload_too_large(
@@ -190,15 +178,14 @@ async def test_upload_multipart_part_over_cap_is_413_payload_too_large(
     )
     aid = await _make_album(client)
     data = _big_jpeg_bytes()
-    form = aiohttp.FormData()
-    form.add_field("file", data, filename="big.jpg", content_type="image/jpeg")
+    form = {"file": ("big.jpg", data, "image/jpeg")}
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=form,
+        files=form,
         headers=_auth(client._tok),
     )
-    assert r.status == 413
-    err = (await r.json())["error"]
+    assert r.status_code == 413
+    err = r.json()["error"]
     assert err["code"] == "PAYLOAD_TOO_LARGE"
     assert err["params"] == {"max_mb": 1}
 
@@ -217,17 +204,14 @@ async def test_upload_multipart_declared_over_cap_is_413_before_reading_the_part
 
     monkeypatch.setattr("socialhome.routes.gallery.read_part_capped", _never)
     aid = await _make_album(client)
-    form = aiohttp.FormData()
-    form.add_field(
-        "file", b"j" * (100 * 1024), filename="x.jpg", content_type="image/jpeg"
-    )
+    form = {"file": ("x.jpg", b"j" * (100 * 1024), "image/jpeg")}
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=form,
+        files=form,
         headers=_auth(client._tok),
     )
-    assert r.status == 413
-    err = (await r.json())["error"]
+    assert r.status_code == 413
+    err = r.json()["error"]
     assert err["code"] == "PAYLOAD_TOO_LARGE"
     assert err["params"] == {"max_mb": 1}
 
@@ -246,11 +230,11 @@ async def test_upload_raw_body_over_cap_is_413_payload_too_large(client, monkeyp
 
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=gen(),
+        content=gen(),
         headers={**_auth(client._tok), "Content-Type": "image/jpeg"},
     )
-    assert r.status == 413
-    err = (await r.json())["error"]
+    assert r.status_code == 413
+    err = r.json()["error"]
     assert err["code"] == "PAYLOAD_TOO_LARGE"
     assert err["params"] == {"max_mb": 1}
 
@@ -258,10 +242,10 @@ async def test_upload_raw_body_over_cap_is_413_payload_too_large(client, monkeyp
 async def test_upload_unknown_album_raw_404(client):
     r = await client.post(
         "/api/gallery/albums/missing/items",
-        data=_png_bytes(),
+        content=_png_bytes(),
         headers={**_auth(client._tok), "Content-Type": "image/png"},
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ─── Album item count after upload ──────────────────────────────────────
@@ -271,15 +255,15 @@ async def test_album_item_count_increments(client):
     aid = await _make_album(client)
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=_png_bytes(),
+        content=_png_bytes(),
         headers={**_auth(client._tok), "Content-Type": "image/png"},
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.get(
         f"/api/gallery/albums/{aid}",
         headers=_auth(client._tok),
     )
-    assert (await r.json())["item_count"] == 1
+    assert r.json()["item_count"] == 1
 
 
 # ─── Item delete ────────────────────────────────────────────────────────
@@ -289,21 +273,21 @@ async def test_item_delete_round_trip(client):
     aid = await _make_album(client)
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=_png_bytes(),
+        content=_png_bytes(),
         headers={**_auth(client._tok), "Content-Type": "image/png"},
     )
-    iid = (await r.json())["id"]
+    iid = r.json()["id"]
     r = await client.delete(
         f"/api/gallery/items/{iid}",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     # Album item_count back to 0.
     r = await client.get(
         f"/api/gallery/albums/{aid}",
         headers=_auth(client._tok),
     )
-    assert (await r.json())["item_count"] == 0
+    assert r.json()["item_count"] == 0
 
 
 async def test_a_gallery_upload_over_the_household_quota_is_507_storage_full(client):
@@ -313,11 +297,11 @@ async def test_a_gallery_upload_over_the_household_quota_is_507_storage_full(cli
     client.server.app[storage_quota_service_key].set_quota_bytes(1)
     r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        data=_png_bytes(),
+        content=_png_bytes(),
         headers={**_auth(client._tok), "Content-Type": "image/png"},
     )
-    assert r.status == 507
-    assert (await r.json())["error"]["code"] == "STORAGE_FULL"
+    assert r.status_code == 507
+    assert r.json()["error"]["code"] == "STORAGE_FULL"
     album = await client.server.app[gallery_service_key].get_album(
         aid, actor_user_id=client._uid
     )
@@ -335,15 +319,15 @@ async def test_a_batch_upload_has_its_own_rate_limit_bucket(client):
         Image.new("RGB", (8, 8), (i, 100, 200)).save(buf, "PNG")
         r = await client.post(
             f"/api/gallery/albums/{aid}/items",
-            data=buf.getvalue(),
+            content=buf.getvalue(),
             headers={**_auth(client._tok), "Content-Type": "image/png"},
         )
-        assert r.status == 201, i
+        assert r.status_code == 201, i
     r = await client.get(
         f"/api/gallery/albums/{aid}/items?limit=500", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    assert len(await r.json()) == 100
+    assert r.status_code == 200
+    assert len(r.json()) == 100
 
 
 # ─── Stored format: WebP ≤ 2560 on every household path ──────────────────
@@ -356,23 +340,22 @@ async def test_a_photo_shared_in_the_feed_lands_in_posts_as_webp_within_2560(cli
     already converted — so it is WebP, longest side ≤ 2560, too."""
     buf = io.BytesIO()
     Image.new("RGB", (4000, 3000), (30, 90, 160)).save(buf, "JPEG", quality=85)
-    form = aiohttp.FormData()
-    form.add_field("file", buf.getvalue(), filename="p.jpg", content_type="image/jpeg")
-    r = await client.post("/api/media/upload", data=form, headers=_auth(client._tok))
-    assert r.status == 201
-    url = (await r.json())["url"]
+    form = {"file": ("p.jpg", buf.getvalue(), "image/jpeg")}
+    r = await client.post("/api/media/upload", files=form, headers=_auth(client._tok))
+    assert r.status_code == 201
+    url = r.json()["url"]
     r = await client.post(
         "/api/feed/posts",
         json={"type": "image", "content": "beach", "image_urls": [url]},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
-    albums = await (
+    albums = (
         await client.get("/api/gallery/albums", headers=_auth(client._tok))
     ).json()
     posts = next(a for a in albums if a["is_system"])
-    items = await (
+    items = (
         await client.get(
             f"/api/gallery/albums/{posts['id']}/items", headers=_auth(client._tok)
         )

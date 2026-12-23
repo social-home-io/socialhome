@@ -103,7 +103,7 @@ def _space(space_id: str, owner: str) -> Space:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir):
+async def env(app_client, tmp_dir):
     """The real application — real repos, the real dispatch registry.
 
     Two spaces, because the two halves of every handler live on different
@@ -124,7 +124,7 @@ async def env(aiohttp_client, tmp_dir):
         ),
     )
     app = create_app(cfg)
-    client = await aiohttp_client(app)
+    client = await app_client(app)
     spaces = app[space_repo_key]
     members = app[space_remote_member_repo_key]
     fed = app[federation_service_key]

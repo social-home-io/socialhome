@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key as _db_key
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
+from tests.http_harness import AsyncTestClient
 
 
 def _auth(token: str) -> dict:
@@ -28,7 +28,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         db = app[_db_key]
         _row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -57,8 +57,8 @@ async def test_set_handle_succeeds(client):
         json={"handle": "newhandle"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {"handle": "newhandle"}
 
     row = await client._db.fetchone(
@@ -74,8 +74,8 @@ async def test_set_handle_strips_whitespace(client):
         json={"handle": "  spaced  "},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {"handle": "spaced"}
 
     row = await client._db.fetchone(
@@ -105,7 +105,7 @@ async def test_set_handle_taken_returns_422(client):
         json={"handle": "taken"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_set_handle_reserved_returns_422(client):
@@ -115,7 +115,7 @@ async def test_set_handle_reserved_returns_422(client):
         json={"handle": "admin"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_set_handle_missing_returns_422(client):
@@ -125,7 +125,7 @@ async def test_set_handle_missing_returns_422(client):
         json={},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_set_handle_empty_returns_422(client):
@@ -135,7 +135,7 @@ async def test_set_handle_empty_returns_422(client):
         json={"handle": "   "},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_set_handle_ha_source_succeeds(client):
@@ -148,8 +148,8 @@ async def test_set_handle_ha_source_succeeds(client):
         json={"handle": "newhandle"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {"handle": "newhandle"}
 
     row = await client._db.fetchone(
@@ -161,4 +161,4 @@ async def test_set_handle_ha_source_succeeds(client):
 async def test_set_handle_unauthenticated_returns_401(client):
     """No auth → 401."""
     resp = await client.post("/api/me/handle", json={"handle": "newhandle"})
-    assert resp.status == 401
+    assert resp.status_code == 401

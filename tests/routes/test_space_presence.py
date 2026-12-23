@@ -32,8 +32,8 @@ async def _create_space(
         if radius_km is not None:
             body["radius_km"] = radius_km
     resp = await client.post("/api/spaces", json=body, headers=_auth(client._tok))
-    assert resp.status == 201, await resp.text()
-    return (await resp.json())["id"]
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
 
 
 async def _seed_presence(client, *, username, user_id, lat, lon, accuracy=15.0):
@@ -75,7 +75,7 @@ async def test_non_member_gets_403(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_feature_disabled_returns_empty(client):
@@ -84,8 +84,8 @@ async def test_feature_disabled_returns_empty(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["feature_enabled"] is False
     assert "location_mode" not in body
     assert body["entries"] == []
@@ -107,8 +107,8 @@ async def test_gps_returned_when_enabled_and_opted_in(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["feature_enabled"] is True
     assert body["location_mode"] == "gps"
     assert len(body["entries"]) == 1
@@ -137,8 +137,8 @@ async def test_member_without_opt_in_filtered(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["feature_enabled"] is True
     assert body["entries"] == []
 
@@ -170,7 +170,7 @@ async def test_only_space_members_surface(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     user_ids = {e["user_id"] for e in body["entries"]}
     assert client._uid in user_ids
     assert "outsider_uid" not in user_ids
@@ -232,8 +232,8 @@ async def test_zone_only_mode_returns_zone_labels_no_gps(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    body = await r.json()
-    assert r.status == 200
+    body = r.json()
+    assert r.status_code == 200
     assert body["feature_enabled"] is True
     assert body["location_mode"] == "zone_only"
     [e] = body["entries"]
@@ -271,7 +271,7 @@ async def test_zone_only_mode_skips_members_outside_every_zone(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert body["location_mode"] == "zone_only"
     assert body["entries"] == []
 
@@ -366,8 +366,8 @@ async def test_presence_includes_remote_member_pins(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    body = await r.json()
-    assert r.status == 200
+    body = r.json()
+    assert r.status_code == 200
     assert body["location_mode"] == "gps"
     assert len(body["entries"]) == 2
     jacqueline = next(e for e in body["entries"] if e["user_id"] == "uid-jacqueline")
@@ -420,7 +420,7 @@ async def test_presence_includes_remote_member_picture_url(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     jacqueline = next(e for e in body["entries"] if e["user_id"] == "uid-jacqueline")
     assert jacqueline["picture_url"] is not None
     assert "api/users/uid-jacqueline/picture" in jacqueline["picture_url"]
@@ -450,7 +450,7 @@ async def test_presence_skips_remote_pin_without_member_row(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     # Admin is opted out by default — no local entries. Stale remote
     # pin is dropped.
     assert body["entries"] == []
@@ -507,8 +507,8 @@ async def test_presence_reports_total_members_and_sharing_count(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    body = await r.json()
-    assert r.status == 200
+    body = r.json()
+    assert r.status_code == 200
     # 2 local members + 1 remote = 3 in the roster.
     assert body["total_members"] == 3
     # All 3 are sharing (admin via GPS row, housemate via opt-in
@@ -538,7 +538,7 @@ async def test_presence_total_members_excludes_share_state(client):
         f"/api/spaces/{space_id}/presence",
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert body["total_members"] == 2
     assert body["sharing_count"] == 1
 
@@ -561,7 +561,7 @@ async def test_gps_entries_carry_a_signed_picture_url(client):
         client, username="admin", user_id=client._uid, lat=47.3769, lon=8.5417
     )
     r = await client.get(f"/api/spaces/{space_id}/presence", headers=_auth(client._tok))
-    [e] = (await r.json())["entries"]
+    [e] = r.json()["entries"]
     assert e["picture_url"].startswith(f"api/users/{client._uid}/picture?v=cafe01")
     assert "sig=" in e["picture_url"] and "exp=" in e["picture_url"]
 
@@ -579,7 +579,7 @@ async def test_zone_only_entries_carry_a_signed_picture_url(client):
         client, username="admin", user_id=client._uid, lat=47.3769, lon=8.5417
     )
     r = await client.get(f"/api/spaces/{space_id}/presence", headers=_auth(client._tok))
-    [e] = (await r.json())["entries"]
+    [e] = r.json()["entries"]
     assert e["picture_url"].startswith(f"api/users/{client._uid}/picture?v=cafe02")
     assert "sig=" in e["picture_url"]
 
@@ -606,7 +606,7 @@ async def test_remote_pin_picture_hash_is_url_encoded(client):
         client, space_id, instance_id="peer-x", user_id="uid-x", lat=48.1, lon=11.5
     )
     r = await client.get(f"/api/spaces/{space_id}/presence", headers=_auth(client._tok))
-    entry = next(e for e in (await r.json())["entries"] if e["user_id"] == "uid-x")
+    entry = next(e for e in r.json()["entries"] if e["user_id"] == "uid-x")
     assert "v=ab%26sig%3Devil" in entry["picture_url"]
     assert entry["picture_url"].count("sig=") == 1
 
@@ -640,7 +640,7 @@ async def test_entries_carry_the_last_update(client):
         ("2026-10-13T09:00:00+00:00", "uid-j"),
     )
     r = await client.get(f"/api/spaces/{space_id}/presence", headers=_auth(client._tok))
-    by_id = {e["user_id"]: e for e in (await r.json())["entries"]}
+    by_id = {e["user_id"]: e for e in r.json()["entries"]}
     assert by_id[client._uid]["updated_at"] == "2026-10-13T10:00:00+00:00"
     assert by_id["uid-j"]["updated_at"] == "2026-10-13T09:00:00+00:00"
 
@@ -649,7 +649,7 @@ async def test_entries_carry_the_last_update(client):
         client, space_id, zid="z_office", name="Office", lat=47.3769, lon=8.5417
     )
     r = await client.get(f"/api/spaces/{space_id}/presence", headers=_auth(client._tok))
-    [local] = [e for e in (await r.json())["entries"] if e["user_id"] == client._uid]
+    [local] = [e for e in r.json()["entries"] if e["user_id"] == client._uid]
     assert local["updated_at"] == "2026-10-13T10:00:00+00:00"
 
 
@@ -684,7 +684,7 @@ async def test_entries_say_since_when_and_a_cut_off_household_is_stale(client):
         ("2026-10-13T11:00:00+00:00", "peer-down"),
     )
     r = await client.get(f"/api/spaces/{space_id}/presence", headers=_auth(client._tok))
-    by_id = {e["user_id"]: e for e in (await r.json())["entries"]}
+    by_id = {e["user_id"]: e for e in r.json()["entries"]}
     assert by_id[client._uid]["located_since"] == "2026-10-13T07:30:00+00:00"
     assert by_id["uid-up"]["located_since"] == "2026-10-13T09:00:00+00:00"
     assert by_id["uid-up"]["stale"] is False

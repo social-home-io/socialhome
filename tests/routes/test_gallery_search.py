@@ -34,34 +34,34 @@ async def _add_user(client, username: str, display: str) -> tuple[str, dict]:
 
 async def _album(client, name: str, headers: dict) -> str:
     r = await client.post("/api/gallery/albums", json={"name": name}, headers=headers)
-    assert r.status == 201
-    return (await r.json())["id"]
+    assert r.status_code == 201
+    return r.json()["id"]
 
 
 async def _photo(client, album_id: str, shade: int, headers: dict, caption: str) -> str:
     r = await client.post(
         f"/api/gallery/albums/{album_id}/items",
-        data=_jpeg((shade, 40, 40)),
+        content=_jpeg((shade, 40, 40)),
         headers={**headers, "Content-Type": "image/jpeg"},
     )
-    assert r.status == 201, await r.text()
-    item_id = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    item_id = r.json()["id"]
     r = await client.patch(
         f"/api/gallery/items/{item_id}", json={"caption": caption}, headers=headers
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     return item_id
 
 
 async def _search(client, query: str, headers: dict) -> dict:
     r = await client.get(f"/api/gallery/search?q={query}", headers=headers)
-    assert r.status == 200, await r.text()
-    return await r.json()
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 async def test_search_requires_auth(client):
     r = await client.get("/api/gallery/search?q=strand")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_finds_a_caption_with_its_album_and_snippet(client):
@@ -100,7 +100,7 @@ async def test_who_added_it_and_month(client):
     r = await client.patch(
         f"/api/gallery/items/{mine}", json={"taken_at": "2024-07-14"}, headers=me
     )
-    assert r.status == 200
+    assert r.status_code == 200
     body = await _search(client, "Juli%202024", me)
     assert [r["id"] for r in body["items"]] == [mine]
 
@@ -121,8 +121,8 @@ async def test_a_private_album_never_matches_for_outsiders(client):
 
     # Nor through the global search: no hit, no count.
     r = await client.get("/api/search?q=überraschung", headers=eve)
-    assert r.status == 200
-    out = await r.json()
+    assert r.status_code == 200
+    out = r.json()
     assert out["hits"] == []
     assert "gallery_item" not in out["counts"]
 
@@ -133,7 +133,7 @@ async def test_a_blocked_uploader_never_matches(client):
     aid = await _album(client, "Winter", me)
     await _photo(client, aid, 10, eve, "Schneemann")
     r = await client.post("/api/blocks", json={"user_id": eve_id}, headers=me)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     assert (await _search(client, "schneemann", me))["items"] == []
     assert (await _search(client, "von%20Eve", me))["items"] == []
     assert len((await _search(client, "schneemann", eve))["items"]) == 1
@@ -144,12 +144,12 @@ async def test_global_search_counts_photos_but_never_lists_them(client):
     aid = await _album(client, "Ferien", me)
     await _photo(client, aid, 10, me, "Sandburg am Meer")
     r = await client.get("/api/search?q=sandburg", headers=me)
-    out = await r.json()
+    out = r.json()
     assert out["hits"] == []
     assert out["counts"] == {"gallery_item": 1}
     # Even asking for the gallery's scope by name is refused.
     r = await client.get("/api/search?q=sandburg&scope=gallery_item", headers=me)
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_trash_is_left_out(client):
@@ -157,19 +157,19 @@ async def test_trash_is_left_out(client):
     aid = await _album(client, "Kuchen", me)
     p1 = await _photo(client, aid, 10, me, "Torte")
     r = await client.delete(f"/api/gallery/items/{p1}", headers=me)
-    assert r.status in (200, 204)
+    assert r.status_code in (200, 204)
     assert (await _search(client, "torte", me))["items"] == []
 
 
 async def test_bad_paging_is_422_and_gallery_off_is_403(client):
     me = _auth(client._tok)
     r = await client.get("/api/gallery/search?q=x&limit=abc", headers=me)
-    assert r.status == 422
+    assert r.status_code == 422
     r = await client.put(
         "/api/household/preferences",
         json={"toggles": {"feat_gallery": False}},
         headers=me,
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get("/api/gallery/search?q=strand", headers=me)
-    assert r.status == 403
+    assert r.status_code == 403

@@ -7,11 +7,9 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, patch
 
-import aiohttp
 import nbjson
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
+from wirehawk import ConnectError, web
 
 from socialhome.domain.federation import (
     DeliveryResult,
@@ -22,6 +20,9 @@ from socialhome.domain.federation import (
 from socialhome.federation import media_framing as mf
 from socialhome.federation.media_https_backoff import MediaPostResult
 from socialhome.federation.transport import FederationTransport, HttpsInboxTransport
+from socialhome.http_client import new_client
+from tests.http_fakes import StreamFromVerbs
+from tests.http_harness import AsyncTestServer
 
 
 def _instance(url: str) -> RemoteInstance:
@@ -50,7 +51,7 @@ async def media_server():
         if isinstance(status["answer"], list):
             # The answer in fragments, each flushed on its own — what a slow
             # link or a relay that streams the body delivers.
-            resp = web.StreamResponse(status=status["code"])
+            resp = web.AsyncStreamResponse(status=status["code"])
             resp.content_type = "application/json"
             await resp.prepare(request)
             for part in status["answer"]:
@@ -65,10 +66,10 @@ async def media_server():
         )
 
     app = web.Application()
-    app.router.add_post("/federation/inbox/{inbox_id}", media)
-    srv = TestServer(app, host="127.0.0.1")
-    await srv.start_server()
-    async with aiohttp.ClientSession() as session:
+    app.add_route("POST", "/federation/inbox/{inbox_id}", media)
+    srv = AsyncTestServer(app, host="127.0.0.1")
+    await srv.start()
+    async with new_client() as session:
 
         async def _factory():
             return session
@@ -180,9 +181,9 @@ async def test_send_media_ignores_a_retry_after_it_cannot_read(media_server, val
 
 async def test_send_media_unreachable_peer_is_a_failure():
     async def _factory():
-        class _Raising:
+        class _Raising(StreamFromVerbs):
             def post(self, *a, **kw):
-                raise aiohttp.ClientConnectionError()
+                raise ConnectError()
 
         return _Raising()
 

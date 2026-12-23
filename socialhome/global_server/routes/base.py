@@ -1,4 +1,4 @@
-"""Base view class for GFS aiohttp routes.
+"""Base view class for GFS routes.
 
 Mirrors the pattern of :class:`socialhome.routes.base.BaseView` but
 without the core-auth plumbing — GFS routes authenticate via the
@@ -14,20 +14,32 @@ import logging
 from typing import Any
 
 import nbjson
-from aiohttp import web
+from wirehawk import web
 
 from ...domain.errors import PayloadTooLargeError
-from ...hardening import read_body_capped
+from ...hardening import read_body_capped, reading_body
+from ...http_server import StrictMethodView
 from .. import app_keys as K
 
 log = logging.getLogger(__name__)
 
+#: Body cap for the small signed JSON bodies the wire routes take
+#: (:meth:`GfsBaseView.body_or_400`): an id, a key, a token, a short text.
+#: They are read before the signature or token is checked, so an
+#: unauthenticated caller must not get the server-wide 1 MiB per stream.
+SIGNED_JSON_MAX_BYTES: int = 16 * 1024
 
-class GfsBaseView(web.View):
+
+class GfsBaseView(StrictMethodView):
     """Shared base for every GFS route view.
 
     Subclasses define ``async def get/post/patch/delete/put(self)``
-    methods. aiohttp dispatches by HTTP method automatically.
+    methods. wirehawk dispatches by HTTP method automatically.
+
+    ``HEAD`` answers 405 unless the view defines ``head``
+    (:class:`~socialhome.http_server.StrictMethodView`): a ``get`` here may
+    do real work for nothing (a highlight relay or on-demand media fetch
+    makes the author upload).
     """
 
     def svc(self, key: web.AppKey) -> Any:
@@ -46,18 +58,21 @@ class GfsBaseView(web.View):
         Public wire routes should check fields explicitly.
         """
         try:
-            return await self.request.json()
-        except ValueError:
+            with reading_body():
+                parsed = await self.request.json()
+        except ValueError, web.HTTPBadRequest:
+            # wirehawk answers an unparsable (or empty) body with its own
+            # 400; a too-large one (413) still propagates.
             return {}
+        return parsed if isinstance(parsed, dict) else {}
 
-    async def body_or_400(self) -> dict:
-        """Parse JSON body or raise 400. Used by public wire endpoints."""
-        try:
-            return await self.request.json()
-        except Exception as exc:
-            raise web.HTTPBadRequest(
-                reason=f"Invalid JSON body: {exc}",
-            ) from exc
+    async def body_or_400(self, max_bytes: int = SIGNED_JSON_MAX_BYTES) -> dict:
+        """Parse a JSON object body or raise 400; 413 past *max_bytes*.
+
+        Used by the public wire endpoints: a body that is not valid JSON or
+        not an object is the caller's error, never a 500.
+        """
+        return await self.bounded_json(max_bytes)
 
     async def bounded_raw(self, max_bytes: int) -> bytes:
         """Read the raw body, refusing anything over *max_bytes* with 413.
@@ -65,13 +80,15 @@ class GfsBaseView(web.View):
         Bounded BEFORE it is buffered: a declared ``Content-Length`` over the
         cap is refused outright, and the read itself is capped so a chunked
         body (which declares no length at all) cannot exceed it either.
-        Delegates to :func:`socialhome.hardening.read_body_capped`, which
-        reads the stream directly and is therefore independent of the
-        app-wide ``client_max_size`` — a route can take a larger (or
-        smaller) body than the default without widening every other route.
-        GFS views map no ``CodedError``, so the refusal is re-raised as
-        aiohttp's own 413.
+        The request's body cap becomes *max_bytes* first (the server-wide
+        1 MiB, ``gfs_server_config``, bounds streamed reads too), so a route
+        can take a larger (or smaller) body than the default without
+        widening every other route; the server enforces it natively as well.
+        Delegates to :func:`socialhome.hardening.read_body_capped`. GFS
+        views map no ``CodedError``, so the refusal is re-raised as the
+        framework's own 413.
         """
+        self.request.set_max_body_size(max_bytes)
         try:
             return await read_body_capped(self.request, max_bytes)
         except PayloadTooLargeError as exc:

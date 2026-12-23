@@ -10,7 +10,7 @@ async def test_create_page(client):
         json={"title": "Wiki", "content": "Hello"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
 
 async def test_list_pages(client):
@@ -19,8 +19,8 @@ async def test_list_pages(client):
         "/api/pages", json={"title": "T", "content": "C"}, headers=_auth(client._tok)
     )
     r = await client.get("/api/pages", headers=_auth(client._tok))
-    assert r.status == 200
-    assert len(await r.json()) >= 1
+    assert r.status_code == 200
+    assert len(r.json()) >= 1
 
 
 async def test_get_page(client):
@@ -28,10 +28,10 @@ async def test_get_page(client):
     r = await client.post(
         "/api/pages", json={"title": "T", "content": "C"}, headers=_auth(client._tok)
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.get(f"/api/pages/{pid}", headers=_auth(client._tok))
-    assert r2.status == 200
-    assert (await r2.json())["title"] == "T"
+    assert r2.status_code == 200
+    assert r2.json()["title"] == "T"
 
 
 async def test_acquire_release_lock(client):
@@ -39,11 +39,11 @@ async def test_acquire_release_lock(client):
     r = await client.post(
         "/api/pages", json={"title": "L", "content": "C"}, headers=_auth(client._tok)
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.post(f"/api/pages/{pid}/lock", headers=_auth(client._tok))
-    assert r2.status == 200
+    assert r2.status_code == 200
     r3 = await client.delete(f"/api/pages/{pid}/lock", headers=_auth(client._tok))
-    assert r3.status == 200
+    assert r3.status_code == 200
 
 
 # ─── Stale-update detection (§23.72) ─────────────────────────────────────
@@ -55,7 +55,7 @@ async def test_patch_with_stale_base_returns_409(client):
         json={"title": "P", "content": "v1"},
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     pid = body["id"]
     # Bake a first edit so updated_at advances.
     r1 = await client.patch(
@@ -63,15 +63,15 @@ async def test_patch_with_stale_base_returns_409(client):
         json={"content": "v2"},
         headers=_auth(client._tok),
     )
-    await r1.json()
+    r1.json()
     # Now patch with a stale base — the old updated_at from `body`.
     r2 = await client.patch(
         f"/api/pages/{pid}",
         json={"content": "v3", "base_updated_at": body["updated_at"]},
         headers=_auth(client._tok),
     )
-    assert r2.status == 409
-    err = await r2.json()
+    assert r2.status_code == 409
+    err = r2.json()
     assert err["error"] == "stale_update"
     # The 409 payload echoes the current DB row — its updated_at must
     # differ from the stale base the client sent.
@@ -88,13 +88,13 @@ async def test_patch_with_fresh_base_succeeds(client):
         json={"title": "P", "content": "v1"},
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     r2 = await client.patch(
         f"/api/pages/{body['id']}",
         json={"content": "v2", "base_updated_at": body["updated_at"]},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
 
 
 async def test_autosave_chain_bases_each_save_on_the_last_answer(client):
@@ -103,17 +103,17 @@ async def test_autosave_chain_bases_each_save_on_the_last_answer(client):
     every second save of one editing session is a false 409."""
     h = _auth(client._tok)
     r = await client.post("/api/pages", json={"title": "P", "content": "v1"}, headers=h)
-    page = await r.json()
+    page = r.json()
     for n in (2, 3, 4):
         r = await client.patch(
             f"/api/pages/{page['id']}",
             json={"content": f"v{n}", "base_updated_at": page["updated_at"]},
             headers=h,
         )
-        assert r.status == 200, await r.text()
-        page = await r.json()
+        assert r.status_code == 200, r.text
+        page = r.json()
         assert page["content"] == f"v{n}"
-    stored = await (await client.get(f"/api/pages/{page['id']}", headers=h)).json()
+    stored = (await client.get(f"/api/pages/{page['id']}", headers=h)).json()
     assert stored["updated_at"] == page["updated_at"]
 
 
@@ -126,10 +126,10 @@ async def test_get_lock_returns_null_when_unlocked(client):
         json={"title": "L", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.get(f"/api/pages/{pid}/lock", headers=_auth(client._tok))
-    assert r2.status == 200
-    assert (await r2.json()) is None
+    assert r2.status_code == 200
+    assert r2.json() is None
 
 
 async def test_get_lock_returns_row_after_acquire(client):
@@ -138,11 +138,11 @@ async def test_get_lock_returns_row_after_acquire(client):
         json={"title": "L", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await client.post(f"/api/pages/{pid}/lock", headers=_auth(client._tok))
     r2 = await client.get(f"/api/pages/{pid}/lock", headers=_auth(client._tok))
-    assert r2.status == 200
-    body = await r2.json()
+    assert r2.status_code == 200
+    body = r2.json()
     assert body["locked_by"] == client._uid
 
 
@@ -152,13 +152,13 @@ async def test_refresh_lock_204(client):
         json={"title": "L", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await client.post(f"/api/pages/{pid}/lock", headers=_auth(client._tok))
     r2 = await client.post(
         f"/api/pages/{pid}/lock/refresh",
         headers=_auth(client._tok),
     )
-    assert r2.status == 204
+    assert r2.status_code == 204
 
 
 async def test_refresh_lock_held_by_other_returns_409(client):
@@ -180,7 +180,7 @@ async def test_refresh_lock_held_by_other_returns_409(client):
         json={"title": "L", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # Admin grabs the lock.
     await client.post(f"/api/pages/{pid}/lock", headers=_auth(client._tok))
     # Bob tries to refresh.
@@ -188,8 +188,8 @@ async def test_refresh_lock_held_by_other_returns_409(client):
         f"/api/pages/{pid}/lock/refresh",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r2.status == 409
-    err = await r2.json()
+    assert r2.status_code == 409
+    err = r2.json()
     assert err["error"] == "lock_held"
 
 
@@ -213,7 +213,7 @@ async def test_revert_non_admin_403(client):
         json={"title": "H", "content": "v1"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # Bake a version via PATCH.
     await client.patch(
         f"/api/pages/{pid}",
@@ -226,7 +226,7 @@ async def test_revert_non_admin_403(client):
         json={"version": 1},
         headers={"Authorization": "Bearer carol-tok"},
     )
-    assert r3.status == 403
+    assert r3.status_code == 403
 
 
 # ─── Two-step delete ────────────────────────────────────────────────────
@@ -238,7 +238,7 @@ async def test_delete_request_then_admin_approve(client):
         json={"title": "D", "content": "bye"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # Seed a second user who raises the request so admin-approve is
     # a distinct actor.
     from socialhome.auth import sha256_token_hash
@@ -256,16 +256,16 @@ async def test_delete_request_then_admin_approve(client):
         f"/api/pages/{pid}/delete-request",
         headers={"Authorization": "Bearer dave-tok"},
     )
-    assert req.status == 200
+    assert req.status_code == 200
     # Admin approves.
     ap = await client.post(
         f"/api/pages/{pid}/delete-approve",
         headers=_auth(client._tok),
     )
-    assert ap.status == 200
+    assert ap.status_code == 200
     # Page is gone.
     miss = await client.get(f"/api/pages/{pid}", headers=_auth(client._tok))
-    assert miss.status == 404
+    assert miss.status_code == 404
 
 
 async def test_delete_approve_requires_admin(client):
@@ -285,7 +285,7 @@ async def test_delete_approve_requires_admin(client):
         json={"title": "E", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await client.post(
         f"/api/pages/{pid}/delete-request",
         headers={"Authorization": "Bearer eve-tok"},
@@ -295,7 +295,7 @@ async def test_delete_approve_requires_admin(client):
         f"/api/pages/{pid}/delete-approve",
         headers={"Authorization": "Bearer eve-tok"},
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def test_delete_approve_rejects_self_approval(client):
@@ -304,7 +304,7 @@ async def test_delete_approve_rejects_self_approval(client):
         json={"title": "S", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # Admin (same user) requests then tries to approve → 409.
     await client.post(
         f"/api/pages/{pid}/delete-request",
@@ -314,7 +314,7 @@ async def test_delete_approve_rejects_self_approval(client):
         f"/api/pages/{pid}/delete-approve",
         headers=_auth(client._tok),
     )
-    assert r2.status == 409
+    assert r2.status_code == 409
 
 
 # ─── Space-scoped pages ─────────────────────────────────────────────────
@@ -341,8 +341,8 @@ async def test_space_page_create_requires_member(client):
         json={"title": "S", "content": ""},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["space_id"] == sid
 
 
@@ -363,7 +363,7 @@ async def test_space_page_non_member_403(client):
         f"/api/spaces/{sid}/pages",
         headers={"Authorization": "Bearer out-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── MAX_HISTORY = 5 trim ───────────────────────────────────────────────
@@ -375,7 +375,7 @@ async def test_history_trimmed_to_5(client):
         json={"title": "T", "content": "v0"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # Seven edits → snapshot becomes 7 rows before trim; trim caps at 5.
     for i in range(1, 8):
         await client.patch(
@@ -387,7 +387,7 @@ async def test_history_trimmed_to_5(client):
         f"/api/pages/{pid}/versions",
         headers=_auth(client._tok),
     )
-    versions = await r2.json()
+    versions = r2.json()
     assert len(versions) == 5
     assert [v["content"] for v in versions] == ["v2", "v3", "v4", "v5", "v6"]
 
@@ -408,9 +408,9 @@ async def test_media_urls_in_body_get_signed_on_read(client):
         json={"title": "Trip", "content": body},
         headers=h,
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.get(f"/api/pages/{pid}", headers=h)
-    detail = await r2.json()
+    detail = r2.json()
     # The /api/media URL is signed in the response body.
     assert "/api/media/sunrise.webp?exp=" in detail["content"]
     assert "&sig=" in detail["content"]
@@ -431,10 +431,10 @@ async def test_post_strips_pre_signed_media_urls_before_save(client):
         json={"title": "Recipes", "content": stale_body},
         headers=h,
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # Re-fetch — server should sign with FRESH signature, not the stale one.
     r2 = await client.get(f"/api/pages/{pid}", headers=h)
-    content = (await r2.json())["content"]
+    content = r2.json()["content"]
     assert "sig=stale" not in content
     assert "/api/media/photo.webp?exp=" in content
 
@@ -447,7 +447,7 @@ async def test_patch_strips_signed_media_urls_before_save(client):
         json={"title": "T", "content": "draft"},
         headers=h,
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # Edit with a "signed" body the editor might have echoed back.
     await client.patch(
         f"/api/pages/{pid}",
@@ -457,7 +457,7 @@ async def test_patch_strips_signed_media_urls_before_save(client):
     # The persisted form (visible via the version snapshot) should be
     # canonical — strip signature on save and resign on read.
     r2 = await client.get(f"/api/pages/{pid}", headers=h)
-    content = (await r2.json())["content"]
+    content = r2.json()["content"]
     assert "sig=stale" not in content
     assert "/api/media/x.webp?exp=" in content
 
@@ -473,7 +473,7 @@ async def test_cover_image_url_signed_on_read(client):
         },
         headers=h,
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # Set a cover via PATCH with a stale signed form; expect canonical
     # storage + signed-on-read.
     await client.patch(
@@ -482,7 +482,7 @@ async def test_cover_image_url_signed_on_read(client):
         headers=h,
     )
     r2 = await client.get(f"/api/pages/{pid}", headers=h)
-    detail = await r2.json()
+    detail = r2.json()
     assert detail["cover_image_url"].startswith("/api/media/cover.webp?exp=")
     assert "sig=stale" not in detail["cover_image_url"]
 
@@ -497,14 +497,14 @@ async def test_cover_image_url_that_is_not_local_media_is_never_served(client):
     r = await client.post(
         "/api/pages", json={"title": "Cover", "content": "x"}, headers=h
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     refused = await client.patch(
         f"/api/pages/{pid}",
         json={"cover_image_url": "https://tracker.example/pixel.png"},
         headers=h,
     )
-    assert refused.status == 422
-    assert (await refused.json())["error"]["code"] == "INVALID_MEDIA_URL"
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "INVALID_MEDIA_URL"
     # A legacy row that already holds one (written before the API refused
     # it); the local edit leaves the version snapshot asserted below.
     await client.patch(
@@ -514,8 +514,8 @@ async def test_cover_image_url_that_is_not_local_media_is_never_served(client):
         "UPDATE pages SET cover_image_url=? WHERE id=?",
         ("https://tracker.example/pixel.png", pid),
     )
-    detail = await (await client.get(f"/api/pages/{pid}", headers=h)).json()
+    detail = (await client.get(f"/api/pages/{pid}", headers=h)).json()
     assert detail["cover_image_url"] is None
-    versions = await (await client.get(f"/api/pages/{pid}/versions", headers=h)).json()
+    versions = (await client.get(f"/api/pages/{pid}/versions", headers=h)).json()
     assert versions, "the cover edit leaves a version snapshot"
     assert all(v["cover_image_url"] in (None,) for v in versions)

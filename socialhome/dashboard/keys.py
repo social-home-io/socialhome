@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Protocol
 
-from aiohttp import web
+from wirehawk import web
 
 from ..domain.household_dashboard import (
     DashboardDisplay,

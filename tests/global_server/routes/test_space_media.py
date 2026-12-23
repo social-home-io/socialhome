@@ -18,7 +18,6 @@ from datetime import UTC, datetime
 
 import nbjson
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.capabilities_sig import verify_capabilities
 from socialhome.crypto import b64url_encode, ed25519_public_key, sign_ed25519
@@ -60,6 +59,7 @@ from socialhome.global_server.space_media_auth import (
     is_space_media_write,
 )
 from socialhome.moment_public_media import MAX_BLOB_BYTES, PAD_BUCKETS
+from tests.http_harness import AsyncTestClient
 
 SMALL = PAD_BUCKETS[1] + BLOB_OVERHEAD
 CHANNEL = "0f" * 16
@@ -90,7 +90,7 @@ async def _app(tmp_dir, **cfg_over):
 @pytest.fixture
 async def gfs(tmp_dir, request):
     app = await _app(tmp_dir, **(getattr(request, "param", None) or {}))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         fed = app[gfs_fed_repo_key]
         await fed.upsert_instance(
             ClientInstance(
@@ -223,13 +223,13 @@ def _channel_header(claim: SpaceMediaClaim, seed: bytes = CHANNEL_SEED) -> dict:
 async def test_authority_upload_then_anyone_fetches(gfs):
     data = os.urandom(SMALL)
     r = await gfs.put(
-        _put_url(data), data=data, headers=_authority_header(_claim(data))
+        _put_url(data), content=data, headers=_authority_header(_claim(data))
     )
-    assert r.status == 201
-    assert await r.json() == {"stored": True}
+    assert r.status_code == 201
+    assert r.json() == {"stored": True}
     g = await gfs.get(_get_url(data))
-    assert g.status == 200
-    assert await g.read() == data
+    assert g.status_code == 200
+    assert g.content == data
     assert g.headers["Cache-Control"] == "public, max-age=3600, immutable"
     assert g.headers["Access-Control-Allow-Origin"] == "*"
     assert g.headers["Cross-Origin-Resource-Policy"] == "cross-origin"
@@ -239,28 +239,28 @@ async def test_authority_upload_then_anyone_fetches(gfs):
 
 async def test_a_re_upload_is_200_already_stored(gfs):
     data = os.urandom(SMALL)
-    await gfs.put(_put_url(data), data=data, headers=_authority_header(_claim(data)))
+    await gfs.put(_put_url(data), content=data, headers=_authority_header(_claim(data)))
     r = await gfs.put(
-        _put_url(data), data=data, headers=_authority_header(_claim(data))
+        _put_url(data), content=data, headers=_authority_header(_claim(data))
     )
-    assert r.status == 200
-    assert await r.json() == {"stored": False, "status": "already_stored"}
+    assert r.status_code == 200
+    assert r.json() == {"stored": False, "status": "already_stored"}
 
 
 async def test_an_identified_writer_cert_upload_is_refused(gfs):
     data = os.urandom(SMALL)
     r = await gfs.put(
         _put_url(data),
-        data=data,
+        content=data,
         headers=_identified_header(_claim(data), "writer_cert"),
     )
-    assert r.status == 400
-    assert (await gfs.get(_get_url(data))).status == 404
+    assert r.status_code == 400
+    assert (await gfs.get(_get_url(data))).status_code == 404
 
 
 async def test_a_miss_is_404_no_store(gfs):
     g = await gfs.get(f"/gfs/media/{'a' * 64}")
-    assert g.status == 404
+    assert g.status_code == 404
     assert g.headers["Cache-Control"] == "no-store"
     assert g.headers["Access-Control-Allow-Origin"] == "*"
 
@@ -290,18 +290,18 @@ async def test_every_auth_failure_is_the_same_403(gfs, case):
         headers = _authority_header(_claim(data, ts=int(time.time()) + 360))
     else:  # signed for another blob than the path names
         headers = _authority_header(_claim(os.urandom(SMALL)))
-    r = await gfs.put(_put_url(data), data=data, headers=headers)
-    assert r.status == 403
-    assert await r.json() == _REFUSED
-    assert (await gfs.get(_get_url(data))).status == 404
+    r = await gfs.put(_put_url(data), content=data, headers=headers)
+    assert r.status_code == 403
+    assert r.json() == _REFUSED
+    assert (await gfs.get(_get_url(data))).status_code == 404
 
 
 @pytest.mark.parametrize("header", [None, "", "%%%", "a" * 5000])
 async def test_a_missing_or_malformed_header_is_400(gfs, header):
     data = os.urandom(SMALL)
     headers = {} if header is None else {SPACE_MEDIA_AUTH_HEADER: header}
-    r = await gfs.put(_put_url(data), data=data, headers=headers)
-    assert r.status == 400
+    r = await gfs.put(_put_url(data), content=data, headers=headers)
+    assert r.status_code == 400
 
 
 # ── Body bounds ──────────────────────────────────────────────────────────
@@ -310,16 +310,16 @@ async def test_a_missing_or_malformed_header_is_400(gfs, header):
 async def test_a_body_other_than_the_signed_size_is_422(gfs):
     data = os.urandom(SMALL)
     claim = _claim(data, size=SMALL + 1)
-    r = await gfs.put(_put_url(data), data=data, headers=_authority_header(claim))
-    assert r.status == 422
+    r = await gfs.put(_put_url(data), content=data, headers=_authority_header(claim))
+    assert r.status_code == 422
 
 
 async def test_a_body_past_the_signed_size_is_413_before_buffering(gfs):
     data = os.urandom(SMALL)
     # A real (smaller) bucket signed, a larger body sent.
     claim = _claim(data, size=PAD_BUCKETS[0] + BLOB_OVERHEAD)
-    r = await gfs.put(_put_url(data), data=data, headers=_authority_header(claim))
-    assert r.status == 413
+    r = await gfs.put(_put_url(data), content=data, headers=_authority_header(claim))
+    assert r.status_code == 413
     # Its reserved upload slot is given back.
     store = gfs.app_[gfs_space_media_store_key]
     bucket = int(time.time()) // 3600
@@ -330,10 +330,10 @@ async def test_a_body_past_the_signed_size_is_413_before_buffering(gfs):
 async def test_a_blob_larger_than_the_cache_is_413_unread(gfs):
     data = os.urandom(PAD_BUCKETS[2] + BLOB_OVERHEAD)
     r = await gfs.put(
-        _put_url(data), data=data, headers=_authority_header(_claim(data))
+        _put_url(data), content=data, headers=_authority_header(_claim(data))
     )
-    assert r.status == 413
-    assert (await r.json())["error"] == "too_large_for_cache"
+    assert r.status_code == 413
+    assert r.json()["error"] == "too_large_for_cache"
     store = gfs.app_[gfs_space_media_store_key]
     assert (await store.stats())["refused_too_large"] == 1
 
@@ -341,10 +341,10 @@ async def test_a_blob_larger_than_the_cache_is_413_unread(gfs):
 async def test_a_padded_bucket_and_sha_are_required(gfs):
     data = os.urandom(1000)
     r = await gfs.put(
-        _put_url(data), data=data, headers=_authority_header(_claim(data))
+        _put_url(data), content=data, headers=_authority_header(_claim(data))
     )
-    assert r.status == 422
-    assert (await r.json())["error"] == "not_a_padded_blob"
+    assert r.status_code == 422
+    assert r.json()["error"] == "not_a_padded_blob"
 
 
 @pytest.mark.parametrize(
@@ -352,12 +352,14 @@ async def test_a_padded_bucket_and_sha_are_required(gfs):
 )
 async def test_the_upload_rate_is_429(gfs):
     first, second = os.urandom(SMALL), os.urandom(SMALL)
-    await gfs.put(_put_url(first), data=first, headers=_authority_header(_claim(first)))
-    r = await gfs.put(
-        _put_url(second), data=second, headers=_authority_header(_claim(second))
+    await gfs.put(
+        _put_url(first), content=first, headers=_authority_header(_claim(first))
     )
-    assert r.status == 429
-    assert (await r.json())["error"] == "space_media_quota"
+    r = await gfs.put(
+        _put_url(second), content=second, headers=_authority_header(_claim(second))
+    )
+    assert r.status_code == 429
+    assert r.json()["error"] == "space_media_quota"
     assert "Retry-After" in r.headers
 
 
@@ -385,32 +387,34 @@ def body_reads(monkeypatch):
 )
 async def test_the_rate_is_checked_before_the_body_is_read(gfs, body_reads):
     first, second = os.urandom(SMALL), os.urandom(SMALL)
-    await gfs.put(_put_url(first), data=first, headers=_authority_header(_claim(first)))
+    await gfs.put(
+        _put_url(first), content=first, headers=_authority_header(_claim(first))
+    )
     assert body_reads["n"] == 1
     r = await gfs.put(
-        _put_url(second), data=second, headers=_authority_header(_claim(second))
+        _put_url(second), content=second, headers=_authority_header(_claim(second))
     )
-    assert r.status == 429
+    assert r.status_code == 429
     assert body_reads["n"] == 1
 
 
 async def test_a_size_that_is_no_padded_bucket_is_refused_unread(gfs, body_reads):
     data = os.urandom(SMALL + 1)
     r = await gfs.put(
-        _put_url(data), data=data, headers=_authority_header(_claim(data))
+        _put_url(data), content=data, headers=_authority_header(_claim(data))
     )
-    assert r.status == 422
-    assert (await r.json())["error"] == "not_a_padded_blob"
+    assert r.status_code == 422
+    assert r.json()["error"] == "not_a_padded_blob"
     assert body_reads["n"] == 0
 
 
 async def test_a_retry_of_a_held_blob_is_answered_unread(gfs, body_reads):
     data = os.urandom(SMALL)
-    await gfs.put(_put_url(data), data=data, headers=_authority_header(_claim(data)))
+    await gfs.put(_put_url(data), content=data, headers=_authority_header(_claim(data)))
     r = await gfs.put(
-        _put_url(data), data=data, headers=_authority_header(_claim(data))
+        _put_url(data), content=data, headers=_authority_header(_claim(data))
     )
-    assert await r.json() == {"stored": False, "status": "already_stored"}
+    assert r.json() == {"stored": False, "status": "already_stored"}
     assert body_reads["n"] == 1
 
 
@@ -449,7 +453,7 @@ async def test_a_body_that_makes_no_progress_is_cut_and_refunds_its_slot(
     store = gfs.app_[gfs_space_media_store_key]
     bucket = int(time.time()) // 3600
     assert await store._repo.upload_counts("space", SPACE, bucket=bucket) == (0, 0)
-    assert (await gfs.get(_get_url(data))).status == 404
+    assert (await gfs.get(_get_url(data))).status_code == 404
 
 
 # ── Delete ───────────────────────────────────────────────────────────────
@@ -472,15 +476,15 @@ def _channel_delete_body(
 
 async def test_a_malformed_delete_body_is_400(gfs):
     data = os.urandom(SMALL)
-    r = await gfs.post(_put_url(data) + "/delete", data=b"[]")
-    assert r.status == 400
+    r = await gfs.post(_put_url(data) + "/delete", content=b"[]")
+    assert r.status_code == 400
 
 
 # ── Capability, rate limit ───────────────────────────────────────────────
 
 
 async def test_info_advertises_the_cache_in_the_signed_block(gfs):
-    body = await (await gfs.get("/gfs/info")).json()
+    body = (await gfs.get("/gfs/info")).json()
     assert body["capabilities"]["space_media"] == {
         "max_blob_bytes": MAX_BLOB_BYTES,
         "ttl_s": 3 * 86_400,
@@ -503,7 +507,7 @@ async def test_info_advertises_the_cache_in_the_signed_block(gfs):
 
 @pytest.mark.parametrize("gfs", [{"space_media_max_bytes": 0}], indirect=True)
 async def test_a_turned_off_cache_is_not_advertised(gfs):
-    body = await (await gfs.get("/gfs/info")).json()
+    body = (await gfs.get("/gfs/info")).json()
     assert "space_media" not in body["capabilities"]
 
 
@@ -516,12 +520,12 @@ async def test_the_writes_are_shed_per_ip_by_route_not_by_raw_path(gfs):
     statuses: dict[int, int] = {}
     for _ in range(SPACE_MEDIA_MAX_PER_MINUTE_PER_IP + 5):
         r = await gfs.put(
-            _put_url(data), data=data, headers={SPACE_MEDIA_AUTH_HEADER: "x"}
+            _put_url(data), content=data, headers={SPACE_MEDIA_AUTH_HEADER: "x"}
         )
-        statuses[r.status] = statuses.get(r.status, 0) + 1
+        statuses[r.status_code] = statuses.get(r.status_code, 0) + 1
     assert statuses.get(429, 0) == 5
-    assert (await gfs.post(_put_url(data) + "/delete", json={})).status == 429
-    assert (await gfs.get(_get_url(data))).status == 404
+    assert (await gfs.post(_put_url(data) + "/delete", json={})).status_code == 429
+    assert (await gfs.get(_get_url(data))).status_code == 404
 
 
 def test_the_write_limiter_is_cluster_wide():
@@ -546,12 +550,12 @@ async def test_a_channel_key_upload_is_fetched_by_address(gfs):
     address — the GFS never learns the space."""
     data = os.urandom(SMALL)
     r = await gfs.put(
-        _ch_url(data), data=data, headers=_channel_header(_ch_claim(data))
+        _ch_url(data), content=data, headers=_channel_header(_ch_claim(data))
     )
-    assert r.status == 201
+    assert r.status_code == 201
     g = await gfs.get(_get_url(data))
-    assert g.status == 200
-    assert await g.read() == data
+    assert g.status_code == 200
+    assert g.content == data
     held = await gfs.app_[gfs_space_media_store_key]._repo.get_blob(_bid(data))
     assert (held.scope_kind, held.scope_id) == ("channel", CHANNEL)
 
@@ -560,10 +564,10 @@ async def test_an_identified_channel_cert_upload_is_refused(gfs):
     data = os.urandom(SMALL)
     r = await gfs.put(
         _ch_url(data),
-        data=data,
+        content=data,
         headers=_identified_header(_ch_claim(data), "channel_cert"),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 @pytest.mark.parametrize("case", ["wrong_key", "unknown_channel"])
@@ -574,9 +578,9 @@ async def test_every_channel_auth_failure_is_the_same_403(gfs, case):
         headers = _channel_header(_ch_claim(data), seed=os.urandom(32))
     else:
         headers = _channel_header(_claim(data, space="1e" * 16, scope=SCOPE_CHANNEL))
-    r = await gfs.put(url, data=data, headers=headers)
-    assert r.status == 403
-    assert await r.json() == _REFUSED
+    r = await gfs.put(url, content=data, headers=headers)
+    assert r.status_code == 403
+    assert r.json() == _REFUSED
 
 
 async def test_the_scoped_write_paths_are_gone(gfs):
@@ -588,23 +592,25 @@ async def test_the_scoped_write_paths_are_gone(gfs):
         (f"/gfs/spaces/{SPACE}/media/{bid}", _authority_header(_claim(data))),
         (f"/gfs/channels/{CHANNEL}/media/{bid}", _channel_header(_ch_claim(data))),
     ):
-        r = await gfs.put(url, data=data, headers=headers)
-        assert r.status in (404, 405), url
+        r = await gfs.put(url, content=data, headers=headers)
+        assert r.status_code in (404, 405), url
         r = await gfs.post(url + "/delete", json={})
-        assert r.status in (404, 405), url
-    assert (await gfs.get(_get_url(data))).status == 404
+        assert r.status_code in (404, 405), url
+    assert (await gfs.get(_get_url(data))).status_code == 404
 
 
 @pytest.mark.parametrize("gfs", [{"space_media_space_max_bytes": SMALL}], indirect=True)
 async def test_a_full_channel_evicts_its_oldest_not_refuses(gfs):
     first, second = os.urandom(SMALL), os.urandom(SMALL)
-    await gfs.put(_ch_url(first), data=first, headers=_channel_header(_ch_claim(first)))
-    r = await gfs.put(
-        _ch_url(second), data=second, headers=_channel_header(_ch_claim(second))
+    await gfs.put(
+        _ch_url(first), content=first, headers=_channel_header(_ch_claim(first))
     )
-    assert r.status == 201
-    assert (await gfs.get(_get_url(second))).status == 200
-    assert (await gfs.get(_get_url(first))).status == 404
+    r = await gfs.put(
+        _ch_url(second), content=second, headers=_channel_header(_ch_claim(second))
+    )
+    assert r.status_code == 201
+    assert (await gfs.get(_get_url(second))).status_code == 200
+    assert (await gfs.get(_get_url(first))).status_code == 404
 
 
 @pytest.mark.parametrize(
@@ -612,25 +618,27 @@ async def test_a_full_channel_evicts_its_oldest_not_refuses(gfs):
 )
 async def test_the_upload_rate_is_per_channel(gfs):
     first, second = (os.urandom(SMALL) for _ in range(2))
-    await gfs.put(_ch_url(first), data=first, headers=_channel_header(_ch_claim(first)))
-    r = await gfs.put(
-        _ch_url(second), data=second, headers=_channel_header(_ch_claim(second))
+    await gfs.put(
+        _ch_url(first), content=first, headers=_channel_header(_ch_claim(first))
     )
-    assert r.status == 429
+    r = await gfs.put(
+        _ch_url(second), content=second, headers=_channel_header(_ch_claim(second))
+    )
+    assert r.status_code == 429
 
 
 async def test_the_channel_key_deletes_a_blob(gfs):
     data = os.urandom(SMALL)
-    await gfs.put(_ch_url(data), data=data, headers=_channel_header(_ch_claim(data)))
+    await gfs.put(_ch_url(data), content=data, headers=_channel_header(_ch_claim(data)))
     bad = await gfs.post(
         _ch_url(data) + "/delete",
         json=_channel_delete_body(data, seed=os.urandom(32)),
     )
-    assert bad.status == 403
-    assert await bad.json() == _REFUSED
+    assert bad.status_code == 403
+    assert bad.json() == _REFUSED
     r = await gfs.post(_ch_url(data) + "/delete", json=_channel_delete_body(data))
-    assert await r.json() == {"deleted": True}
-    assert (await gfs.get(_get_url(data))).status == 404
+    assert r.json() == {"deleted": True}
+    assert (await gfs.get(_get_url(data))).status_code == 404
 
 
 # ── Review fixes: disabled cache ─────────────────────────────────────────
@@ -640,13 +648,13 @@ async def test_the_channel_key_deletes_a_blob(gfs):
 async def test_a_turned_off_cache_answers_503_before_anything(gfs):
     data = os.urandom(SMALL)
     # Even an unauthenticated upload gets the clear answer — not a 403/413.
-    r = await gfs.put(_put_url(data), data=data, headers={})
-    assert r.status == 503
-    assert await r.json() == {"error": "space_media_disabled"}
+    r = await gfs.put(_put_url(data), content=data, headers={})
+    assert r.status_code == 503
+    assert r.json() == {"error": "space_media_disabled"}
     r = await gfs.put(
-        _ch_url(data), data=data, headers=_channel_header(_ch_claim(data))
+        _ch_url(data), content=data, headers=_channel_header(_ch_claim(data))
     )
-    assert r.status == 503
+    assert r.status_code == 503
     stats = await gfs.app_[gfs_space_media_store_key].stats()
     assert (stats["refused_too_large"], stats["refused_quota"]) == (0, 0)
 
@@ -660,10 +668,10 @@ async def test_space_blobs_are_not_served_by_the_public_media_mount(gfs, tmp_dir
     stored under the public ``media/`` dir at all."""
     data = os.urandom(SMALL)
     r = await gfs.put(
-        _put_url(data), data=data, headers=_authority_header(_claim(data))
+        _put_url(data), content=data, headers=_authority_header(_claim(data))
     )
-    assert r.status == 201
-    assert (await gfs.get(f"/media/spaces/{_bid(data)}")).status == 404
+    assert r.status_code == 201
+    assert (await gfs.get(f"/media/spaces/{_bid(data)}")).status_code == 404
     assert not (tmp_dir / "media" / "spaces" / _bid(data)).exists()
     assert (tmp_dir / "space_media" / _bid(data)).exists()
 
@@ -673,12 +681,12 @@ async def test_space_blobs_are_not_served_by_the_public_media_mount(gfs, tmp_dir
 
 async def test_a_replayed_delete_is_the_uniform_403(gfs):
     data = os.urandom(SMALL)
-    await gfs.put(_put_url(data), data=data, headers=_authority_header(_claim(data)))
+    await gfs.put(_put_url(data), content=data, headers=_authority_header(_claim(data)))
     body = _channel_delete_body(data)
-    assert (await gfs.post(_put_url(data) + "/delete", json=body)).status == 200
+    assert (await gfs.post(_put_url(data) + "/delete", json=body)).status_code == 200
     r = await gfs.post(_put_url(data) + "/delete", json=body)
-    assert r.status == 403
-    assert await r.json() == _REFUSED
+    assert r.status_code == 403
+    assert r.json() == _REFUSED
 
 
 async def test_the_space_scope_is_refused(gfs):
@@ -699,9 +707,9 @@ async def test_the_space_scope_is_refused(gfs):
     }
     raw = base64.urlsafe_b64encode(nbjson.dumps(body)).rstrip(b"=").decode()
     r = await gfs.put(
-        "/gfs/media/" + "ab" * 32, data=data, headers={SPACE_MEDIA_AUTH_HEADER: raw}
+        "/gfs/media/" + "ab" * 32, content=data, headers={SPACE_MEDIA_AUTH_HEADER: raw}
     )
-    assert r.status == 400
+    assert r.status_code == 400
     r = await gfs.post(
         "/gfs/media/" + "ab" * 32 + "/delete",
         json={
@@ -712,7 +720,7 @@ async def test_the_space_scope_is_refused(gfs):
             "sig_suite": "ed25519",
         },
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ── Security review F1: an anonymous channel can't flush the cache ───────
@@ -729,7 +737,7 @@ async def _anon_channel(gfs) -> tuple[str, bytes]:
         ts=datetime.now(UTC).isoformat(),
     )
     r = await gfs.post("/gfs/channels/register", json=req.to_wire())
-    assert r.status in (200, 201)
+    assert r.status_code in (200, 201)
     return cid, seed
 
 
@@ -740,19 +748,19 @@ async def test_an_anonymous_unused_channel_cannot_upload_or_flush(gfs):
     can't evict a real space's blobs."""
     victim = os.urandom(SMALL)
     r = await gfs.put(
-        _put_url(victim), data=victim, headers=_authority_header(_claim(victim))
+        _put_url(victim), content=victim, headers=_authority_header(_claim(victim))
     )
-    assert r.status == 201
+    assert r.status_code == 201
     cid, seed = await _anon_channel(gfs)
     for _ in range(3):
         junk = os.urandom(SMALL)
         claim = _claim(junk, space=cid, scope=SCOPE_CHANNEL)
         r = await gfs.put(
-            _ch_url(junk, cid), data=junk, headers=_channel_header(claim, seed=seed)
+            _ch_url(junk, cid), content=junk, headers=_channel_header(claim, seed=seed)
         )
-        assert r.status == 403
-        assert await r.json() == _REFUSED
-    assert (await gfs.get(_get_url(victim))).status == 200
+        assert r.status_code == 403
+        assert r.json() == _REFUSED
+    assert (await gfs.get(_get_url(victim))).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -761,14 +769,14 @@ async def test_an_anonymous_unused_channel_cannot_upload_or_flush(gfs):
 async def test_an_address_over_its_byte_budget_is_429(gfs):
     first, second = os.urandom(SMALL), os.urandom(SMALL)
     r = await gfs.put(
-        _put_url(first), data=first, headers=_authority_header(_claim(first))
+        _put_url(first), content=first, headers=_authority_header(_claim(first))
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await gfs.put(
-        _put_url(second), data=second, headers=_authority_header(_claim(second))
+        _put_url(second), content=second, headers=_authority_header(_claim(second))
     )
-    assert r.status == 429
-    assert (await r.json())["error"] == "ip_media_quota"
+    assert r.status_code == 429
+    assert r.json()["error"] == "ip_media_quota"
     assert "Retry-After" in r.headers
     # The scope's own slot was given back with it.
     store = gfs.app_[gfs_space_media_store_key]
@@ -817,10 +825,10 @@ async def test_a_private_space_with_one_seated_member_household_gets_media(gfs):
     data = os.urandom(SMALL)
     claim = _claim(data, space=cid, scope=SCOPE_CHANNEL)
     r = await gfs.put(
-        _ch_url(data, cid), data=data, headers=_channel_header(claim, seed=seed)
+        _ch_url(data, cid), content=data, headers=_channel_header(claim, seed=seed)
     )
-    assert r.status == 201
-    assert (await gfs.get(_get_url(data))).status == 200
+    assert r.status_code == 201
+    assert (await gfs.get(_get_url(data))).status_code == 200
 
 
 async def test_a_member_in_many_private_spaces_gets_media_in_each(gfs):
@@ -833,9 +841,9 @@ async def test_a_member_in_many_private_spaces_gets_media_in_each(gfs):
         data = os.urandom(SMALL)
         claim = _claim(data, space=cid, scope=SCOPE_CHANNEL)
         r = await gfs.put(
-            _ch_url(data, cid), data=data, headers=_channel_header(claim, seed=seed)
+            _ch_url(data, cid), content=data, headers=_channel_header(claim, seed=seed)
         )
-        assert r.status == 201, i
+        assert r.status_code == 201, i
 
 
 # ── Security re-attack N5: slow bodies can't pile up ─────────────────────
@@ -854,13 +862,13 @@ async def test_stalled_uploads_of_one_client_do_not_lock_out_another(gfs):
         data = os.urandom(SMALL)
         r = await gfs.put(
             _put_url(data),
-            data=data,
+            content=data,
             headers={
                 **_authority_header(_claim(data)),
                 "X-Forwarded-For": "198.51.100.9",
             },
         )
-        assert r.status == 201
+        assert r.status_code == 201
         # Past its share, the stalling client's uploads were answered at once.
         busy = 0
         for rd, _wr in stalled:
@@ -946,9 +954,9 @@ async def test_a_body_stays_counted_until_it_is_stored(gfs, monkeypatch):
     monkeypatch.setattr(type(store), "put", watching_put)
     data = os.urandom(SMALL)
     r = await gfs.put(
-        _put_url(data), data=data, headers=_authority_header(_claim(data))
+        _put_url(data), content=data, headers=_authority_header(_claim(data))
     )
-    assert r.status == 201
+    assert r.status_code == 201
     assert seen == {"in_flight": 1, "committed": SMALL}
     assert store.body_gate.in_flight == 0
 
@@ -970,13 +978,13 @@ async def test_one_ipv6_48_cannot_close_the_node(gfs):
         data = os.urandom(SMALL)
         r = await gfs.put(
             _put_url(data),
-            data=data,
+            content=data,
             headers={
                 **_authority_header(_claim(data)),
                 "X-Forwarded-For": "2001:db8:bb::9",
             },
         )
-        assert r.status == 201
+        assert r.status_code == 201
         busy = 0
         for rd, _wr in stalled:
             try:
@@ -1009,9 +1017,9 @@ async def _own_space(gfs, sid: str, *, household: str, status="active") -> bytes
 async def _space_put(gfs, data: bytes, sid: str, seed: bytes) -> int:
     claim = _claim(data, space=sid)
     r = await gfs.put(
-        _put_url(data, sid), data=data, headers=_authority_header(claim, seed)
+        _put_url(data, sid), content=data, headers=_authority_header(claim, seed)
     )
-    return r.status
+    return r.status_code
 
 
 # ── Fourth review G1: channel blobs count against the uploader ───────────
@@ -1032,10 +1040,10 @@ async def test_many_64s_of_one_48_are_one_channel_owner(gfs):
     for v in victim:
         r = await gfs.put(
             _put_url(v),
-            data=v,
+            content=v,
             headers={**_authority_header(_claim(v)), "X-Forwarded-For": "192.0.2.50"},
         )
-        assert r.status == 201
+        assert r.status_code == 201
     victim_urls = [f"/gfs/media/{_bid(v)}" for v in victim]
     await _active(gfs, "member")
     cid, seed = await _seated_channel(gfs, ["member"], joined=int(time.time()))
@@ -1044,14 +1052,14 @@ async def test_many_64s_of_one_48_are_one_channel_owner(gfs):
         claim = _claim(junk, space=cid, scope=SCOPE_CHANNEL)
         r = await gfs.put(
             _ch_url(junk, cid),
-            data=junk,
+            content=junk,
             headers={
                 **_channel_header(claim, seed=seed),
                 "X-Forwarded-For": f"2001:db8:cc:{n:x}::1",
             },
         )
-        assert r.status == 201
-    alive = [(await gfs.get(u)).status for u in victim_urls]
+        assert r.status_code == 201
+    alive = [(await gfs.get(u)).status_code for u in victim_urls]
     assert alive.count(200) >= 3, alive
 
 
@@ -1064,23 +1072,23 @@ async def test_the_byte_budget_is_per_network_prefix(gfs):
     first, second = os.urandom(SMALL), os.urandom(SMALL)
     r = await gfs.put(
         _put_url(first),
-        data=first,
+        content=first,
         headers={
             **_authority_header(_claim(first)),
             "X-Forwarded-For": "2001:db8:dd:1::1",
         },
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await gfs.put(
         _put_url(second),
-        data=second,
+        content=second,
         headers={
             **_authority_header(_claim(second)),
             "X-Forwarded-For": "2001:db8:dd:2::1",
         },
     )
-    assert r.status == 429
-    assert (await r.json())["error"] == "ip_media_quota"
+    assert r.status_code == 429
+    assert r.json()["error"] == "ip_media_quota"
 
 
 # ── v_97 pieces (sm1p): a derived address, proved by the manifest ─────────
@@ -1125,13 +1133,13 @@ async def test_a_piece_with_its_proof_is_stored_at_its_derived_address(gfs):
     addr = _piece_addr(proof)
     r = await gfs.put(
         f"/gfs/media/{addr}",
-        data=pieces[1],
+        content=pieces[1],
         headers=_piece_headers(addr, len(pieces[1]), proof),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     g = await gfs.get(f"/gfs/media/{addr}")
-    assert g.status == 200
-    assert await g.read() == pieces[1]
+    assert g.status_code == 200
+    assert g.content == pieces[1]
 
 
 async def test_a_wrong_piece_at_a_real_piece_address_is_refused(gfs):
@@ -1142,23 +1150,23 @@ async def test_a_wrong_piece_at_a_real_piece_address_is_refused(gfs):
     addr = _piece_addr(proof)
     evil = os.urandom(SMALL)
     r = await gfs.put(
-        f"/gfs/media/{addr}", data=evil, headers=_piece_headers(addr, SMALL, proof)
+        f"/gfs/media/{addr}", content=evil, headers=_piece_headers(addr, SMALL, proof)
     )
-    assert r.status == 422
+    assert r.status_code == 422
     # A manifest forged to name the evil bytes derives another address.
     forged = _proof([pieces[0], evil, pieces[2]], 1)
     r = await gfs.put(
-        f"/gfs/media/{addr}", data=evil, headers=_piece_headers(addr, SMALL, forged)
+        f"/gfs/media/{addr}", content=evil, headers=_piece_headers(addr, SMALL, forged)
     )
-    assert r.status == 422
-    assert (await gfs.get(f"/gfs/media/{addr}")).status == 404
+    assert r.status_code == 422
+    assert (await gfs.get(f"/gfs/media/{addr}")).status_code == 404
     # The real piece still lands afterwards: nobody squatted the address.
     r = await gfs.put(
         f"/gfs/media/{addr}",
-        data=pieces[1],
+        content=pieces[1],
         headers=_piece_headers(addr, SMALL, proof),
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
 
 async def test_a_piece_under_another_index_is_refused(gfs):
@@ -1167,10 +1175,10 @@ async def test_a_piece_under_another_index_is_refused(gfs):
     addr = _piece_addr(proof)
     r = await gfs.put(
         f"/gfs/media/{addr}",
-        data=pieces[0],
+        content=pieces[0],
         headers=_piece_headers(addr, SMALL, _proof(pieces, 0)),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -1199,8 +1207,8 @@ async def test_an_sm1p_upload_needs_a_well_formed_proof(gfs, body_reads, raw):
     headers = _piece_headers(addr, SMALL, None)
     if raw is not None:
         headers[PIECE_PROOF_HEADER] = raw
-    r = await gfs.put(f"/gfs/media/{addr}", data=pieces[0], headers=headers)
-    assert r.status == 400
+    r = await gfs.put(f"/gfs/media/{addr}", content=pieces[0], headers=headers)
+    assert r.status_code == 400
     assert body_reads["n"] == 0
 
 
@@ -1220,15 +1228,15 @@ async def test_a_content_addressed_upload_never_takes_a_piece_proof_path(gfs):
         ts=now,
     )
     headers = {**_channel_header(claim), PIECE_PROOF_HEADER: proof.to_header()}
-    r = await gfs.put(f"/gfs/media/{addr}", data=pieces[0], headers=headers)
-    assert r.status == 422
+    r = await gfs.put(f"/gfs/media/{addr}", content=pieces[0], headers=headers)
+    assert r.status_code == 422
 
 
 @pytest.mark.parametrize(
     "gfs", [{"space_media_max_bytes": 4 * 1024 * 1024}], indirect=True
 )
 async def test_a_cache_too_small_for_a_piece_does_not_advertise_pieces(gfs):
-    body = await (await gfs.get("/gfs/info")).json()
+    body = (await gfs.get("/gfs/info")).json()
     assert "pieces" not in body["capabilities"]["space_media"]
 
 
@@ -1246,8 +1254,8 @@ async def test_one_file_holds_at_most_half_the_scopes_share(gfs):
         addr = _piece_addr(proof)
         r = await gfs.put(
             f"/gfs/media/{addr}",
-            data=pieces[index],
+            content=pieces[index],
             headers=_piece_headers(addr, SMALL, proof),
         )
-        assert r.status == want, await r.text()
-    assert (await r.json())["error"] == "file_over_share"
+        assert r.status_code == want, r.text
+    assert r.json()["error"] == "file_over_share"

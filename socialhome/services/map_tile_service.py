@@ -32,7 +32,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-import aiohttp
+from wirehawk.client import AsyncClient
+
+from ..http_client import read_capped, total_timeout
 
 log = logging.getLogger(__name__)
 
@@ -49,9 +51,6 @@ MAP_ATTRIBUTION_TEXT: str = "© OpenStreetMap contributors"
 ALLOWED_CONTENT_TYPES: frozenset[str] = frozenset(
     {"image/png", "image/jpeg", "image/webp"}
 )
-
-#: Chunk size for the bounded body read.
-_READ_CHUNK: int = 64 * 1024
 
 
 class TileCoordinateError(ValueError):
@@ -119,7 +118,7 @@ class MapTileService:
         self._max_fetch_bytes = max_fetch_bytes
         self._failure_backoff = failure_backoff_seconds
         self._clock = clock
-        self._session: aiohttp.ClientSession | None = None
+        self._session: AsyncClient | None = None
         self._cache: OrderedDict[tuple[int, int, int], _CacheEntry] = OrderedDict()
         self._cache_bytes = 0
         # Each in-flight fetch may buffer up to ``max_fetch_bytes``, so the
@@ -135,8 +134,8 @@ class MapTileService:
         exposing the template, which may carry an API key."""
         return hashlib.sha256(self._template.encode()).hexdigest()[:16]
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
-        """Provide the shared aiohttp session after construction."""
+    def attach_session(self, session: AsyncClient) -> None:
+        """Provide the shared HTTP client after construction."""
         if self._session is None:
             self._session = session
 
@@ -270,25 +269,23 @@ class MapTileService:
             raise TileUnavailableError("no HTTP session attached")
 
         headers = {"User-Agent": self._user_agent, "Accept-Encoding": "gzip"}
-        # Cap the chunk size so the bounded read overshoots the byte cap by
-        # at most one byte rather than by a whole 64 KiB chunk.
-        chunk_size = min(_READ_CHUNK, self._max_fetch_bytes + 1)
         try:
             async with (
                 self._fetch_semaphore,
-                session.get(
+                session.stream(
+                    "GET",
                     url,
                     headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=15),
+                    timeout=total_timeout(15),
                 ) as resp,
             ):
-                if resp.status != 200:
+                if resp.status_code != 200:
                     log.warning(
                         "map_tile: upstream %s returned HTTP %d",
                         safe_url,
-                        resp.status,
+                        resp.status_code,
                     )
-                    raise TileUnavailableError(f"upstream HTTP {resp.status}")
+                    raise TileUnavailableError(f"upstream HTTP {resp.status_code}")
                 media_type = (
                     resp.headers.get("Content-Type", "")
                     .split(";")[0]
@@ -305,20 +302,16 @@ class MapTileService:
                         f"unexpected content type {media_type!r}"
                     )
                 # Bounded read — Content-Length is upstream-controlled, so
-                # we count what actually arrives and never buffer past the
-                # cap.
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in resp.content.iter_chunked(chunk_size):
-                    size += len(chunk)
-                    if size > self._max_fetch_bytes:
-                        log.warning(
-                            "map_tile: upstream %s body exceeded %d bytes",
-                            safe_url,
-                            self._max_fetch_bytes,
-                        )
-                        raise TileUnavailableError("upstream body too large")
-                    chunks.append(chunk)
+                # we count what actually arrives and stop at the chunk that
+                # crosses the cap.
+                body, over = await read_capped(resp.iter_bytes(), self._max_fetch_bytes)
+                if over:
+                    log.warning(
+                        "map_tile: upstream %s body exceeded %d bytes",
+                        safe_url,
+                        self._max_fetch_bytes,
+                    )
+                    raise TileUnavailableError("upstream body too large")
         except TileUnavailableError:
             raise
         except Exception as exc:
@@ -328,7 +321,7 @@ class MapTileService:
             log.warning("map_tile: upstream %s fetch failed: %s", safe_url, detail)
             raise TileUnavailableError(f"upstream fetch failed: {detail}") from exc
 
-        return Tile(body=b"".join(chunks), content_type=media_type)
+        return Tile(body=body, content_type=media_type)
 
     def _store(self, key: tuple[int, int, int], tile: Tile, now: float) -> None:
         """Insert ``tile`` and evict least-recently-used entries to fit."""

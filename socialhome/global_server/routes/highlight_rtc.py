@@ -31,8 +31,9 @@ import logging
 import re
 import secrets
 
-from aiohttp import web
+from wirehawk import web
 
+from ...hardening import iter_body_chunks
 from ...webrtc_ice import make_turn_credential
 from .. import app_keys as K
 from ..cluster_relay import HIGHLIGHT_SIGNAL_FRAME_TYPE
@@ -52,6 +53,10 @@ RELAY_AUTHOR_CONNECT_TIMEOUT_SECONDS: float = 30.0
 #: Author body is read in chunks this size and piped straight to the
 #: guest — independent of the framing chunk size (pure byte passthrough).
 RELAY_READ_CHUNK_BYTES: int = 64 * 1024
+
+#: Body cap for an SDP offer / answer: a browser's or household's session
+#: description with its candidates is a few KiB; 64 KiB leaves headroom.
+SDP_BODY_MAX_BYTES: int = 64 * 1024
 
 
 #: A viewer key is a base64url raw P-256 point (65 bytes → 87 chars).
@@ -128,7 +133,7 @@ class HighlightRtcOfferView(GfsBaseView):
     """
 
     async def post(self) -> web.Response:
-        body = await self.body_or_400()
+        body = await self.body_or_400(SDP_BODY_MAX_BYTES)
         instance_id = str(body.get("instance_id") or "")
         highlight_id = str(body.get("highlight_id") or "")
         token = str(body.get("token") or "")
@@ -282,7 +287,7 @@ class HighlightRelayStreamView(GfsBaseView):
             bridge.close(relay_id)
             return unavailable_response()
 
-        resp = web.StreamResponse(
+        resp = web.AsyncStreamResponse(
             status=200,
             headers={
                 "Content-Type": "application/octet-stream",
@@ -324,10 +329,12 @@ class HighlightRelayUploadView(GfsBaseView):
             # A second upload (a duplicated relay_offer) would interleave
             # its bytes into the guest's stream.
             return web.json_response({"error": "already_streaming"}, status=409)
+        # A live passthrough with no byte cap of its own (it is paced by the
+        # guest reading it; the channel's lifetime bounds it): exempt from
+        # the server's 1 MiB body cap, as the stream always was.
+        self.request.set_max_body_size(0)
         try:
-            async for chunk in self.request.content.iter_chunked(
-                RELAY_READ_CHUNK_BYTES
-            ):
+            async for chunk in iter_body_chunks(self.request, RELAY_READ_CHUNK_BYTES):
                 if not await bridge.feed(relay_id, chunk):
                     # Guest hung up — stop reading the upload early.
                     break
@@ -348,7 +355,7 @@ class HighlightRtcAnswerView(GfsBaseView):
     """
 
     async def post(self) -> web.Response:
-        result = await _rtc_authenticate(self)
+        result = await _rtc_authenticate(self, max_bytes=SDP_BODY_MAX_BYTES)
         if isinstance(result, web.Response):
             return result
         body, instance_id = result

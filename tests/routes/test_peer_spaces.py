@@ -30,8 +30,8 @@ async def test_rows_carry_the_paired_host_name_and_never_its_id(client):
     await _listed(client, "hh-keller", "sp-k")
     await _listed(client, "hh-blank", "sp-b")
     r = await client.get("/api/peer_spaces", headers=_auth(client._tok))
-    assert r.status == 200
-    rows = {row["space_id"]: row for row in await r.json()}
+    assert r.status_code == 200
+    rows = {row["space_id"]: row for row in r.json()}
     assert rows["sp-k"]["host_display_name"] == "Keller household"
     assert rows["sp-k"]["host_is_paired"] is True
     assert rows["sp-b"]["host_display_name"] is None
@@ -43,8 +43,8 @@ async def test_rows_from_an_unpaired_or_unknown_host_are_not_listed(client):
     await _listed(client, "hh-gone", "sp-gone")
     await _listed(client, "hh-unknown", "sp-unknown")
     r = await client.get("/api/peer_spaces", headers=_auth(client._tok))
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_rows_carry_the_hosts_member_and_follower_counts(client):
@@ -57,7 +57,7 @@ async def test_rows_carry_the_hosts_member_and_follower_counts(client):
         " ('hh-keller', 'sp-old', 'O', 3, NULL)"
     )
     r = await client.get("/api/peer_spaces", headers=_auth(client._tok))
-    rows = {row["space_id"]: row for row in await r.json()}
+    rows = {row["space_id"]: row for row in r.json()}
     assert (rows["sp-new"]["member_count"], rows["sp-new"]["follower_count"]) == (
         6,
         4,

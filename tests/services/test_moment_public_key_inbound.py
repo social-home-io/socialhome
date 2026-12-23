@@ -28,6 +28,7 @@ from socialhome.repositories.moment_public_repo import (
 )
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.services.moment_public_key_inbound import MomentPublicKeyInbound
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 AUTHOR = generate_identity_keypair()
 AUTHOR_INSTANCE = derive_instance_id(AUTHOR.public_key)
@@ -37,18 +38,12 @@ WRAP = generate_x25519_keypair()
 KEY = os.urandom(32)
 
 
-class _Resp:
+class _Resp(FakeResponse):
     def __init__(self, status: int) -> None:
-        self.status = status
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
+        super().__init__(status)
 
 
-class _Session:
+class _Session(StreamFromVerbs):
     def __init__(self) -> None:
         self.posts: list[tuple[str, dict]] = []
 

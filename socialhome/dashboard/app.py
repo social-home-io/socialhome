@@ -1,4 +1,4 @@
-"""The household dashboard's aiohttp application.
+"""The household dashboard's application.
 
 Served on its own port (:class:`~socialhome.dashboard.server.DashboardServer`)
 for a wall tablet. It shares nothing with the main app's request
@@ -31,9 +31,14 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import replace
 from urllib.parse import quote, urlsplit
 
-from aiohttp import web
+from wirehawk import web
 
-from ..hardening import build_body_size_middleware, install_security_headers
+from ..hardening import (
+    SECURITY_HEADERS,
+    build_body_size_middleware,
+    install_security_headers,
+)
+from ..http_server import household_server_config
 from ..services.dashboard_display_service import DashboardDisplayService
 from ..services.dashboard_settings_service import DashboardSettingsService
 from .auth import (
@@ -144,9 +149,18 @@ _PAGE_HEADERS: dict[str, str] = {
 
 _DEFAULT_CSP = build_dashboard_csp()
 
+#: On the errors the server answers itself, which never reach
+#: :func:`_dashboard_headers`: what that hook gives any other error.
+_ERROR_HEADERS: dict[str, str] = {
+    **SECURITY_HEADERS,
+    **_PAGE_HEADERS,
+    "Content-Security-Policy": _DEFAULT_CSP,
+    "Cache-Control": "no-store",
+}
+
 
 async def _dashboard_headers(
-    request: web.BaseRequest, response: web.StreamResponse
+    request: web.Request, response: web.StreamResponse
 ) -> None:
     for name, value in _PAGE_HEADERS.items():
         response.headers[name] = value
@@ -230,8 +244,7 @@ def _build_host_middleware(extra_hosts: ExtraHosts, local_hostnames: Iterable[st
         async def allowed_extra() -> frozenset[str]:
             return fixed
 
-    @web.middleware
-    async def middleware(request: web.Request, handler) -> web.StreamResponse:
+    async def middleware(request: web.AsyncRequest, handler) -> web.StreamResponse:
         if not host_allowed(request.host, await allowed_extra()):
             log.info("household dashboard: refused request for a foreign Host")
             return web.Response(status=421, text="Misdirected Request")
@@ -244,7 +257,7 @@ def _is_public(path: str) -> bool:
     return path in PUBLIC_PATHS or path.startswith(_STATIC_PREFIX)
 
 
-def _same_origin(request: web.Request) -> bool:
+def _same_origin(request: web.AsyncRequest) -> bool:
     """``Origin`` (else ``Referer``) names this very host.
 
     Only the ``Host`` header is compared — never ``X-Forwarded-Host``,
@@ -260,8 +273,7 @@ def _same_origin(request: web.Request) -> bool:
     return bool(netloc) and netloc.lower() == request.host.lower()
 
 
-@web.middleware
-async def _csrf_middleware(request: web.Request, handler) -> web.StreamResponse:
+async def _csrf_middleware(request: web.AsyncRequest, handler) -> web.StreamResponse:
     # The panel API never reads the cookie (bearer token only), so a
     # cross-site request has no ambient credential to ride on there.
     if (
@@ -274,8 +286,7 @@ async def _csrf_middleware(request: web.Request, handler) -> web.StreamResponse:
     return await handler(request)
 
 
-@web.middleware
-async def _session_guard(request: web.Request, handler) -> web.StreamResponse:
+async def _session_guard(request: web.AsyncRequest, handler) -> web.StreamResponse:
     if is_display_api(request.path):
         # Bearer token only — the tablet cookie is never consulted here.
         return await guard_display_request(request, handler)
@@ -290,7 +301,7 @@ async def _session_guard(request: web.Request, handler) -> web.StreamResponse:
             (_FRAGMENT_PREFIX, _TILES_PREFIX)
         ):
             return redirect(
-                "/login?next=" + quote(request.raw_path, safe=""), status=302
+                "/login?next=" + quote(request.path_qs, safe=""), status=302
             )
         return web.Response(status=401, text="Unauthorized")
     auth.touch()
@@ -328,7 +339,7 @@ async def _session_guard(request: web.Request, handler) -> web.StreamResponse:
 _RENEWING_PATH = re.compile(r"/(?:p/[^/]+|messages|notes|map)?")
 
 
-def _may_renew(request: web.Request, response: web.StreamResponse) -> bool:
+def _may_renew(request: web.AsyncRequest, response: web.StreamResponse) -> bool:
     """Only a ``200`` page load (``GET`` / ``HEAD`` of ``/``,
     ``/messages``, ``/notes``, ``/map`` or ``/p/{id}``) renews the cookie
     — an allow-list by path and status. Never a ``/fragment/`` fetch, an
@@ -352,7 +363,7 @@ def _may_renew(request: web.Request, response: web.StreamResponse) -> bool:
     )
 
 
-async def _locked_response(request: web.Request) -> web.StreamResponse:
+async def _locked_response(request: web.AsyncRequest) -> web.StreamResponse:
     """What a privacy-locked tablet gets instead of any content route."""
     if request.path.startswith(_FRAGMENT_PREFIX):
         return web.Response(
@@ -391,12 +402,18 @@ def build_dashboard_app(
     and ``extra_hosts`` they are the only single-label ``Host`` values the
     dashboard answers.
 
+    Its ``config`` holds the server settings but the address, which
+    :class:`~.server.DashboardServer` decides.
+
     Does no filesystem work — ``renderer`` (templates + static files) is
     built once by the caller at wiring time — so it is safe to call from
     the server's async start path.
     """
     app = web.Application(
-        client_max_size=MAX_BODY_BYTES,
+        config=household_server_config(
+            max_body_size=MAX_BODY_BYTES,
+            error_headers=_ERROR_HEADERS,
+        ),
         middlewares=[
             _build_host_middleware(extra_hosts, local_hostnames),
             build_body_size_middleware(

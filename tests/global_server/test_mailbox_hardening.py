@@ -10,9 +10,9 @@ import secrets
 import time
 from dataclasses import replace
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
+from wirehawk import WebSocketHandshakeError
+from wirehawk.client import AsyncClient
 
 from socialhome.crypto import derive_instance_id, ed25519_public_key
 from socialhome.global_server import cluster as cluster_mod
@@ -52,6 +52,7 @@ from tests.global_server.test_mailboxes import (
     _settle,
     ticketed,
 )
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 
 _ticket_seq = iter(range(1, 10**6))
 
@@ -62,10 +63,10 @@ def _ticket() -> dict:
     return {"ticket_nonce": nonce, "ticket_expires_at": 10**10}
 
 
-async def _client(tmp_dir, **cfg) -> TestClient:
+async def _client(tmp_dir, **cfg) -> AsyncTestClient:
     app = create_gfs_app(_cfg(tmp_dir, **cfg))
-    tc = TestClient(TestServer(app))
-    await tc.start_server()
+    tc = AsyncTestClient(app)
+    await tc.start()
     tc._app = app
     return tc
 
@@ -104,11 +105,11 @@ async def _register_instance(tc, instance_id: str, public_key: str):
 @pytest.mark.security
 async def test_a_mailbox_id_cannot_be_registered_as_an_instance(gfs):
     box = Box()
-    assert (await _register(gfs, box)).status == 200
+    assert (await _register(gfs, box)).status_code == 200
     attacker_pk = ed25519_public_key(b"\x09" * 32).hex()
     resp = await _register_instance(gfs, box.id, attacker_pk)
-    assert resp.status == 400
-    assert (await resp.json())["error"] == "instance_id_mismatch"
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "instance_id_mismatch"
     assert await gfs._app[gfs_fed_repo_key].get_instance(box.id) is None
     # The mailbox still gets its traffic.
     await gfs.post("/gfs/envelope", json={"to_instance": box.id, "sealed": SEALED})
@@ -121,10 +122,10 @@ async def test_an_instance_id_must_be_derived_from_its_key(gfs):
     pk = ed25519_public_key(b"\x0a" * 32)
     other = ed25519_public_key(b"\x0b" * 32)
     resp = await _register_instance(gfs, derive_instance_id(other), pk.hex())
-    assert resp.status == 400
-    assert (await resp.json())["error"] == "instance_id_mismatch"
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "instance_id_mismatch"
     ok = await _register_instance(gfs, derive_instance_id(pk), pk.hex())
-    assert ok.status == 200
+    assert ok.status_code == 200
 
 
 @pytest.mark.security
@@ -138,9 +139,9 @@ async def test_a_different_key_never_takes_a_registered_row_over(gfs):
         ClientInstance(instance_id=legacy_id, display_name="old", public_key=pk_a)
     )
     same = await _register_instance(gfs, legacy_id, pk_a)
-    assert same.status == 200
+    assert same.status_code == 200
     other = await _register_instance(gfs, legacy_id, pk_b)
-    assert other.status == 400
+    assert other.status_code == 400
     row = await gfs._app[gfs_fed_repo_key].get_instance(legacy_id)
     assert row is not None and row.public_key == pk_a
 
@@ -282,12 +283,12 @@ async def test_a_new_mailbox_needs_a_ticket_an_existing_one_does_not(tmp_dir):
     tc = await _client(tmp_dir)
     try:
         first = Box()
-        assert (await _register(tc, first)).status == 200
+        assert (await _register(tc, first)).status_code == 200
         bare = await tc.post("/gfs/mailbox/register", json=Box().register_body())
-        assert bare.status == 403
-        assert (await bare.json())["error"] == "ticket_required"
+        assert bare.status_code == 403
+        assert bare.json()["error"] == "ticket_required"
         again = await tc.post("/gfs/mailbox/register", json=first.register_body())
-        assert again.status == 200  # existing: free
+        assert again.status_code == 200  # existing: free
     finally:
         await tc.close()
 
@@ -389,14 +390,14 @@ async def test_a_second_claim_socket_from_one_address_is_429(tmp_dir):
         tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(mailbox_max_sockets_per_ip=1)
     )
     try:
-        first = await tc.ws_connect("/gfs/mailbox/ws")
+        first = await tc.websocket("/gfs/mailbox/ws")
         await first.receive_json(timeout=2)
-        with pytest.raises(aiohttp.WSServerHandshakeError) as err:
-            await tc.ws_connect("/gfs/mailbox/ws")
-        assert err.value.status == 429
+        with pytest.raises(WebSocketHandshakeError) as exc:
+            await tc.websocket("/gfs/mailbox/ws")
+        assert exc.value.status_code == 429
         await first.close()
         await asyncio.sleep(0.05)
-        again = await tc.ws_connect("/gfs/mailbox/ws")
+        again = await tc.websocket("/gfs/mailbox/ws")
         await again.close()
     finally:
         await tc.close()
@@ -446,8 +447,8 @@ async def test_a_registration_and_claim_bound_to_an_alias_are_accepted(tmp_dir):
     tc = await _client(tmp_dir, instance_id_aliases=("gfs-old",))
     try:
         box = Box()
-        assert (await _register(tc, box, gfs_id="gfs-old")).status == 200
-        ws = await tc.ws_connect("/gfs/mailbox/ws")
+        assert (await _register(tc, box, gfs_id="gfs-old")).status_code == 200
+        ws = await tc.websocket("/gfs/mailbox/ws")
         hello = await ws.receive_json(timeout=2)
         assert hello["gfs_instance_id"] == GFS_ID
         await ws.send_json(box.claim(hello["challenge"], gfs_id="gfs-old"))
@@ -460,11 +461,11 @@ async def test_a_registration_and_claim_bound_to_an_alias_are_accepted(tmp_dir):
 async def test_a_claim_bound_to_an_unknown_gfs_id_fails_like_a_wrong_key(gfs):
     box = Box()
     await _register(gfs, box)
-    ws = await gfs.ws_connect("/gfs/mailbox/ws")
+    ws = await gfs.websocket("/gfs/mailbox/ws")
     hello = await ws.receive_json(timeout=2)
     await ws.send_json(box.claim(hello["challenge"], gfs_id="gfs-elsewhere"))
-    closed = await ws.receive(timeout=2)
-    assert (ws.close_code, closed.extra) == (4401, "auth-failed")
+    await ws.receive(timeout=2)
+    assert (ws.close_code, ws.close_reason) == (4401, "auth-failed")
 
 
 async def test_ids_served_by_shared_key_siblings_are_accepted(gfs_db):
@@ -486,25 +487,25 @@ async def test_nodes_with_different_ids_register_on_one_claim_on_the_other(
     signed for node A's id, claim on node B (another id, same key + DB)."""
     monkeypatch.setattr(cluster_mod, "DRAIN_HINT_DELAY_S", 0.01)
     shared = tmp_path_factory.mktemp("gfs-two-ids")
-    a = TestServer(create_gfs_app(_config(shared, "node-a")))
-    await a.start_server()
+    a = AsyncTestServer(create_gfs_app(_config(shared, "node-a")))
+    await a.start()
     cfg_b = _config(shared, "node-b")
     b_app = create_gfs_app(replace(cfg_b, instance_id="gfs-other"))
-    b = TestServer(b_app)
-    await b.start_server()
+    b = AsyncTestServer(b_app)
+    await b.start()
     try:
         own = b.app[gfs_cluster_key].own_public_key_hex
         # Node B verified a frame from A under our shared key: A serves
         # ``gfs-shared`` (what a HELLO / heartbeat records).
         b.app[gfs_cluster_key]._note_sibling_identity("node-a", own, "gfs-shared")
         box = Box()
-        async with aiohttp.ClientSession() as http:
-            async with http.post(
+        async with AsyncClient(trust_env=False) as http:
+            r = await http.post(
                 _url(a) + "/gfs/mailbox/register",
                 json=await ticketed(b_app, box.register_body(gfs_id="gfs-shared")),
-            ) as r:
-                assert r.status == 200
-            ws = await http.ws_connect(_url(b) + "/gfs/mailbox/ws")
+            )
+            assert r.status_code == 200
+            ws = await http.websocket(_url(b) + "/gfs/mailbox/ws")
             hello = await ws.receive_json(timeout=2)
             assert hello["gfs_instance_id"] == "gfs-other"
             await ws.send_json(box.claim(hello["challenge"], gfs_id="gfs-shared"))

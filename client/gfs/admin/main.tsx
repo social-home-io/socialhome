@@ -7,7 +7,7 @@
  *
  * Routing is hash-based so the bundle stays static-only — no need
  * to wire ``preact-iso`` for an 8-tab admin app, and a hash anchor
- * means the GFS aiohttp app doesn't need to handle SPA fallback
+ * means the GFS app doesn't need to handle SPA fallback
  * routes for the admin path.
  */
 import { render } from 'preact'

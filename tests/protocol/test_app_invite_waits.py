@@ -118,7 +118,7 @@ async def _seed_peer(db, instance_id: str, user_id: str, username: str) -> None:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     """Bob (adult) and Kiki (protected, 9) here; Ben at Lakeside, Eve at
     another household. The catalog lists chess (all ages) and quiz (13+);
     sketch is installed but turned off; nothing else is installed."""
@@ -155,7 +155,7 @@ async def env(aiohttp_client, tmp_dir, monkeypatch):
     monkeypatch.setattr(WebSocketManager, "broadcast_to_users", _to_users)
 
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     await db.enqueue(
         "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",

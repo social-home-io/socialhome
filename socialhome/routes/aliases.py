@@ -11,7 +11,7 @@ another user's aliases.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..security import error_response

@@ -16,6 +16,7 @@ from socialhome.services.moment_public_media_inbound import (
     MediaJob,
     MomentPublicMediaInbound,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 ITEM = os.urandom(32)
 PICTURE = b"RIFF" + os.urandom(3000)
@@ -27,26 +28,12 @@ def _blob(data: bytes = PICTURE, *, role: str = "media", moment: str = "m1") -> 
     )
 
 
-class _Resp:
+class _Resp(FakeResponse):
     def __init__(self, status: int, body: bytes) -> None:
-        self.status = status
-        self._body = body
-        self.content = self
-
-    async def read(self, n: int = -1) -> bytes:
-        """Like a stream: up to *n* bytes per call, then ``b""``."""
-        out = self._body if n < 0 else self._body[:n]
-        self._body = self._body[len(out) :]
-        return out
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
+        super().__init__(status, content=body)
 
 
-class _Session:
+class _Session(StreamFromVerbs):
     def __init__(self, blobs: dict[str, bytes]) -> None:
         self.blobs = blobs
         self.gets: list[str] = []

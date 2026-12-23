@@ -381,9 +381,9 @@ _msg_ids = itertools.count()
 
 
 @pytest.fixture
-async def direct(aiohttp_client, tmp_dir):
+async def direct(app_client, tmp_dir):
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     for sql, params in _SEED:
         await db.enqueue(sql, params)

@@ -7,12 +7,12 @@ owner / an admin / a moderator for any table), and the space's games list
 routes (``/api/apps/{app_id}/groups/{session_id}/…``: start, leave,
 remove, messages). Every route needs a writer seat in the space (a
 follower is refused); refusals are coded domain errors mapped by
-``BaseView._iter``.
+``BaseView.dispatch``.
 """
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import space_app_table_service_key, space_service_key
 from ..domain.app_group import GROUP_LOBBY_DEFAULT_DAYS

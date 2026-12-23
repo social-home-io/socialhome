@@ -1,5 +1,7 @@
 # Social Home — `core`
 
+[![HTTP: wirehawk](https://badgen.net/badge/HTTP/wirehawk/099e98?icon=https://wirehawk.net/_static/wirehawk.svg)](https://wirehawk.net/)
+
 The Python + Preact application that runs inside a household. Federates
 peer-to-peer with other households, optionally subscribes to a Global
 Federation Server (GFS) for public spaces. Runs as a Home Assistant

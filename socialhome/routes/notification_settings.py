@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from urllib.parse import unquote
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import notification_settings_service_key
 from ..domain.notification_kinds import (

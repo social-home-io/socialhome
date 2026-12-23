@@ -1,5 +1,5 @@
 """Integration tests for ``/api/household/zones/sync`` — real SQLite +
-aiohttp ``TestClient``, with a fake :class:`ZoneSource` injected at the
+a real HTTP server, with a fake :class:`ZoneSource` injected at the
 platform boundary (the standalone adapter has none of its own)."""
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ async def synced(ha_zones, client):
     """A client whose startup sync has run."""
     for _ in range(200):
         r = await client.get(_ZONES, headers=_auth(client._tok))
-        if len((await r.json())["zones"]) == 2:
+        if len(r.json()["zones"]) == 2:
             break
         await asyncio.sleep(0.01)
     return client
@@ -76,14 +76,14 @@ async def synced(ha_zones, client):
 
 async def _zones(client) -> list[dict]:
     r = await client.get(_ZONES, headers=_auth(client._tok))
-    assert r.status == 200
-    return (await r.json())["zones"]
+    assert r.status_code == 200
+    return r.json()["zones"]
 
 
 async def _status(client) -> dict:
     r = await client.get(_URL, headers=_auth(client._tok))
-    assert r.status == 200, await r.text()
-    return await r.json()
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 async def _patch(client, body, token=None):
@@ -101,7 +101,7 @@ async def test_standalone_is_unavailable(client):
         "last_error": None,
     }
     r = await _patch(client, {"enabled": False})
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── with Home Assistant's zones ─────────────────────────────────────────
@@ -123,15 +123,15 @@ async def test_synced_zone_is_read_only_through_the_api(synced):
     r = await synced.patch(
         f"{_ZONES}/{work['id']}", json={"name": "Office"}, headers=_auth(synced._tok)
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "ZONE_READ_ONLY"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "ZONE_READ_ONLY"
 
 
 async def test_turning_off_removes_synced_keeps_native(synced):
     await _created(synced, "School")
     r = await _patch(synced, {"enabled": False})
-    assert r.status == 200, await r.text()
-    assert await r.json() == {
+    assert r.status_code == 200, r.text
+    assert r.json() == {
         "available": True,
         "enabled": False,
         "last_synced_at": None,
@@ -148,8 +148,8 @@ async def test_turning_back_on_syncs_right_away(synced, ha_zones):
     await _patch(synced, {"enabled": False})
     ha_zones.zones = ha_zones.zones[1:]  # HA dropped its home zone meanwhile
     r = await _patch(synced, {"enabled": True})
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["enabled"] and body["last_synced_at"] is not None
     assert [z["external_id"] for z in await _zones(synced)] == ["zone.work"]
 
@@ -157,31 +157,31 @@ async def test_turning_back_on_syncs_right_away(synced, ha_zones):
 async def test_failed_read_keeps_synced_zones_and_reports(synced, ha_zones):
     ha_zones.fail = True
     r = await _patch(synced, {"enabled": True})
-    assert r.status == 200
-    assert (await r.json())["last_error"] == "Home Assistant didn't answer"
+    assert r.status_code == 200
+    assert r.json()["last_error"] == "Home Assistant didn't answer"
     assert len(await _zones(synced)) == 2
 
 
 async def test_patch_validates_enabled(synced):
     r = await _patch(synced, {"enabled": "yes"})
-    assert r.status == 422
+    assert r.status_code == 422
     r = await synced.patch(_URL, json=[1], headers=_auth(synced._tok))
-    assert r.status == 422
+    assert r.status_code == 400
 
 
 async def test_member_cannot_read_or_change_sync(synced):
     tok = await _member_token(synced)
     r = await synced.get(_URL, headers=_auth(tok))
-    assert r.status == 403
+    assert r.status_code == 403
     r = await _patch(synced, {"enabled": False}, token=tok)
-    assert r.status == 403
+    assert r.status_code == 403
     # Members still list the zones.
     r = await synced.get(_ZONES, headers=_auth(tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_unauthenticated_is_401(synced):
-    assert (await synced.get(_URL)).status == 401
+    assert (await synced.get(_URL)).status_code == 401
 
 
 async def test_feature_off_is_403(synced):
@@ -190,16 +190,16 @@ async def test_feature_off_is_403(synced):
         json={"toggles": {"feat_presence": False}},
         headers=_auth(synced._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await synced.get(_URL, headers=_auth(synced._tok))
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "FEATURE_DISABLED"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "FEATURE_DISABLED"
 
 
 async def test_sync_route_wins_over_zone_id(synced):
     """``/sync`` isn't read as a zone id (registration order)."""
     r = await synced.delete(_URL, headers=_auth(synced._tok))
-    assert r.status == 405
+    assert r.status_code == 405
 
 
 async def test_sync_service_is_wired(synced):

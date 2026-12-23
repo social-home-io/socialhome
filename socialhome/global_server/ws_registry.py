@@ -2,7 +2,7 @@
 
 Spec §24.12. Each paired Social Home household keeps a persistent
 WebSocket against ``GET /gfs/ws``; the registry maps ``instance_id`` to
-the live :class:`aiohttp.web.WebSocketResponse` so the relay can push
+the live :class:`wirehawk.web.AsyncWebSocket` so the relay can push
 channel items, envelopes and moment frames to it without an HTTP callback.
 
 Single-connection-per-instance: when a new connection arrives for an
@@ -20,8 +20,8 @@ fan-out and the household reconnects and drains what was queued meanwhile.
 Evicting without closing left a socket that still looked open to the
 household but got nothing more — it had no reason to reconnect. A
 cancelled push is the caller's cancellation, not a peer fault: it
-propagates and the socket stays registered (aiohttp writes a frame whole
-or not at all). Otherwise :meth:`send` never RAISES — a frame that cannot even be
+propagates and the socket stays registered (the server queues a frame whole
+and writes it whole). Otherwise :meth:`send` never RAISES — a frame that cannot even be
 serialised also returns ``False`` (the socket is left registered, since
 the fault is in the payload, not the peer). The fan-out gathers every
 delivery, so an escaping exception would turn one bad frame into a 500 on
@@ -29,7 +29,7 @@ the whole relay request.
 
 A send that does not complete within :data:`WS_SEND_TIMEOUT_S` also returns
 ``False``: a peer that stops reading leaves its transport paused, and
-``send_str`` would otherwise block the caller — an envelope accept, a queue
+``send_text`` would otherwise block the caller — an envelope accept, a queue
 drain, a fan-out worker — until the ~45 s heartbeat noticed. The stalled
 socket is evicted and closed in the background, so the household reconnects
 and drains whatever was queued meanwhile. (The frame may already sit in the
@@ -41,11 +41,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable
 from typing import Any
 
 import nbjson
-from aiohttp import web
+from wirehawk import WirehawkError, web
 
 from ..domain.gfs_channel import MAX_WATCHED_CHANNELS, RING_CLASS_FIELD
 from ..domain.gfs_space_media_on_demand import SPACE_MEDIA_REQUEST_FRAME
@@ -81,24 +80,15 @@ WS_SEND_TIMEOUT_S: float = 10.0
 WS_MEDIA_SEND_TIMEOUT_S: float = 30.0
 
 #: v_87 — a media push goes only onto a socket with at most this many bytes
-#: still unsent in its transport: past it the push is skipped (the row stays
-#: queued), so control frames never queue behind media. A dropped (timed
-#: out) media push may still sit in that buffer, which is why the check
-#: comes first. On a very slow link (< ~1 Mbit/s) one frame can still delay
-#: the next control frame by several seconds, and aiohttp's 30 s heartbeat
-#: may then close the socket for a missed pong; the household reconnects and
-#: the queued rows drain again — media never makes that worse than one frame.
+#: of pushes still unsent (handed to the socket, not yet written): past it
+#: the push is skipped (the row stays queued), so control frames never queue
+#: behind media. A dropped (timed out) media push still counts until the
+#: socket wrote it, which is why the check comes first. On a very slow link
+#: (< ~1 Mbit/s) one frame can still delay the next control frame by several
+#: seconds, and the 30 s ping may then close the socket for a missed pong;
+#: the household reconnects and the queued rows drain again — media never
+#: makes that worse than one frame.
 WS_MEDIA_MAX_BUFFERED_BYTES: int = 1024 * 1024
-
-
-def _write_buffer_size(ws: web.WebSocketResponse) -> int:
-    """Bytes *ws*'s transport has not sent yet (``0`` when unknown)."""
-    transport = getattr(getattr(ws, "_writer", None), "transport", None)
-    size = getattr(transport, "get_write_buffer_size", None)
-    try:
-        return int(size()) if callable(size) else 0
-    except RuntimeError, OSError, TypeError, ValueError:  # a closing transport
-        return 0
 
 
 def _dumps(payload: Any) -> bytes:
@@ -118,12 +108,13 @@ class GfsWebSocketRegistry:
         "_log_ids",
         "_media_serve",
         "_ring",
+        "_unsent",
         "_watching",
         "fanout_stats",
     )
 
     def __init__(self, *, log_ids: bool = True) -> None:
-        self._by_instance: dict[str, web.WebSocketResponse] = {}
+        self._by_instance: dict[str, web.AsyncWebSocket] = {}
         #: ``False`` for the anonymous mailbox sockets: no log line names the
         #: id a socket serves (a line next to an access-log entry would tie
         #: the mailbox to the client address).
@@ -148,13 +139,16 @@ class GfsWebSocketRegistry:
         self._lock = asyncio.Lock()
         #: Background closes of stalled sockets, awaited by ``close_all``.
         self._closing: set[asyncio.Task[None]] = set()
+        #: Bytes of the pushes each socket has not written yet — a timed-out
+        #: push included: the server still writes it (v_87 media back-off).
+        self._unsent: dict[web.AsyncWebSocket, int] = {}
 
     # ─── Lifecycle ────────────────────────────────────────────────────────
 
     async def register(
         self,
         instance_id: str,
-        ws: web.WebSocketResponse,
+        ws: web.AsyncWebSocket,
         *,
         binary: bool = False,
         media_serve: bool = False,
@@ -183,10 +177,7 @@ class GfsWebSocketRegistry:
                     labels.discard(instance_id)
         if previous is not None and previous is not ws and not previous.closed:
             try:
-                await previous.close(
-                    code=_EVICT_REPLACED_CODE,
-                    message=b"replaced",
-                )
+                await previous.close(code=_EVICT_REPLACED_CODE, reason="replaced")
             except Exception as exc:  # defensive — never block new registration
                 log.debug(
                     "ws.evict failed instance=%s: %s",
@@ -204,7 +195,7 @@ class GfsWebSocketRegistry:
     async def unregister(
         self,
         instance_id: str,
-        ws: web.WebSocketResponse,
+        ws: web.AsyncWebSocket,
     ) -> None:
         """Drop *ws* if it is the currently-tracked socket for *instance_id*."""
         await self._forget(instance_id, ws)
@@ -214,7 +205,7 @@ class GfsWebSocketRegistry:
             self.connection_count(),
         )
 
-    async def close_one(self, instance_id: str, *, code: int, message: bytes) -> bool:
+    async def close_one(self, instance_id: str, *, code: int, reason: str) -> bool:
         """Drop and close the socket tracked for *instance_id*, if any.
         Returns whether one was closed. Never raises."""
         async with self._lock:
@@ -225,8 +216,8 @@ class GfsWebSocketRegistry:
         if ws.closed:
             return False
         try:
-            await ws.close(code=code, message=message)
-        except (ConnectionError, RuntimeError) as exc:
+            await ws.close(code=code, reason=reason)
+        except (ConnectionError, RuntimeError, WirehawkError) as exc:
             log.debug("gfs.ws: closing one socket failed: %r", exc)
             return False
         return True
@@ -245,7 +236,7 @@ class GfsWebSocketRegistry:
             if ws.closed:
                 continue
             try:
-                await ws.close(code=1001, message=b"server-shutdown")
+                await ws.close(code=1001, reason="server-shutdown")
             except Exception as exc:
                 log.debug(
                     "gfs.ws.close_all: socket close failed: %s", exc, exc_info=True
@@ -285,7 +276,7 @@ class GfsWebSocketRegistry:
         """The instances whose current socket here reads the ring."""
         return [i for i in self._ring if i in self._by_instance]
 
-    def is_current(self, instance_id: str, ws: web.WebSocketResponse) -> bool:
+    def is_current(self, instance_id: str, ws: web.AsyncWebSocket) -> bool:
         """Whether *ws* is still *instance_id*'s registered socket."""
         return self._by_instance.get(instance_id) is ws
 
@@ -372,9 +363,7 @@ class GfsWebSocketRegistry:
             return False
         binary = self._binary_frame(instance_id, payload)
         if binary is not None:
-            return await self._push(
-                instance_id, ws, ws.send_bytes(binary), payload, len(binary)
-            )
+            return await self._push(instance_id, ws, binary, payload)
         try:
             # Inside the guard on purpose: an unencodable frame used to escape
             # ``send`` as a TypeError, past the fan-out gather, and out of
@@ -391,7 +380,7 @@ class GfsWebSocketRegistry:
                 exc,
             )
             return False
-        return await self._push(instance_id, ws, ws.send_str(msg), payload, len(raw))
+        return await self._push(instance_id, ws, msg, payload, size=len(raw))
 
     def takes_media(self, instance_id: str) -> bool:
         """Whether *instance_id*'s socket is here and opens binary relay
@@ -409,7 +398,7 @@ class GfsWebSocketRegistry:
         ws = self._by_instance.get(instance_id)
         if ws is None or ws.closed or instance_id not in self._envelope_media:
             return False
-        if _write_buffer_size(ws) > WS_MEDIA_MAX_BUFFERED_BYTES:
+        if self._unsent.get(ws, 0) > WS_MEDIA_MAX_BUFFERED_BYTES:
             log.debug(
                 "gfs.ws.send_media: %s is backed up — media deferred",
                 self._who(instance_id),
@@ -418,9 +407,8 @@ class GfsWebSocketRegistry:
         return await self._push(
             instance_id,
             ws,
-            ws.send_bytes(body),
+            body,
             {"type": ENVELOPE_MEDIA_FRAME_KIND},
-            len(body),
             timeout_s=WS_MEDIA_SEND_TIMEOUT_S,
             evict_on_stall=False,
         )
@@ -438,24 +426,31 @@ class GfsWebSocketRegistry:
     async def _push(
         self,
         instance_id: str,
-        ws: web.WebSocketResponse,
-        send: Awaitable[None],
+        ws: web.AsyncWebSocket,
+        frame: str | bytes,
         payload: dict[str, Any],
-        size: int,
         *,
+        size: int | None = None,
         timeout_s: float | None = None,
         evict_on_stall: bool = True,
     ) -> bool:
-        """Await one ``send_str`` / ``send_bytes`` under the stall timeout;
-        count it, or evict AND close a dead / stalled socket so the household
-        reconnects (a stalled media push, ``evict_on_stall=False``, is only
-        dropped). A cancellation is the caller's: it propagates and leaves
-        the socket registered."""
+        """Send one frame (``str``: text, ``bytes``: binary) under the stall
+        timeout; count it, or evict AND close a dead / stalled socket so the
+        household reconnects (a stalled media push, ``evict_on_stall=False``,
+        is only dropped). A cancellation is the caller's: it propagates and
+        leaves the socket registered. *size* is the frame's byte count
+        (``len(frame)`` by default)."""
+        if size is None:
+            size = len(frame)
         try:
+            sending = self._send_counted(ws, frame, size)
             async with asyncio.timeout(
                 WS_SEND_TIMEOUT_S if timeout_s is None else timeout_s
             ):
-                await send
+                # Shielded: the server writes a handed-over frame whatever
+                # happens to this caller, so its bytes count as unsent until
+                # the send itself completes.
+                await asyncio.shield(sending)
             self.fanout_stats.record(frame_kind(payload), size)
             return True
         except TimeoutError:
@@ -468,7 +463,7 @@ class GfsWebSocketRegistry:
             log.debug(
                 "gfs.ws.send stalled instance=%s — evicting", self._who(instance_id)
             )
-            await self._evict(instance_id, ws, b"send-timeout")
+            await self._evict(instance_id, ws, "send-timeout")
             return False
         except Exception as exc:
             log.debug(
@@ -477,8 +472,29 @@ class GfsWebSocketRegistry:
                 exc,
                 exc_info=True,
             )
-            await self._evict(instance_id, ws, b"send-failed")
+            await self._evict(instance_id, ws, "send-failed")
             return False
+
+    def _send_counted(
+        self, ws: web.AsyncWebSocket, frame: str | bytes, size: int
+    ) -> asyncio.Future[None]:
+        """Hand *frame* to *ws*, its *size* counted in :attr:`_unsent` until
+        the socket wrote it (or failed)."""
+        send = ws.send_text(frame) if isinstance(frame, str) else ws.send_bytes(frame)
+        task = asyncio.ensure_future(send)
+        self._unsent[ws] = self._unsent.get(ws, 0) + size
+
+        def _sent(done: asyncio.Future[None]) -> None:
+            left = self._unsent.get(ws, 0) - size
+            if left > 0:
+                self._unsent[ws] = left
+            else:
+                self._unsent.pop(ws, None)
+            if not done.cancelled():
+                done.exception()  # retrieved: a failure is handled by _push
+
+        task.add_done_callback(_sent)
+        return task
 
     async def broadcast(self, payload: dict[str, Any]) -> int:
         """Send *payload* to every connected client socket.
@@ -494,7 +510,7 @@ class GfsWebSocketRegistry:
         return delivered
 
     async def _evict(
-        self, instance_id: str, ws: web.WebSocketResponse, reason: bytes
+        self, instance_id: str, ws: web.AsyncWebSocket, reason: str
     ) -> None:
         """Drop *ws* from the registry and close it in the background
         (:data:`EVICT_SEND_FAILED_CODE`), so the household reconnects and
@@ -509,16 +525,18 @@ class GfsWebSocketRegistry:
         await self._forget(instance_id, ws)
 
     async def _close_evicted(
-        self, instance_id: str, ws: web.WebSocketResponse, reason: bytes
+        self, instance_id: str, ws: web.AsyncWebSocket, reason: str
     ) -> None:
         """Close an evicted socket; never raises.
 
         Bounded too: after a stall the close frame queues behind the same
-        paused transport. aiohttp closes the transport outright when
-        ``close`` is cancelled, which is exactly what a stalled peer needs."""
+        paused transport, so a close that does not finish in time drops the
+        connection outright — exactly what a stalled peer needs."""
         try:
             async with asyncio.timeout(WS_SEND_TIMEOUT_S):
-                await ws.close(code=EVICT_SEND_FAILED_CODE, message=reason)
+                await ws.close(code=EVICT_SEND_FAILED_CODE, reason=reason)
+        except TimeoutError:
+            ws.abort()
         except Exception as exc:
             log.debug(
                 "gfs.ws: closing evicted socket %s failed: %s",
@@ -527,7 +545,7 @@ class GfsWebSocketRegistry:
                 exc_info=True,
             )
 
-    async def _forget(self, instance_id: str, ws: web.WebSocketResponse) -> None:
+    async def _forget(self, instance_id: str, ws: web.AsyncWebSocket) -> None:
         """Drop *ws* and its labels if it is *instance_id*'s current socket."""
         async with self._lock:
             if self._by_instance.get(instance_id) is ws:

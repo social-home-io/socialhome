@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
+import socket
 import stat
+from dataclasses import replace
 from datetime import UTC
 
-import aiohttp
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from wirehawk import web
+from wirehawk.client import AsyncClient
 
+from socialhome.access_log import redacting_access_log_formatter
 from socialhome.capabilities_sig import (
     CAPS_SIG_SUITE_ED25519,
     UnsupportedCapsSigSuite,
@@ -30,9 +33,11 @@ from socialhome.global_server.app_keys import (
     gfs_fed_repo_key,
     gfs_token_service_key,
 )
-from socialhome.global_server.config import GfsConfig
+from socialhome.global_server.config import GfsConfig, HttpServerConfig
 from socialhome.global_server.domain import ClientInstance
+from socialhome.hardening import DEFAULT_JSON_MAX_BYTES, SECURITY_HEADERS
 from socialhome.moment_public_media import MAX_BLOB_BYTES
+from tests.http_harness import AsyncTestClient
 
 #: A household whose id is the one its key derives (the GFS refuses others).
 _HOME_PK_HEX = ed25519_public_key(b"\x05" * 32).hex()
@@ -43,7 +48,7 @@ _HOME_ID = derive_instance_id(bytes.fromhex(_HOME_PK_HEX))
 async def gfs_client(tmp_path):
     """A running GFS app client backed by a temp SQLite database."""
     app = create_gfs_app(db_path=tmp_path / "gfs.db")
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 
@@ -60,20 +65,19 @@ async def _fresh_pair_token(app, client_ip: str = "127.0.0.99") -> str:
 
 
 async def test_create_gfs_app_returns_application(tmp_path):
-    """create_gfs_app() returns an aiohttp.web.Application instance."""
+    """create_gfs_app() returns a wirehawk.web.Application instance."""
     app = create_gfs_app(db_path=tmp_path / "gfs_check.db")
     assert isinstance(app, web.Application)
 
 
 def _route_paths(app):
-    """Return the set of canonical route paths registered on *app*.
+    """Return the set of route paths registered on *app*.
 
-    With the ``BaseView`` subclass refactor (Session 16e), routes are
-    registered via ``app.router.add_view`` which uses the ``*`` method
-    and dispatches internally; checking paths alone is sufficient for
-    smoke tests.
+    Routes are registered via ``app.router.add_view`` which uses the ``*``
+    method and dispatches internally; checking paths alone is sufficient
+    for smoke tests.
     """
-    return {r.resource.canonical for r in app.router.routes()}
+    return {r.path for r in app.router}
 
 
 async def test_gfs_app_has_register_route(tmp_path):
@@ -116,21 +120,21 @@ async def test_gfs_app_has_healthz_route(tmp_path):
 async def test_healthz_returns_200(gfs_client):
     """GET /healthz returns HTTP 200."""
     resp = await gfs_client.get("/healthz")
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_healthz_returns_ok_body(gfs_client):
     """GET /healthz returns JSON body {"status": "ok"}."""
     resp = await gfs_client.get("/healthz")
-    body = await resp.json()
+    body = resp.json()
     assert body == {"status": "ok"}
 
 
 async def test_gfs_spaces_returns_empty_list_initially(gfs_client):
     """GET /gfs/spaces returns an empty list when no spaces have been published."""
     resp = await gfs_client.get("/gfs/spaces")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {"spaces": []}
 
 
@@ -145,8 +149,8 @@ async def test_register_instance_returns_registered(gfs_client):
             "public_key": _HOME_PK_HEX,
         },
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["status"] == "registered"
     assert body["instance_id"] == _HOME_ID
 
@@ -158,7 +162,7 @@ async def test_register_missing_field_returns_400(gfs_client):
         "/gfs/register",
         json={"token": token, "instance_id": "inst-abc"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_register_missing_token_returns_400(gfs_client):
@@ -171,7 +175,7 @@ async def test_register_missing_token_returns_400(gfs_client):
             "public_key": "aa" * 32,
         },
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_register_invalid_token_returns_401(gfs_client):
@@ -183,8 +187,8 @@ async def test_register_invalid_token_returns_401(gfs_client):
             "public_key": _HOME_PK_HEX,
         },
     )
-    assert resp.status == 401
-    body = await resp.json()
+    assert resp.status_code == 401
+    body = resp.json()
     assert body["error"] == "invalid_or_expired_token"
 
 
@@ -197,9 +201,9 @@ async def test_register_token_is_single_use(gfs_client):
         "public_key": _HOME_PK_HEX,
     }
     first = await gfs_client.post("/gfs/register", json=body)
-    assert first.status == 200
+    assert first.status_code == 200
     second = await gfs_client.post("/gfs/register", json=body)
-    assert second.status == 401
+    assert second.status_code == 401
 
 
 async def test_register_returns_pending_when_auto_accept_off(gfs_client):
@@ -217,8 +221,8 @@ async def test_register_returns_pending_when_auto_accept_off(gfs_client):
             "public_key": _HOME_PK_HEX,
         },
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["status"] == "pending"
 
 
@@ -241,8 +245,8 @@ async def test_register_ignores_a_legacy_inbox_url(gfs_client, legacy_url):
             "inbox_url": legacy_url,
         },
     )
-    assert resp.status == 200
-    assert legacy_url not in await resp.text() or not legacy_url
+    assert resp.status_code == 200
+    assert legacy_url not in resp.text or not legacy_url
     stored = await app[gfs_fed_repo_key].get_instance(legacy_id)
     assert stored is not None
     assert not hasattr(stored, "inbox_url")
@@ -261,8 +265,8 @@ async def test_gfs_info_returns_public_key(gfs_client):
     ``base_url`` + ``token``).
     """
     resp = await gfs_client.get("/gfs/info")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["gfs_instance_id"]
     assert body["public_key"]
     assert len(body["public_key"]) == 64  # Ed25519 hex
@@ -276,7 +280,7 @@ async def test_gfs_info_capability_block_is_signed_by_the_pinned_key(gfs_client)
     so an on-path attacker cannot strip a flag and push it onto a path that
     reveals more. Since v_96 (P7) the space-keyed relay's flags are gone."""
     resp = await gfs_client.get("/gfs/info")
-    body = await resp.json()
+    body = resp.json()
     assert "anonymous_publish" not in body
     assert body["capabilities"] == {
         # §D2b — this GFS carries ``POST /gfs/envelope``, so a household only
@@ -367,7 +371,7 @@ async def test_gfs_info_capability_signature_covers_every_signed_field(gfs_clien
     """Tampering with the capability map, or replaying the block under another
     GFS instance id, breaks verification — and an unknown suite is rejected
     outright rather than defaulted."""
-    body = await (await gfs_client.get("/gfs/info")).json()
+    body = (await gfs_client.get("/gfs/info")).json()
     assert not verify_capabilities(
         body["public_key"],
         body["gfs_instance_id"],
@@ -395,8 +399,8 @@ async def test_gfs_info_capability_signature_covers_every_signed_field(gfs_clien
 async def test_admin_static_index_served(gfs_client):
     """GET /admin returns the single-page HTML dashboard."""
     resp = await gfs_client.get("/admin")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert "<!doctype" in text.lower() or "<html" in text.lower()
     assert "GFS Admin" in text
 
@@ -404,7 +408,7 @@ async def test_admin_static_index_served(gfs_client):
 async def test_healthz_is_public(gfs_client):
     """The admin auth middleware does not gate public endpoints."""
     resp = await gfs_client.get("/healthz")
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 def _make_keypair() -> tuple[bytes, bytes]:
@@ -478,7 +482,7 @@ async def _register_and_publish(
             "public_key": pk.hex(),
         },
     )
-    assert reg.status == 200
+    assert reg.status_code == 200
     pub_body = {
         "owning_instance": instance_id,
         "name": "Known",
@@ -502,7 +506,7 @@ async def _register_and_publish(
         f"/gfs/spaces/{space_id}/publish",
         json={**pub_body, "signature": _sign(seed, canonical)},
     )
-    assert pub.status == 200
+    assert pub.status_code == 200
     return seed
 
 
@@ -534,7 +538,7 @@ async def test_publish_space_with_non_hex_public_key_is_403(gfs_client):
             "signature": "AAAA",
         },
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 # ── main() entry point: bind address resolution (issue #563) ────────────
@@ -549,6 +553,41 @@ def _toml(tmp_path, *, host="127.0.0.1", port=7654):
         f'[server]\nhost = "{host}"\nport = {port}\nbase_url = "https://cfg.example"\n'
     )
     return p
+
+
+class _FakeApp:
+    """Stands in for the GFS app in ``main()``: only its server config."""
+
+    def __init__(self, cfg: GfsConfig) -> None:
+        self.config = server.gfs_server_config(cfg)
+
+
+def _bound(app, **kw) -> dict:
+    """What ``run_app`` would bind: ``main()`` hands it the app's own
+    config, never ``host=`` / ``port=`` (which rebuild the listener and
+    drop everything else on it, ``backlog`` included)."""
+    assert kw == {"config": app.config}
+    (listen,) = kw["config"].listen
+    return {"host": listen.host, "port": listen.port}
+
+
+def test_main_keeps_the_configured_listener(tmp_path, monkeypatch):
+    p = _toml(tmp_path, host="127.0.0.1", port=7654)
+    with p.open("a") as f:
+        f.write("[http]\nbacklog = 4096\n")
+    for var in ("GFS_HOST", "GFS_PORT"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(
+        server.sys, "argv", ["socialhome-global-server", "--config", str(p)]
+    )
+    captured: dict = {}
+    monkeypatch.setattr(server, "create_gfs_app", _FakeApp)
+    monkeypatch.setattr(
+        server.web, "run_app", lambda app, **kw: captured.update(config=kw["config"])
+    )
+    server.main()
+    (listen,) = captured["config"].listen
+    assert (listen.host, listen.port, listen.backlog) == ("127.0.0.1", 7654, 4096)
 
 
 def test_main_binds_config_host_port_without_env(tmp_path, monkeypatch):
@@ -568,11 +607,11 @@ def test_main_binds_config_host_port_without_env(tmp_path, monkeypatch):
         server.sys, "argv", ["socialhome-global-server", "--config", str(p)]
     )
     captured: dict = {}
-    monkeypatch.setattr(server, "create_gfs_app", lambda cfg: object())
+    monkeypatch.setattr(server, "create_gfs_app", _FakeApp)
     monkeypatch.setattr(
         server.web,
         "run_app",
-        lambda app, host=None, port=None, **_kw: captured.update(host=host, port=port),
+        lambda app, **kw: captured.update(_bound(app, **kw)),
     )
     server.main()
     assert captured == {"host": "127.0.0.1", "port": 7654}
@@ -588,11 +627,11 @@ def test_main_env_overrides_config_host_port(tmp_path, monkeypatch):
         server.sys, "argv", ["socialhome-global-server", "--config", str(p)]
     )
     captured: dict = {}
-    monkeypatch.setattr(server, "create_gfs_app", lambda cfg: object())
+    monkeypatch.setattr(server, "create_gfs_app", _FakeApp)
     monkeypatch.setattr(
         server.web,
         "run_app",
-        lambda app, host=None, port=None, **_kw: captured.update(host=host, port=port),
+        lambda app, **kw: captured.update(_bound(app, **kw)),
     )
     server.main()
     assert captured == {"host": "127.0.0.1", "port": 5555}
@@ -696,6 +735,243 @@ async def test_gfs_database_runs_the_configured_write_window(tmp_path):
     assert gfs.db.batch_window_ms == 37
 
 
+# ── Server settings ───────────────────────────────────────────────────────
+
+
+async def test_a_request_reaches_the_gfs_before_its_body_does(tmp_path):
+    """Every check runs on the headers, before the body is read (auth, the
+    body-read gates, the progress window): the server must not hold a
+    request back until a small body arrived. A header-only request is
+    answered at once."""
+    app = create_gfs_app(db_path=tmp_path / "gfs.db")
+    async with AsyncTestClient(app) as tc:
+        host, port = tc.server.host, tc.server.port
+        rd, wr = await asyncio.open_connection(host, port)
+        try:
+            wr.write(
+                b"PUT /no/such/route HTTP/1.1\r\nHost: gfs.test\r\n"
+                b"Content-Length: 100\r\n\r\n"
+            )
+            await wr.drain()
+            line = await asyncio.wait_for(rd.readline(), 5)
+        finally:
+            wr.close()
+    assert line.split()[1] == b"404"
+
+
+def test_http_defaults_give_the_server_wirehawks_own_settings():
+    """No ``[http]`` table: wirehawk's own settings, except 32 HTTP/2
+    streams per connection instead of 128 and a shorter shutdown grace."""
+    got = server.gfs_server_config(GfsConfig())
+    plain = web.ServerConfig()
+    assert got.timeouts == replace(plain.timeouts, shutdown_grace=5.0)
+    assert got.execution == plain.execution
+    assert got.http2 == replace(plain.http2, max_concurrent_streams=32)
+    assert got.limits.max_connections == plain.limits.max_connections
+    assert got.limits.max_connections_per_client == 0
+    assert got.listen[0].backlog == plain.listen[0].backlog
+    assert got.http1 == plain.http1
+    assert got.access_log.enabled is True
+
+
+def test_every_http_key_reaches_the_server_config():
+    cfg = replace(
+        GfsConfig(host="127.0.0.2", port=9100),
+        http=HttpServerConfig(
+            max_connections=0,
+            backlog=4096,
+            io_threads=2,
+            file_threads=8,
+            keepalive_timeout=30.0,
+            request_header_timeout=2.5,
+            body_read_timeout=90.0,
+            write_timeout=45.5,
+            shutdown_grace=0.0,
+            http2=False,
+            http2_max_concurrent_streams=64,
+            access_log=False,
+            max_connections_per_client=200,
+        ),
+    )
+    got = server.gfs_server_config(cfg)
+    (listen,) = got.listen
+    assert (listen.host, listen.port, listen.backlog) == ("127.0.0.2", 9100, 4096)
+    assert got.limits.max_connections == 0
+    assert got.limits.max_connections_per_client == 200
+    assert (got.execution.io_threads, got.execution.file_threads) == (2, 8)
+    t = got.timeouts
+    assert (t.keepalive, t.request_header, t.body_read, t.write) == (
+        30.0,
+        2.5,
+        90.0,
+        45.5,
+    )
+    assert t.shutdown_grace == 0.0
+    assert (got.http2.enabled, got.http2.max_concurrent_streams) == (False, 64)
+    # Off is only off: the redacting formatter stays attached.
+    assert got.access_log.enabled is False
+    assert got.access_log.formatter is redacting_access_log_formatter
+    # Never configurable.
+    assert got.workers.processes == 1
+    assert got.limits.max_body_size == DEFAULT_JSON_MAX_BYTES
+    assert got.compression.enabled is False
+    assert got.debug is False
+    assert dict(got.error_headers) == dict(SECURITY_HEADERS)
+
+
+async def test_request_header_timeout_cuts_a_slow_client(tmp_path):
+    """``[http] request_header_timeout`` takes effect on a real server: a
+    client that never finishes its headers is dropped after it."""
+    cfg = replace(
+        GfsConfig(base_url="http://127.0.0.1:8765", data_dir=str(tmp_path)),
+        http=HttpServerConfig(request_header_timeout=1.0),
+    )
+    app = create_gfs_app(cfg)
+    async with AsyncTestClient(app) as tc:
+        rd, wr = await asyncio.open_connection(tc.server.host, tc.server.port)
+        try:
+            wr.write(b"GET /healthz HTTP/1.1\r\nHost: gfs.test\r\n")
+            await wr.drain()
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            try:
+                rest = await asyncio.wait_for(rd.read(), 5)
+            except ConnectionResetError:
+                rest = b""
+            took = loop.time() - started
+        finally:
+            wr.close()
+    assert b"200" not in rest
+    assert 0.8 <= took < 4
+
+
+async def test_max_connections_closes_one_connection_too_many(tmp_path):
+    """``[http] max_connections`` takes effect on a real server: past it, a
+    new connection is closed without an answer. (The parser's floor is 64;
+    the dataclass is built directly to keep the test small.)"""
+    cfg = replace(
+        GfsConfig(base_url="http://127.0.0.1:8765", data_dir=str(tmp_path)),
+        http=HttpServerConfig(max_connections=2),
+    )
+    app = create_gfs_app(cfg)
+    async with AsyncTestClient(app) as tc:
+        conns = [
+            await asyncio.open_connection(tc.server.host, tc.server.port)
+            for _ in range(3)
+        ]
+        try:
+            lines = []
+            for rd, wr in conns:
+                wr.write(b"GET /healthz HTTP/1.1\r\nHost: gfs.test\r\n\r\n")
+                await wr.drain()
+                try:
+                    lines.append(await asyncio.wait_for(rd.readline(), 5))
+                except ConnectionResetError:
+                    lines.append(b"")
+        finally:
+            for _rd, wr in conns:
+                wr.close()
+    assert [line.split()[1:2] for line in lines[:2]] == [[b"200"], [b"200"]]
+    assert lines[2] == b""
+
+
+LOOPBACK = ("127.0.0.0/8", "::1/128")
+
+
+@pytest.mark.parametrize(
+    ("entry", "exempt"),
+    [
+        ("203.0.113.7", ("203.0.113.7/32",)),
+        (" 198.51.100.0/24 ", ("198.51.100.0/24",)),
+        ("10.1.2.3/8", ("10.0.0.0/8",)),  # host bits set
+        ("10.0.0.0/255.0.0.0", ("10.0.0.0/8",)),
+        ("2001:db8::1", ("2001:db8::1/128",)),
+        ("2001:db8::1/32", ("2001:db8::/32",)),
+        ("fe80::1%eth0", ("fe80::1/128",)),  # the zone is no part of the address
+        ("::ffff:10.0.0.1", ("10.0.0.1/32",)),
+        ("::ffff:10.0.0.0/104", ("10.0.0.0/8",)),
+        ("0.0.0.0/0", ("0.0.0.0/0",)),
+        ("::/0", ("::/0",)),
+        ("not-a-network", ()),  # ignored, as for X-Forwarded-For
+        ("", ()),
+    ],
+)
+def test_trusted_proxies_and_loopback_have_no_per_client_limit(entry, exempt):
+    """Whatever ``trusted_proxies`` takes, the server config takes too."""
+    cfg = GfsConfig(trusted_proxies=(entry,))
+    limits = server.gfs_server_config(cfg).limits
+    assert tuple(map(str, limits.exempt_clients)) == (*LOOPBACK, *exempt)
+
+
+def test_loopback_is_exempt_without_any_trusted_proxy():
+    limits = server.gfs_server_config(GfsConfig(trusted_proxies=())).limits
+    assert tuple(map(str, limits.exempt_clients)) == LOOPBACK
+
+
+def _own_address() -> str | None:
+    """This machine's own address that is not loopback (no packet is sent)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))
+        except OSError:
+            return None
+        host = s.getsockname()[0]
+    return None if host.startswith("127.") else host
+
+
+async def _answered(host: str, port: int, count: int) -> int:
+    """How many of *count* connections held open together get an answer."""
+    writers = []
+    answered = 0
+    try:
+        for _ in range(count):
+            rd, wr = await asyncio.open_connection(host, port)
+            writers.append(wr)
+            try:
+                wr.write(b"GET /healthz HTTP/1.1\r\nHost: gfs.test\r\n\r\n")
+                await wr.drain()
+                line = await asyncio.wait_for(rd.readline(), 5)
+            except ConnectionError:
+                line = b""
+            answered += line.split()[1:2] == [b"200"]
+    finally:
+        for wr in writers:
+            wr.close()
+    return answered
+
+
+@pytest.mark.parametrize("trusted", [False, True], ids=["client", "proxy"])
+async def test_the_per_client_limit_spares_the_proxy_and_loopback(tmp_path, trusted):
+    """``[http] max_connections_per_client`` on a real server: a client gets
+    that many connections, a trusted proxy and loopback any number. (The
+    parser's floor is 16; the dataclass keeps the test small.)"""
+    host = _own_address()
+    if host is None:
+        pytest.skip("this machine has only a loopback address")
+    cfg = GfsConfig(
+        host="0.0.0.0",
+        port=0,
+        base_url="http://127.0.0.1:8765",
+        data_dir=str(tmp_path),
+        trusted_proxies=(host,) if trusted else (),
+        http=HttpServerConfig(max_connections_per_client=2),
+    )
+    app = create_gfs_app(cfg)
+    srv = app.make_async_server(app.config)
+    await srv.start()
+    try:
+        port = srv.addresses[0].port
+        assert await _answered(host, port, 4) == (4 if trusted else 2)
+        assert await _answered("127.0.0.1", port, 4) == 4
+    finally:
+        await srv.stop()
+
+
+def test_the_server_never_buffers_a_body_before_the_handler():
+    limits = server.gfs_server_config(GfsConfig()).limits
+    assert limits.inline_body_limit == 0
+
+
 # ── Security headers ──────────────────────────────────────────────────────
 
 
@@ -704,7 +980,7 @@ async def test_gfs_responses_carry_security_headers(gfs_client, path):
     """The GFS app installs the same ``on_response_prepare`` hardening
     hook as the household app — JSON APIs and public HTML alike."""
     r = await gfs_client.get(path)
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert r.headers["X-Frame-Options"] == "SAMEORIGIN"
     assert r.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
@@ -715,9 +991,9 @@ async def test_gfs_public_page_carries_the_public_page_csp(gfs_client):
     """The landing page carries the strict public-page policy (not the
     SPA's), and its one inline ``<style>`` is admitted by hash."""
     r = await gfs_client.get("/")
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["Content-Type"].startswith("text/html")
-    body = await r.text()
+    body = r.text
     css = body.split("<style>", 1)[1].split("</style>", 1)[0]
     assert r.headers["Content-Security-Policy"] == build_public_page_csp([css])
     assert r.headers["Content-Security-Policy"] != build_spa_csp()
@@ -743,8 +1019,8 @@ def test_cluster_service_advertises_the_cluster_self_url(tmp_path):
 async def test_gfs_run_app_access_log_never_records_secrets(
     tmp_path, monkeypatch, caplog
 ):
-    """``main()`` hands ``run_app`` a redacting access logger, and that
-    logger — driving the real GFS app — keeps every bearer secret the GFS
+    """``main()`` runs the app with its own ``ServerConfig``, whose access
+    log — driving the real GFS app — keeps every bearer secret the GFS
     receives out of the log: the highlight relay's ``?token=``, the
     ``/join/{token}`` invite link, the ``/highlight/…/{token}`` share link
     (also as the ``Referer`` its viewer's static asset sends), and the two
@@ -768,15 +1044,16 @@ async def test_gfs_run_app_access_log_never_records_secrets(
     monkeypatch.setattr(server.sys, "argv", ["socialhome-global-server"])
     server.main()
 
-    kwargs = captured["kwargs"]
-    assert "access_log_class" in kwargs, "GFS run_app logs secrets verbatim"
-    runner = web.AppRunner(captured["app"], access_log_class=kwargs["access_log_class"])
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    port = runner.addresses[0][1]
-    base = f"http://127.0.0.1:{port}"
-    caplog.set_level(logging.INFO, logger="aiohttp.access")
+    # run_app gets the app's own config, listener included.
+    app = captured["app"]
+    assert captured["kwargs"] == {"config": app.config}
+    assert app.config.access_log.enabled, "GFS runs without an access log"
+    srv = app.make_async_server(
+        replace(app.config, listen=(web.ListenConfig(host="127.0.0.1", port=0),))
+    )
+    await srv.start()
+    base = f"http://127.0.0.1:{srv.addresses[0].port}"
+    caplog.set_level(logging.INFO, logger="wirehawk.access")
     requests = [
         ("GET", "/gfs/highlight_rtc/relay/inst/hl?token=SECRETQUERY", None),
         ("GET", "/join/SECRETJOIN", None),
@@ -790,17 +1067,14 @@ async def test_gfs_run_app_access_log_never_records_secrets(
         ("DELETE", "/gfs/spaces/sp-1/invite/SECRETINVITE", None),
     ]
     try:
-        async with aiohttp.ClientSession() as session:
+        async with AsyncClient(trust_env=False) as session:
             for method, path, referer in requests:
                 headers = {"Referer": referer} if referer else {}
-                async with session.request(
-                    method, f"{base}{path}", headers=headers
-                ) as resp:
-                    await resp.read()
+                await session.request(method, f"{base}{path}", headers=headers)
     finally:
-        await runner.cleanup()
+        await srv.stop()
 
-    records = [r for r in caplog.records if r.name == "aiohttp.access"]
+    records = [r for r in caplog.records if r.name == "wirehawk.access"]
     assert len(records) == len(requests)
     for record in records:
         blob = record.getMessage() + repr(vars(record))
@@ -813,11 +1087,9 @@ async def test_gfs_run_app_access_log_never_records_secrets(
             "SECRETINVITE",
         ):
             assert secret not in blob
-    lines = [r.first_request_line for r in records]
-    assert "GET /gfs/highlight_rtc/relay/inst/hl?token=*** HTTP/1.1" in lines
-    assert "GET /join/*** HTTP/1.1" in lines
-    assert "GET /highlight/inst/hl/*** HTTP/1.1" in lines
-    assert "POST /gfs/highlight_tokens/***/revoke HTTP/1.1" in lines
-    assert "DELETE /gfs/spaces/sp-1/invite/*** HTTP/1.1" in lines
-    referers = [r.request_header["Referer"] for r in records]
-    assert f"{base}/highlight/inst/hl/***" in referers
+    lines = [r.getMessage() for r in records]
+    assert any('"GET /gfs/highlight_rtc/relay/inst/hl HTTP/1.1"' in x for x in lines)
+    assert any('"GET /join/*** HTTP/1.1"' in x for x in lines)
+    assert any('"GET /highlight/inst/hl/*** HTTP/1.1"' in x for x in lines)
+    assert any('"POST /gfs/highlight_tokens/***/revoke HTTP/1.1"' in x for x in lines)
+    assert any('"DELETE /gfs/spaces/sp-1/invite/*** HTTP/1.1"' in x for x in lines)

@@ -17,7 +17,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 
-from aiohttp import web
+from wirehawk import web
 
 from .auth import SIGNED_URL_PRINCIPAL, USER_KEY
 from .security import error_response
@@ -55,12 +55,12 @@ def client_bucket(raw: str | None) -> str:
     return str(addr)
 
 
-def address_client_key(request: web.Request) -> str:
+def address_client_key(request: web.AsyncRequest) -> str:
     """The per-client key of a signed-URL request: its address bucket."""
-    return client_bucket(request.remote)
+    return client_bucket(request.remote_address.host)
 
 
-def ingress_client_key(request: web.Request) -> str:
+def ingress_client_key(request: web.AsyncRequest) -> str:
     """The per-client key of a signed-URL request behind HA ingress.
 
     Every browser reaches the app through the Supervisor, so every request
@@ -205,8 +205,7 @@ class RateLimiter:
 
 
 # Convenience middleware factory — used by `app.py` to build a global
-# aiohttp middleware from a shared RateLimiter instance. The middleware
-# signature matches aiohttp's `@web.middleware` decorator expectations.
+# middleware from a shared RateLimiter instance.
 def build_rate_limit_middleware(
     limiter: RateLimiter,
     *,
@@ -214,9 +213,9 @@ def build_rate_limit_middleware(
     default_window_s: int = 60,
     limits: dict[str, tuple[int, int]] | None = None,
     per_client_signed_rules: frozenset[str] = frozenset(),
-    signed_client_key: Callable[[web.Request], str] = address_client_key,
+    signed_client_key: Callable[[web.AsyncRequest], str] = address_client_key,
 ):
-    """Return an aiohttp middleware that enforces per-endpoint limits.
+    """Return a middleware that enforces per-endpoint limits.
 
     ``limits`` maps a path prefix (``"/api/media"``) to a
     ``(limit, window_s)`` tuple that overrides the defaults. Handlers that
@@ -303,8 +302,7 @@ def build_rate_limit_middleware(
             return best, limit, window_s
         return None, default_limit, default_window_s
 
-    @web.middleware
-    async def middleware(request: web.Request, handler) -> web.StreamResponse:
+    async def middleware(request: web.AsyncRequest, handler) -> web.StreamResponse:
         user = request.get(USER_KEY)
         # Unauthenticated requests bypass per-user limits; the
         # authentication middleware will reject them before they reach a

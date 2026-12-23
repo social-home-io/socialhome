@@ -76,11 +76,13 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 
 import nbjson
-from aiohttp import web
+from wirehawk import web
 
 from ..domain.errors import CodedError
 from ..domain.household_dashboard import DashboardSettings, DisplayPairingStatus
 from ..domain.theme import HouseholdTheme
+from ..hardening import reading_body
+from ..http_server import StrictMethodView
 from ..rate_limiter import client_bucket
 from ..security import error_response
 from ..services.map_tile_service import MAP_ATTRIBUTION_TEXT
@@ -203,7 +205,7 @@ _LOCKED_PASS = frozenset({UNLOCK_PATH, HA_UNLOCK_PATH, LOCK_EMOJI_PATH})
 TILES_RETRY_S = 60
 _SAFE_TAG = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 
-Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+Handler = Callable[[web.AsyncRequest], Awaitable[web.StreamResponse]]
 
 
 def is_display_api(path: str) -> bool:
@@ -250,9 +252,10 @@ def _rate_limited(wait: int, detail: str = "Too many requests.") -> web.Response
     return response
 
 
-async def _json_object(request: web.Request) -> dict[str, object] | None:
+async def _json_object(request: web.AsyncRequest) -> dict[str, object] | None:
     """The request body as a JSON object (``{}`` when empty), else ``None``."""
-    raw = await request.read()
+    with reading_body():
+        raw = await request.read()
     if not raw.strip():
         return {}
     try:
@@ -267,7 +270,7 @@ def _bad_request() -> web.Response:
 
 
 async def guard_display_request(
-    request: web.Request, handler: Handler
+    request: web.AsyncRequest, handler: Handler
 ) -> web.StreamResponse:
     """The session guard's branch for ``/api/display/v1/…``: the pairing
     endpoints are public, everything else needs a paired panel's token."""
@@ -299,7 +302,7 @@ async def guard_display_request(
     return await handler(request)
 
 
-async def _locked(request: web.Request, *, status: int = 423) -> web.Response:
+async def _locked(request: web.AsyncRequest, *, status: int = 423) -> web.Response:
     """``423`` for a privacy-locked panel: what the tablet lock screen
     shows (household name, clock and date, night or not, the PIN pad's
     strings) — never a person.
@@ -318,14 +321,10 @@ async def _locked(request: web.Request, *, status: int = 423) -> web.Response:
         ha_unlock=settings.panel_unlock_from_ha,
         t=t,
     )
-    return web.json_response(payload, status=status, dumps=_dumps)
+    return web.json_response(payload, status=status)
 
 
-def _dumps(value: object) -> str:
-    return nbjson.dumps(value).decode()
-
-
-def _etag_matches(request: web.Request, etag: str) -> bool:
+def _etag_matches(request: web.AsyncRequest, etag: str) -> bool:
     """``If-None-Match`` names ``etag`` (a list, weak or not, or ``*``)."""
     header = request.headers.get("If-None-Match")
     if not header:
@@ -334,7 +333,7 @@ def _etag_matches(request: web.Request, etag: str) -> bool:
     return etag in tags or "*" in tags
 
 
-def json_answer(request: web.Request, payload: object) -> web.Response:
+def json_answer(request: web.AsyncRequest, payload: object) -> web.Response:
     """``payload`` as JSON with an ``ETag`` of its bytes — ``304`` (no
     body) when the panel already has it."""
     body = nbjson.dumps(payload)
@@ -345,12 +344,14 @@ def json_answer(request: web.Request, payload: object) -> web.Response:
     return web.Response(body=body, content_type="application/json", headers=headers)
 
 
-class DisplayPairView(web.View):
+class DisplayPairView(StrictMethodView):
     """``POST /api/display/v1/pair`` — a panel asks for a pairing code."""
 
     async def post(self) -> web.Response:
         # The socket peer only — never X-Forwarded-For, which anyone can set.
-        wait = self.request.app[AUTH_KEY].begin_pair(client_bucket(self.request.remote))
+        wait = self.request.app[AUTH_KEY].begin_pair(
+            client_bucket(self.request.remote_address.host)
+        )
         if wait:
             return _rate_limited(wait, "Too many pairing requests. Try again later.")
         body = await _json_object(self.request)
@@ -384,7 +385,7 @@ def _paired(status: DisplayPairingStatus) -> web.Response:
     )
 
 
-class DisplayClaimView(web.View):
+class DisplayClaimView(StrictMethodView):
     """``POST /api/display/v1/pair/claim`` — a panel connected from Home
     Assistant spends its claim (sent with the ``connect_social_home``
     action) and gets its token, in the answer, once."""
@@ -392,7 +393,7 @@ class DisplayClaimView(web.View):
     async def post(self) -> web.Response:
         # /pair's per-client limit in a bucket of its own — socket peer only.
         wait = self.request.app[AUTH_KEY].begin_pair(
-            client_bucket(self.request.remote), claim=True
+            client_bucket(self.request.remote_address.host), claim=True
         )
         if wait:
             return _rate_limited(wait, "Too many pairing requests. Try again later.")
@@ -414,7 +415,7 @@ class DisplayClaimView(web.View):
         return _paired(status)
 
 
-class DisplayPairStatusView(web.View):
+class DisplayPairStatusView(StrictMethodView):
     """``GET /api/display/v1/pair/{pair_id}`` — the panel polls for its token."""
 
     async def get(self) -> web.Response:
@@ -428,7 +429,7 @@ class DisplayPairStatusView(web.View):
         return _paired(status)
 
 
-class DisplayWhoamiView(web.View):
+class DisplayWhoamiView(StrictMethodView):
     """``GET /api/display/v1/whoami`` — which panel this token belongs to."""
 
     async def get(self) -> web.Response:
@@ -436,7 +437,7 @@ class DisplayWhoamiView(web.View):
         return web.json_response({"display_id": display.id, "name": display.name})
 
 
-class DisplayLockView(web.View):
+class DisplayLockView(StrictMethodView):
     """``POST /api/display/v1/lock`` — privacy-lock this panel: ``200``
     with the lock screen (:func:`~.display_json.lock_payload`), stored
     on the panel's record so a reboot keeps it. ``409
@@ -451,7 +452,7 @@ class DisplayLockView(web.View):
         return await _locked(self.request, status=200)
 
 
-class DisplayUnlockView(web.View):
+class DisplayUnlockView(StrictMethodView):
     """``POST /api/display/v1/unlock`` ``{"pin": "1234"}`` — lift this
     panel's lock with the PIN (reachable while locked, like
     ``/unlock/ha`` and the 🔒). ``200 {"locked": false}`` (also when it wasn't locked —
@@ -473,7 +474,7 @@ class DisplayUnlockView(web.View):
         return web.json_response({"api_version": API_VERSION, "locked": False})
 
 
-class DisplayHaUnlockView(web.View):
+class DisplayHaUnlockView(StrictMethodView):
     """``POST /api/display/v1/unlock/ha`` — Home Assistant (the panel's
     "Privacy lock" entity) lifts this panel's lock without the PIN. No
     body is needed (one sent is ignored). ``200 {"locked": false}`` — also
@@ -491,14 +492,14 @@ class DisplayHaUnlockView(web.View):
             return _rate_limited(wait)
         try:
             await app[DISPLAYS_KEY].unlock_from_ha(
-                display, ip_address=self.request.remote
+                display, ip_address=self.request.remote_address.host
             )
         except CodedError as exc:
             return _coded(exc)
         return web.json_response({"api_version": API_VERSION, "locked": False})
 
 
-class DisplayAckView(web.View):
+class DisplayAckView(StrictMethodView):
     """``POST /api/display/v1/ack`` ``{"message_id", "person_id"?}`` —
     "Got it" on a mention the panel shows (each mention's ``ack``).
 
@@ -541,7 +542,7 @@ async def _theme(app: web.Application) -> HouseholdTheme | None:
         return None
 
 
-class _DisplayBoardView(web.View):
+class _DisplayBoardView(StrictMethodView):
     """Shared by the board endpoints: settings, translator, header."""
 
     async def _setup(self) -> tuple[DashboardSettings, Callable[..., str]]:
@@ -617,7 +618,7 @@ class _DisplayBoardView(web.View):
         """The Map tab's picture scene, both schemes' colours and its key —
         ``None`` when no tile source is wired (no picture then)."""
         app = self.request.app
-        pictures = app.get(MAP_PICTURES_KEY)
+        pictures = app.state.get(MAP_PICTURES_KEY)
         if pictures is None or board.map is None:
             return None
         scene = map_scene(board.map, t=base.fmt.t, attribution=MAP_ATTRIBUTION_TEXT)
@@ -676,7 +677,7 @@ class DisplayTabView(_DisplayBoardView):
         return await self._home(self.request.match_info["tab"])
 
 
-def _dimension(request: web.Request, name: str) -> int | None:
+def _dimension(request: web.AsyncRequest, name: str) -> int | None:
     """``?name=`` as an int, ``None`` when absent; ``ValueError`` when it
     is not a plain number of at most five digits."""
     raw = request.query.get(name)
@@ -760,7 +761,7 @@ def _frame_closed(reason: str) -> web.Response:
     return error_response(404, "FRAME_OFF", "The photo screensaver is off.")
 
 
-class DisplayFrameView(web.View):
+class DisplayFrameView(StrictMethodView):
     """``GET /api/display/v1/frame`` — the photo screensaver's round, the
     same photos the tablet plays (:func:`~.views.frame_round`): ``404
     FRAME_OFF`` while it's off, ``409 NIGHT`` at night, ``423`` when
@@ -775,7 +776,7 @@ class DisplayFrameView(web.View):
         return json_answer(self.request, payload)
 
 
-class DisplayPhotoView(web.View):
+class DisplayPhotoView(StrictMethodView):
     """``GET /api/display/v1/photo/{item_id}.png?w=&h=`` — a screensaver
     photo for a panel: the stored WebP fitted into ``w`` × ``h`` (held to
     200–1920 × 200–1200, default 1280 × 800; aspect kept, never enlarged)
@@ -876,7 +877,9 @@ class DisplayThemeView(_DisplayBoardView):
         return json_answer(self.request, payload)
 
 
-def _size(request: web.Request, allowed: frozenset[int], default: int) -> int | None:
+def _size(
+    request: web.AsyncRequest, allowed: frozenset[int], default: int
+) -> int | None:
     raw = request.query.get("size")
     if raw is None:
         return default
@@ -885,7 +888,7 @@ def _size(request: web.Request, allowed: frozenset[int], default: int) -> int | 
     return int(raw)
 
 
-def _png(request: web.Request, body: bytes, etag: str) -> web.Response:
+def _png(request: web.AsyncRequest, body: bytes, etag: str) -> web.Response:
     headers = {"ETag": etag, "Cache-Control": DISPLAY_CACHE}
     if _etag_matches(request, etag):
         return web.Response(status=304, headers=headers)
@@ -901,7 +904,7 @@ def _bad_size(allowed: frozenset[int]) -> web.Response:
     )
 
 
-class DisplayAvatarView(web.View):
+class DisplayAvatarView(StrictMethodView):
     """``GET /api/display/v1/avatar/{user_id}?size=N`` — a shown person's
     picture as an ``N`` × ``N`` PNG; ``404`` for anyone hidden, inactive
     or unknown and for a person without one (the same rule as the
@@ -933,7 +936,7 @@ class DisplayAvatarView(web.View):
         return _png(self.request, png, etag)
 
 
-class DisplayEmojiView(web.View):
+class DisplayEmojiView(StrictMethodView):
     """``GET /api/display/v1/emoji/{code}?size=N`` — a bundled Twemoji
     as PNG (stored as WebP, :mod:`.emoji`); one the bundle lacks is 📍."""
 

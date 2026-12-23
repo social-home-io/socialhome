@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import report_service_key
 from ..domain.report import (
@@ -111,14 +111,7 @@ class AdminReportResolveView(BaseView):
         report_id = self.match("id")
         # Body is optional — `{"dismissed": true}` distinguishes dismissal
         # from resolution, but the default is "resolve".
-        dismissed = False
-        try:
-            body = await self.request.json()
-            if isinstance(body, dict):
-                dismissed = bool(body.get("dismissed"))
-        except ValueError:
-            # No body / not JSON: a plain resolve.
-            pass
+        dismissed = bool((await self.optional_body()).get("dismissed"))
         await svc.resolve(
             report_id,
             actor_username=ctx.username,
@@ -178,7 +171,7 @@ class SpaceReportResolveView(BaseView):
 
     async def post(self) -> web.Response:
         body = await self.body() if self.request.can_read_body else {}
-        dismissed = bool(body.get("dismissed")) if isinstance(body, dict) else False
+        dismissed = bool(body.get("dismissed"))
         report_id = self.match("report_id")
         await self.svc(report_service_key).resolve_in_space(
             self.match("id"),

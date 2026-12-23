@@ -1164,10 +1164,10 @@ class _StalledWS:
 
     closed = False
 
-    async def send_str(self, msg: str) -> None:
+    async def send_text(self, msg: str) -> None:
         await asyncio.Event().wait()
 
-    async def close(self, *, code: int = 1000, message: bytes = b"") -> None:
+    async def close(self, *, code: int = 1000, reason: str = "") -> None:
         self.closed = True
 
 

@@ -9,7 +9,6 @@ A member household that has never advertised capabilities (NULL
 from __future__ import annotations
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key as _db_key
@@ -21,6 +20,7 @@ from socialhome.domain.federation_capabilities import (
     space_feature_keys_missing_below,
     space_features_missing_below,
 )
+from tests.http_harness import AsyncTestClient
 
 
 def _auth(token: str) -> dict:
@@ -39,7 +39,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         db = app[_db_key]
         _row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -76,8 +76,8 @@ async def _make_space(client) -> str:
         json={"name": "Family", "emoji": "🏠"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    return (await resp.json())["id"]
+    assert resp.status_code == 201
+    return resp.json()["id"]
 
 
 async def _seed_member_household(
@@ -134,8 +134,8 @@ async def test_compat_flags_behind_member_household(client):
     resp = await client.get(
         f"/api/spaces/{sid}/compat", headers=_auth(client._admin_token)
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["ours"] == OURS
     assert body["min_member_proto_version"] == 13
     assert body["lagging_features"] == space_features_missing_below(13)
@@ -164,8 +164,8 @@ async def test_compat_sends_stable_feature_keys_next_to_the_labels(client):
     resp = await client.get(
         f"/api/spaces/{sid}/compat", headers=_auth(client._admin_token)
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["lagging_feature_keys"] == space_feature_keys_missing_below(13)
     assert len(body["lagging_feature_keys"]) == len(body["lagging_features"])
     assert "fast_media_transfer" in body["lagging_feature_keys"]
@@ -196,7 +196,7 @@ async def test_compat_excludes_mid_handshake_member(client):
     resp = await client.get(
         f"/api/spaces/{sid}/compat", headers=_auth(client._admin_token)
     )
-    body = await resp.json()
+    body = resp.json()
     assert body["min_member_proto_version"] == OURS
     assert body["lagging_features"] == []
     assert body["lagging_feature_keys"] == []
@@ -215,7 +215,7 @@ async def test_compat_requires_admin(client):
     resp = await client.get(
         f"/api/spaces/{sid}/compat", headers=_auth(client._bob_token)
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_compat_unknown_space_404(client):
@@ -223,7 +223,7 @@ async def test_compat_unknown_space_404(client):
     resp = await client.get(
         "/api/spaces/does-not-exist/compat", headers=_auth(client._admin_token)
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ─── PATCH features: PEERS_TOO_OLD (§4.3, v_42) ──────────────────────────
@@ -248,8 +248,8 @@ async def test_raising_an_access_level_with_an_old_household_is_409(client):
         json={"features": {"tasks_access": "admin_only"}},
         headers=admin,
     )
-    assert resp.status == 409, await resp.text()
-    err = (await resp.json())["error"]
+    assert resp.status_code == 409, resp.text
+    err = resp.json()["error"]
     assert err["code"] == "PEERS_TOO_OLD"
     assert err["households"] == [
         {
@@ -258,7 +258,7 @@ async def test_raising_an_access_level_with_an_old_household_is_409(client):
             "proto_version": 41,
         }
     ]
-    space = await (await client.get(f"/api/spaces/{sid}", headers=admin)).json()
+    space = (await client.get(f"/api/spaces/{sid}", headers=admin)).json()
     assert space["features"]["tasks_access"] == "open"
 
     resp = await client.patch(
@@ -266,8 +266,8 @@ async def test_raising_an_access_level_with_an_old_household_is_409(client):
         json={"features": {"tasks_access": "admin_only"}, "force": True},
         headers=admin,
     )
-    assert resp.status == 200, await resp.text()
-    space = await (await client.get(f"/api/spaces/{sid}", headers=admin)).json()
+    assert resp.status_code == 200, resp.text
+    space = (await client.get(f"/api/spaces/{sid}", headers=admin)).json()
     assert space["features"]["tasks_access"] == "admin_only"
 
 
@@ -286,7 +286,7 @@ async def test_other_feature_edits_are_never_held_up(client):
         json={"features": {"bazaar": False}, "name": "Renamed"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
 
 
 async def test_an_edit_forwarded_to_the_host_says_so(client):
@@ -315,11 +315,11 @@ async def test_an_edit_forwarded_to_the_host_says_so(client):
             json={"features": {"tasks_access": "admin_only"}},
             headers=_auth(client._admin_token),
         )
-    assert resp.status == 200, await resp.text()
-    assert (await resp.json())["forwarded"] is True
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["forwarded"] is True
     assert fwd.await_count == 1
     sid = await _make_space(client)
     resp = await client.patch(
         f"/api/spaces/{sid}", json={"name": "Local"}, headers=_auth(client._admin_token)
     )
-    assert (await resp.json()).get("forwarded") is False
+    assert resp.json().get("forwarded") is False

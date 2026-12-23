@@ -78,7 +78,7 @@ class _RecordingPeerClient:
 
 
 @pytest.fixture
-async def anon_client(aiohttp_client, tmp_dir):
+async def anon_client(app_client, tmp_dir):
     cfg = Config(
         data_dir=str(tmp_dir),
         db_path=str(tmp_dir / "test.db"),
@@ -95,7 +95,7 @@ async def anon_client(aiohttp_client, tmp_dir):
             },
         ),
     )
-    return await aiohttp_client(create_app(cfg))
+    return await app_client(create_app(cfg))
 
 
 @pytest.mark.parametrize("path", _HANDSHAKE_PATHS)
@@ -114,7 +114,7 @@ async def test_unauthenticated_handshake_step_is_refused(anon_client, path):
         "verification_code": "000000",
     }
     r = await anon_client.post(path, json=body)
-    assert r.status == 401
+    assert r.status_code == 401
     repo = app[federation_repo_key]
     assert await repo.get_instance(peer_id) is None
     assert await repo.get_pairing("tok-anon") is None
@@ -137,9 +137,8 @@ _SEEDED_PEER = "peer-trust-boundary"
 
 def _trust_mutations(app) -> list[tuple[str, str]]:
     out: set[tuple[str, str]] = set()
-    for route in app.router.routes():
-        info = route.resource.get_info() if route.resource is not None else {}
-        path = info.get("path") or info.get("formatter") or ""
+    for route in app.router:
+        path = route.path
         if not path.startswith(_TRUST_PREFIXES):
             continue
         for meth in _WRITE_METHODS:
@@ -210,7 +209,7 @@ async def test_every_trust_mutation_refuses_anonymous_and_non_admin(
     # was seeded and land in the spy as if a refused call had reached the
     # federation layer. Let it finish first (root cause of the intermittent
     # failure; it never came from a refused call).
-    announcer = app.get(startup_announcer_key)
+    announcer = app.state.get(startup_announcer_key)
     # Must be there: a rewiring must fail loudly here, never turn this wait
     # into a silent no-op.
     assert announcer is not None, "the startup announcer is not wired"
@@ -236,7 +235,7 @@ async def test_every_trust_mutation_refuses_anonymous_and_non_admin(
     for n, (meth, path) in enumerate(_trust_mutations(app)):
         url = _concrete(path)
         anon = await anon_client.request(meth.upper(), url, json=body)
-        assert anon.status == 401, (meth, path, anon.status)
+        assert anon.status_code == 401, (meth, path, anon.status_code)
 
         tok = await _seed_non_admin(app[db_key], n)
         r = await anon_client.request(
@@ -245,7 +244,7 @@ async def test_every_trust_mutation_refuses_anonymous_and_non_admin(
             json=body,
             headers={"Authorization": f"Bearer {tok}"},
         )
-        assert r.status == 403, (meth, path, r.status)
+        assert r.status_code == 403, (meth, path, r.status_code)
 
     inst = await repo.get_instance(_SEEDED_PEER)
     assert inst is not None

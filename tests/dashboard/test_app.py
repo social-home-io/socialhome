@@ -1,13 +1,11 @@
-"""Tests for the dashboard aiohttp app: session guard, CSRF, headers."""
+"""Tests for the dashboard app: session guard, CSRF, headers."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-import aiohttp
 import pytest
-from yarl import URL
 
 import socialhome.i18n as i18n_pkg
 from socialhome.dashboard.app import (
@@ -20,6 +18,7 @@ from socialhome.dashboard.auth import COOKIE_NAME, RENEW_AFTER_S, DashboardAuth
 from socialhome.dashboard.render import DashboardRenderer
 from socialhome.i18n import Catalog
 from socialhome.services.dashboard_display_service import DashboardDisplayService
+from tests.http_harness import raw_exchange
 
 from .conftest import PASSWORD, default_theme
 from .factories import FakeDashboardService
@@ -43,7 +42,7 @@ def auth(settings_service, clock) -> DashboardAuth:
 
 
 @pytest.fixture
-async def client(aiohttp_client, settings_service, auth):
+async def client(app_client, settings_service, auth):
     await settings_service.set_password(actor_is_admin=True, password=PASSWORD)
     app = build_dashboard_app(
         settings_service=settings_service,
@@ -55,11 +54,11 @@ async def client(aiohttp_client, settings_service, auth):
         household_theme=default_theme,
         snapshots=FakeDashboardService(),
     )
-    return await aiohttp_client(app, cookie_jar=aiohttp.DummyCookieJar())
+    return await app_client(app, cookie_jar=False)
 
 
 def _origin(client) -> str:
-    return f"http://{client.host}:{client.port}"
+    return client.server.base_url
 
 
 def _browser(client, page: str = "/login") -> dict[str, str]:
@@ -76,48 +75,48 @@ async def _cookie(auth: DashboardAuth, keep: bool = True) -> dict[str, str]:
 
 
 async def test_unauthenticated_get_redirects_to_login(client):
-    resp = await client.get("/", allow_redirects=False)
-    assert resp.status == 302
+    resp = await client.get("/", follow_redirects=False)
+    assert resp.status_code == 302
     assert resp.headers["Location"] == "/login?next=%2F"
 
 
 async def test_unauthenticated_unknown_path_redirects(client):
-    resp = await client.get("/people/x?a=1", allow_redirects=False)
-    assert resp.status == 302
+    resp = await client.get("/people/x?a=1", follow_redirects=False)
+    assert resp.status_code == 302
     assert resp.headers["Location"] == "/login?next=%2Fpeople%2Fx%3Fa%3D1"
 
 
 async def test_unauthenticated_fragment_is_401(client):
-    resp = await client.get("/fragment/x", allow_redirects=False)
-    assert resp.status == 401
+    resp = await client.get("/fragment/x", follow_redirects=False)
+    assert resp.status_code == 401
 
 
 async def test_unauthenticated_post_is_401(client):
     resp = await client.post(
-        "/anything", headers=_browser(client), allow_redirects=False
+        "/anything", headers=_browser(client), follow_redirects=False
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_unauthenticated_head_is_401(client):
     """HEAD isn't a page view: no login redirect (and views answer only GET)."""
-    resp = await client.head("/", allow_redirects=False)
-    assert resp.status == 401
+    resp = await client.head("/", follow_redirects=False)
+    assert resp.status_code == 401
 
 
 async def test_ingress_headers_are_not_honoured(client):
     resp = await client.get(
         "/",
         headers={"X-Hass-Source": "core.ingress", "X-Remote-User-Name": "admin"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 302
+    assert resp.status_code == 302
     assert resp.headers["Location"].startswith("/login")
 
 
 async def test_authenticated_get_passes_and_touches(client, auth, clock):
-    resp = await client.get("/", headers=await _cookie(auth), allow_redirects=False)
-    assert resp.status == 200
+    resp = await client.get("/", headers=await _cookie(auth), follow_redirects=False)
+    assert resp.status_code == 200
     assert auth.last_seen_at == clock.now
     assert "Set-Cookie" not in resp.headers
 
@@ -125,22 +124,22 @@ async def test_authenticated_get_passes_and_touches(client, auth, clock):
 async def test_epoch_bump_signs_tablet_out(client, auth, settings_service):
     headers = await _cookie(auth)
     await settings_service.revoke_sessions(actor_is_admin=True)
-    resp = await client.get("/", headers=headers, allow_redirects=False)
-    assert resp.status == 302
+    resp = await client.get("/", headers=headers, follow_redirects=False)
+    assert resp.status_code == 302
     assert resp.headers["Location"] == "/login?next=%2F"
 
 
 async def test_old_cookie_is_renewed(client, auth, clock):
     headers = await _cookie(auth, keep=True)
     clock.advance(RENEW_AFTER_S + 1)
-    resp = await client.get("/", headers=headers, allow_redirects=False)
-    assert resp.status == 200
+    resp = await client.get("/", headers=headers, follow_redirects=False)
+    assert resp.status_code == 200
     morsel = resp.cookies[COOKIE_NAME]
     claims = await auth.verify(morsel.value)
     assert claims is not None
     assert claims.issued_at == int(clock.now)
     assert claims.keep is True
-    assert morsel["max-age"] == str(365 * 86400)
+    assert morsel.max_age == 365 * 86400
 
 
 async def test_renewed_cookie_secure_behind_https_address(
@@ -152,10 +151,10 @@ async def test_renewed_cookie_secure_behind_https_address(
     headers = await _cookie(auth, keep=True)
     clock.advance(RENEW_AFTER_S + 1)
     resp = await client.get(
-        "/", headers={**headers, "Host": "dash.example.lan"}, allow_redirects=False
+        "/", headers={**headers, "Host": "dash.example.lan"}, follow_redirects=False
     )
-    assert resp.status == 200
-    assert resp.cookies[COOKIE_NAME]["secure"] is True
+    assert resp.status_code == 200
+    assert resp.cookies[COOKIE_NAME].secure is True
 
 
 async def test_not_found_person_page_never_renews(client, auth, clock):
@@ -163,36 +162,42 @@ async def test_not_found_person_page_never_renews(client, auth, clock):
     hidden person sets no cookie."""
     headers = await _cookie(auth, keep=True)
     clock.advance(RENEW_AFTER_S + 1)
-    resp = await client.get("/p/nobody", headers=headers, allow_redirects=False)
-    assert resp.status == 404
+    resp = await client.get("/p/nobody", headers=headers, follow_redirects=False)
+    assert resp.status_code == 404
     assert COOKIE_NAME not in resp.cookies
 
 
 async def test_fresh_cookie_not_renewed(client, auth, clock):
     headers = await _cookie(auth, keep=True)
     clock.advance(RENEW_AFTER_S)
-    resp = await client.get("/", headers=headers, allow_redirects=False)
+    resp = await client.get("/", headers=headers, follow_redirects=False)
     assert COOKIE_NAME not in resp.cookies
 
 
 async def test_public_paths(client):
     resp = await client.get("/healthz")
-    assert resp.status == 200
-    assert await resp.text() == "ok"
+    assert resp.status_code == 200
+    assert resp.text == "ok"
     resp = await client.get("/static/dashboard.css")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert "text/css" in resp.headers["Content-Type"]
-    resp = await client.get("/login", allow_redirects=False)
-    assert resp.status == 200
+    resp = await client.get("/login", follow_redirects=False)
+    assert resp.status_code == 200
 
 
 @pytest.mark.parametrize(
     "path", ["/static/%2e%2e/app.py", "/static/..%2fapp.py", "/static/%2e%2e%2fauth.py"]
 )
 async def test_static_traversal_refused(client, path):
-    resp = await client.get(URL(path, encoded=True), allow_redirects=False)
-    assert resp.status in (403, 404)
-    assert "build_dashboard_app" not in await resp.text()
+    # On a raw connection: a client removes a ``%2e%2e`` dot segment before
+    # sending, so the traversal would never reach the server.
+    answer = await raw_exchange(
+        client,
+        f"GET {path} HTTP/1.1\r\nHost: {client.server.host}:{client.server.port}"
+        "\r\nConnection: close\r\n\r\n".encode(),
+    )
+    assert int(answer.split(b" ", 2)[1]) in (403, 404)
+    assert b"build_dashboard_app" not in answer
 
 
 # ─── CSRF ────────────────────────────────────────────────────────────────
@@ -203,9 +208,9 @@ async def test_post_with_foreign_origin_is_403(client):
         "/login",
         data={"password": PASSWORD},
         headers={"Origin": "https://evil.example"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert "Set-Cookie" not in resp.headers
 
 
@@ -217,16 +222,16 @@ async def test_post_with_opaque_null_origin_is_403(client):
         "/login",
         data={"password": PASSWORD},
         headers={"Origin": "null"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_post_without_origin_or_referer_is_403(client):
     resp = await client.post(
-        "/login", data={"password": PASSWORD}, allow_redirects=False
+        "/login", data={"password": PASSWORD}, follow_redirects=False
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_browser_form_post_passes(client):
@@ -234,9 +239,9 @@ async def test_browser_form_post_passes(client):
         "/login",
         data={"password": PASSWORD},
         headers=_browser(client),
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 303
+    assert resp.status_code == 303
 
 
 async def test_post_with_same_origin_referer_only_passes(client):
@@ -244,9 +249,9 @@ async def test_post_with_same_origin_referer_only_passes(client):
         "/login",
         data={"password": PASSWORD},
         headers={"Referer": f"{_origin(client)}/login"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 303
+    assert resp.status_code == 303
 
 
 async def test_post_with_foreign_referer_is_403(client):
@@ -254,9 +259,9 @@ async def test_post_with_foreign_referer_is_403(client):
         "/login",
         data={"password": PASSWORD},
         headers={"Referer": "https://evil.example/login"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_post_with_malformed_origin_is_403(client):
@@ -264,9 +269,9 @@ async def test_post_with_malformed_origin_is_403(client):
         "/login",
         data={"password": PASSWORD},
         headers={"Origin": "http://[::1"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 # ─── Headers ─────────────────────────────────────────────────────────────
@@ -297,7 +302,7 @@ async def test_security_headers_on_html(client, auth):
         await client.get("/", headers=await _cookie(auth)),
     ):
         # A board page admits its one inline <style> by hash; nothing else.
-        styles = re.findall(r"<style>(.*?)</style>", await resp.text(), re.DOTALL)
+        styles = re.findall(r"<style>(.*?)</style>", resp.text, re.DOTALL)
         assert resp.headers["Content-Security-Policy"] == build_dashboard_csp(styles)
         assert resp.headers["Cache-Control"] == "no-store"
         assert resp.headers["Referrer-Policy"] == "same-origin"
@@ -310,7 +315,7 @@ async def test_security_headers_on_html(client, auth):
 
 
 async def test_redirects_carry_headers(client):
-    resp = await client.get("/", allow_redirects=False)
+    resp = await client.get("/", follow_redirects=False)
     assert resp.headers["Content-Security-Policy"] == build_dashboard_csp()
     assert resp.headers["Referrer-Policy"] == "same-origin"
 
@@ -321,17 +326,17 @@ async def test_static_is_revalidated_by_etag(client):
     etag = resp.headers["ETag"]
     assert etag == RENDERER.static_asset("dashboard.css").etag
     again = await client.get("/static/dashboard.css", headers={"If-None-Match": etag})
-    assert again.status == 304
-    assert await again.read() == b""
+    assert again.status_code == 304
+    assert again.content == b""
     stale = await client.get(
         "/static/dashboard.css", headers={"If-None-Match": '"other"'}
     )
-    assert stale.status == 200
+    assert stale.status_code == 200
 
 
 async def test_static_unknown_is_404(client):
-    assert (await client.get("/static/nope.css")).status == 404
-    assert (await client.get("/static/")).status == 404
+    assert (await client.get("/static/nope.css")).status_code == 404
+    assert (await client.get("/static/")).status_code == 404
 
 
 async def test_oversized_body_is_413(client):
@@ -339,13 +344,27 @@ async def test_oversized_body_is_413(client):
         "/login",
         data={"password": "x" * 40_000},
         headers=_browser(client),
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
+
+
+async def test_the_servers_own_errors_carry_the_page_headers(client):
+    """A malformed request never reaches the app, its answer still has what
+    every other dashboard error has."""
+    got = await raw_exchange(
+        client, b"GET / HTTP/1.1\r\nHost: localhost\r\nbroken\r\n\r\n", wait=1.0
+    )
+    assert got.startswith(b"HTTP/1.1 400 ")
+    head = got.partition(b"\r\n\r\n")[0].decode().lower()
+    assert "x-frame-options: deny" in head
+    assert "x-content-type-options: nosniff" in head
+    assert "cache-control: no-store" in head
+    assert f"content-security-policy: {build_dashboard_csp()}".lower() in head
 
 
 async def test_redirects_are_not_cacheable(client):
-    resp = await client.get("/", allow_redirects=False)
+    resp = await client.get("/", follow_redirects=False)
     assert resp.headers["Cache-Control"] == "no-store"
 
 
@@ -423,9 +442,9 @@ def test_host_extra_allowed():
 
 async def test_foreign_host_is_421(client):
     resp = await client.get(
-        "/login", headers={"Host": "evil.com"}, allow_redirects=False
+        "/login", headers={"Host": "evil.com"}, follow_redirects=False
     )
-    assert resp.status == 421
+    assert resp.status_code == 421
     assert resp.headers["Content-Type"].startswith("text/plain")
     resp = await client.post(
         "/login",
@@ -435,19 +454,19 @@ async def test_foreign_host_is_421(client):
             "Origin": "http://evil.com",
             "Referer": "http://evil.com/login",
         },
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 421
+    assert resp.status_code == 421
     assert "Set-Cookie" not in resp.headers
 
 
 @pytest.mark.parametrize("host", ["homeassistant.local:8100", "[::1]:8100", "10.0.0.5"])
 async def test_local_hosts_are_served(client, host):
-    resp = await client.get("/login", headers={"Host": host}, allow_redirects=False)
-    assert resp.status == 200
+    resp = await client.get("/login", headers={"Host": host}, follow_redirects=False)
+    assert resp.status_code == 200
 
 
-async def test_local_hostnames_param(aiohttp_client, settings_service, auth):
+async def test_local_hostnames_param(app_client, settings_service, auth):
     app = build_dashboard_app(
         settings_service=settings_service,
         auth=auth,
@@ -459,26 +478,26 @@ async def test_local_hostnames_param(aiohttp_client, settings_service, auth):
         snapshots=FakeDashboardService(),
         local_hostnames=frozenset({"Kitchen-Pi"}),
     )
-    client = await aiohttp_client(app, cookie_jar=aiohttp.DummyCookieJar())
+    client = await app_client(app, cookie_jar=False)
     ok = await client.get("/healthz", headers={"Host": "kitchen-pi:8100"})
-    assert ok.status == 200
+    assert ok.status_code == 200
     ha = await client.get("/healthz", headers={"Host": "homeassistant:8100"})
-    assert ha.status == 200
+    assert ha.status_code == 200
     bad = await client.get("/healthz", headers={"Host": "intranet"})
-    assert bad.status == 421
+    assert bad.status_code == 421
 
 
 async def test_static_head(client):
     resp = await client.head("/static/dashboard.css")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert resp.headers["ETag"] == RENDERER.static_asset("dashboard.css").etag
     assert resp.headers["Content-Type"].startswith("text/css")
-    assert await resp.read() == b""
-    assert (await client.head("/static/nope.css")).status == 404
+    assert resp.content == b""
+    assert (await client.head("/static/nope.css")).status_code == 404
 
 
 @pytest.mark.parametrize("kind", ["iterable", "callable"])
-async def test_extra_hosts(aiohttp_client, settings_service, auth, kind):
+async def test_extra_hosts(app_client, settings_service, auth, kind):
     async def extra() -> frozenset[str]:
         return frozenset({"Dash.Example.com"})
 
@@ -493,8 +512,8 @@ async def test_extra_hosts(aiohttp_client, settings_service, auth, kind):
         snapshots=FakeDashboardService(),
         extra_hosts=extra if kind == "callable" else ["dash.example.com."],
     )
-    client = await aiohttp_client(app, cookie_jar=aiohttp.DummyCookieJar())
+    client = await app_client(app, cookie_jar=False)
     ok = await client.get("/healthz", headers={"Host": "dash.example.com:8100"})
-    assert ok.status == 200
+    assert ok.status_code == 200
     bad = await client.get("/healthz", headers={"Host": "other.example.com"})
-    assert bad.status == 421
+    assert bad.status_code == 421

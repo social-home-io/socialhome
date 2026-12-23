@@ -7,7 +7,7 @@ import time
 from dataclasses import asdict
 
 import nbjson
-from aiohttp import web
+from wirehawk import web
 
 from ...domain.gfs_mailbox import (
     ENVELOPE_MAILBOX_CAPABILITY,
@@ -609,9 +609,9 @@ class SpacePublishView(GfsBaseView):
     async def post(self) -> web.Response:
         svc = self.svc(K.gfs_federation_key)
         space_id = self.request.match_info["space_id"]
-        # A per-route cap, not the app-wide ``client_max_size``: the body
-        # embeds the cover + icon as ``data:`` URIs and legitimately runs past
-        # aiohttp's 1 MiB default (which bounced a space WITH a cover as "400
+        # A per-route cap, not the server-wide body cap: the body embeds the
+        # cover + icon as ``data:`` URIs and legitimately runs past the 1 MiB
+        # default (which bounced a space WITH a cover as "400
         # Content Too Large"). Bounded before buffering, so the ceiling is
         # raised for this route only — every other GFS route keeps 1 MiB.
         body = await self.bounded_json(SPACE_PUBLISH_MAX_BODY_BYTES)

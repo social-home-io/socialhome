@@ -136,7 +136,7 @@ class ReactionReach(Protocol):
 class MomentRateLimitError(Exception):
     """Raised when an author tries to post a top-level moment within
     :data:`MOMENT_RATE_WINDOW` of their last one. Mapped to HTTP 429
-    in :class:`BaseView._iter`, with :attr:`next_allowed_at` (UTC ISO
+    in :class:`BaseView.dispatch`, with :attr:`next_allowed_at` (UTC ISO
     8601) so the composer can say when the next moment can go.
     """
 

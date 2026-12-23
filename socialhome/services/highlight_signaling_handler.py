@@ -35,13 +35,15 @@ from typing import Any, Protocol, runtime_checkable
 
 import aiofiles
 import aiofiles.os
-import aiohttp
 import aiolibdatachannel as rtc
 from cryptography.hazmat.primitives.asymmetric import ec
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient, Timeout
 
 from ..canonical_json import canonical_bytes
 from ..crypto import b64url_encode, sign_ed25519
 from ..domain.media_constraints import MEDIA_REF_PREFIX, local_media_ref
+from ..http_client import new_client, total_timeout
 from ..media.profile_picture import PublicPictureCache
 from ..repositories.gfs_connection_repo import AbstractGfsConnectionRepo
 from ..repositories.highlight_repo import AbstractHighlightRepo
@@ -65,6 +67,12 @@ MAX_CONCURRENT_VIEWERS_PER_INSTANCE: int = 50
 #: Per-highlight cap, applied on top of the per-instance cap. A single
 #: viral highlight can't drown out other publications.
 MAX_CONCURRENT_VIEWERS_PER_HIGHLIGHT: int = 10
+
+#: One relay upload: ten minutes for the whole stream (a slow viewer sets
+#: its pace), 15 s to reach the GFS.
+RELAY_UPLOAD_TIMEOUT: Timeout = Timeout(
+    connect=15.0, read=None, write=None, pool=None, total=600.0
+)
 
 
 # ─── Peer abstraction ──────────────────────────────────────────────────
@@ -132,6 +140,7 @@ class HighlightSignalingHandler(ProtectionGateMixin):
         "_peer_factory",
         "_picture_cache",
         "_pictures",
+        "_relay_client_factory",
         "_relay_tasks",
         "_sessions",
         "_signing_key",
@@ -149,7 +158,7 @@ class HighlightSignalingHandler(ProtectionGateMixin):
     ) -> None:
         self._highlights = highlight_repo
         self._gfs_repo = gfs_repo
-        self._http_client: aiohttp.ClientSession | None = None
+        self._http_client: AsyncClient | None = None
         self._signing_key: bytes | None = None
         self._own_instance_id: str = ""
         self._peer_factory = peer_factory or _default_peer_factory
@@ -159,6 +168,8 @@ class HighlightSignalingHandler(ProtectionGateMixin):
         #: In-flight GFS-relay fallback streams (no PeerConnection — the
         #: framed bytes go out over a signed streaming POST instead).
         self._relay_tasks: set[asyncio.Task[None]] = set()
+        #: Opens the client of one relay upload (see :meth:`_serve_relay`).
+        self._relay_client_factory: Callable[[], AsyncClient] = new_client
         self._lock = asyncio.Lock()
         self._child_protection = None
         #: Where the author's name, bio and picture come from (``None``:
@@ -169,7 +180,7 @@ class HighlightSignalingHandler(ProtectionGateMixin):
 
     # ── Late-bound wiring ────────────────────────────────────────────────
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_session(self, session: AsyncClient) -> None:
         if self._http_client is None:
             self._http_client = session
 
@@ -519,24 +530,37 @@ class HighlightSignalingHandler(ProtectionGateMixin):
         if url is None or self._http_client is None:
             return
         headers = self._relay_auth_headers(relay_id)
+        # The sealed stream is piped up as it is produced (chunked): the
+        # GFS feeds it to the viewer while we still read frames, and a
+        # viewer that hung up stops the upload early. Each upload has its
+        # own short-lived client, so 50 slow viewers don't take the shared
+        # client's connections, and never starts on a kept-alive connection
+        # the GFS may have closed (a streamed body cannot be sent again).
         try:
-            async with self._http_client.post(
-                url,
-                allow_redirects=False,
-                data=self._iter_sealed_stream(
-                    highlight_id, token=token, viewer_key=viewer_key
-                ),
-                headers=headers,
-                timeout=aiohttp.ClientTimeout(total=600, sock_connect=15),
-            ) as resp:
-                if resp.status >= 300:
+            async with (
+                self._relay_client_factory() as client,
+                client.stream(
+                    "POST",
+                    url,
+                    follow_redirects=False,
+                    content=self._iter_sealed_stream(
+                        highlight_id, token=token, viewer_key=viewer_key
+                    ),
+                    headers={"Content-Type": "application/octet-stream", **headers},
+                    timeout=RELAY_UPLOAD_TIMEOUT,
+                ) as resp,
+            ):
+                if resp.status_code >= 300:
                     log.warning(
                         "highlight relay POST %s returned HTTP %s",
                         url,
-                        resp.status,
+                        resp.status_code,
                     )
-        except aiohttp.ClientError as exc:
+        except WirehawkError as exc:
             log.warning("highlight relay POST %s failed: %s", url, exc)
+        except Exception as exc:
+            # The stream itself failed (a media file, the database).
+            log.warning("highlight relay POST %s failed: %s", url, exc, exc_info=True)
 
     def _relay_auth_headers(self, relay_id: str) -> dict[str, str]:
         """Header-based Ed25519 auth for the binary relay upload.
@@ -648,19 +672,19 @@ class HighlightSignalingHandler(ProtectionGateMixin):
         if self._http_client is None:
             return
         try:
-            async with self._http_client.post(
+            resp = await self._http_client.post(
                 url,
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status >= 300:
-                    log.warning(
-                        "highlight_signal POST %s returned HTTP %s",
-                        url,
-                        resp.status,
-                    )
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(15),
+            )
+            if resp.status_code >= 300:
+                log.warning(
+                    "highlight_signal POST %s returned HTTP %s",
+                    url,
+                    resp.status_code,
+                )
+        except WirehawkError as exc:
             log.warning("highlight_signal POST %s failed: %s", url, exc)
 
     # ── Helpers ────────────────────────────────────────────────────────

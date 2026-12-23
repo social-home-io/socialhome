@@ -37,12 +37,12 @@ async def test_update_protection_unauth_401(client):
         "/api/cp/users/lila/protection",
         json={"enabled": True, "declared_age": 12},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_get_age_gate_unauth_401(client):
     r = await client.get("/api/cp/spaces/sp-1/age-gate")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ─── Protection toggle ──────────────────────────────────────────────────
@@ -55,7 +55,7 @@ async def test_enable_protection_admin_204(client):
         json={"enabled": True, "declared_age": 12},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_enable_protection_missing_age_422(client):
@@ -65,7 +65,7 @@ async def test_enable_protection_missing_age_422(client):
         json={"enabled": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_enable_protection_invalid_age_422(client):
@@ -75,16 +75,16 @@ async def test_enable_protection_invalid_age_422(client):
         json={"enabled": True, "declared_age": 25},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_enable_protection_bad_json_400(client):
     r = await client.post(
         "/api/cp/users/lila/protection",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_enable_protection_non_admin_403(client):
@@ -105,7 +105,7 @@ async def test_enable_protection_non_admin_403(client):
         json={"enabled": True, "declared_age": 12},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_disable_protection_204(client):
@@ -116,13 +116,13 @@ async def test_disable_protection_204(client):
         json={"enabled": True, "declared_age": 12},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.post(
         "/api/cp/users/lila/protection",
         json={"enabled": False},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def _admin_named(
@@ -159,8 +159,8 @@ async def test_protecting_an_admin_says_to_remove_the_admin_rights_422(client):
         json={"enabled": True, "declared_age": 12},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    assert "remove the admin rights" in (await r.json())["error"]["detail"]
+    assert r.status_code == 422
+    assert "remove the admin rights" in r.json()["error"]["detail"]
 
 
 async def test_a_protected_admin_cannot_lift_protection_403(client):
@@ -175,7 +175,7 @@ async def test_a_protected_admin_cannot_lift_protection_403(client):
             json={"enabled": False},
             headers=_auth(boss),
         )
-        assert r.status == 403
+        assert r.status_code == 403
     rows = await client._db.fetchall(
         "SELECT child_protection_enabled FROM users WHERE username IN ('boss','lila')"
     )
@@ -195,9 +195,9 @@ async def test_a_protected_admin_cannot_add_or_remove_a_guardian_403(client):
     r = await client.delete(
         "/api/cp/users/lila-id/guardians/mom-id", headers=_auth(boss)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.post("/api/cp/users/lila-id/guardians/dad-id", headers=_auth(boss))
-    assert r.status == 403
+    assert r.status_code == 403
     rows = await client._db.fetchall("SELECT guardian_user_id FROM cp_guardians")
     assert [r["guardian_user_id"] for r in rows] == ["mom-id"]
 
@@ -218,11 +218,11 @@ async def test_guardian_and_minor_lists_take_an_unprotected_active_admin(client)
     paths = ("/api/cp/users/lila-id/guardians", "/api/cp/minors?guardian_id=mom-id")
     for path in paths:
         r = await client.get(path, headers=_auth(legacy))
-        assert r.status == 403, path
+        assert r.status_code == 403, path
         r = await client.get(path, headers=_auth(gone))
-        assert r.status in (401, 403), path
+        assert r.status_code in (401, 403), path
         r = await client.get(path, headers=_auth(client._tok))
-        assert r.status == 200, path
+        assert r.status_code == 200, path
     # The service alone decides, whatever the session's admin flag says:
     # the subject and the guardian keep their own reads.
     svc = client.server.app[K.child_protection_service_key]
@@ -252,9 +252,9 @@ async def test_add_guardian_to_an_unprotected_account_422(client):
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     r = await client.get("/api/cp/users/lila-id/guardians", headers=_auth(client._tok))
-    assert (await r.json())["guardians"] == []
+    assert r.json()["guardians"] == []
 
 
 async def test_add_guardian_admin_204(client):
@@ -265,7 +265,7 @@ async def test_add_guardian_admin_204(client):
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_list_guardians_admin_sees_all(client):
@@ -276,13 +276,13 @@ async def test_list_guardians_admin_sees_all(client):
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.get(
         "/api/cp/users/lila-id/guardians",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["guardians"] == ["mom-id"]
+    assert r.status_code == 200
+    assert r.json()["guardians"] == ["mom-id"]
 
 
 async def test_remove_guardian_204(client):
@@ -297,7 +297,7 @@ async def test_remove_guardian_204(client):
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 # ─── Per-minor blocks ────────────────────────────────────────────────────
@@ -310,7 +310,7 @@ async def test_block_for_minor_requires_guardian_403(client):
         "/api/cp/minors/lila-id/blocks/bad-id",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_block_for_minor_succeeds_when_guardian(client):
@@ -333,13 +333,13 @@ async def test_block_for_minor_succeeds_when_guardian(client):
         "/api/cp/minors/lila-id/blocks/bad-id",
         headers=_auth(raw),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     # And unblock.
     r = await client.delete(
         "/api/cp/minors/lila-id/blocks/bad-id",
         headers=_auth(raw),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_admin_unblock_for_minor_204(client):
@@ -355,7 +355,7 @@ async def test_admin_unblock_for_minor_204(client):
         "/api/cp/minors/lila-id/blocks/bad-id",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     row = await client._db.fetchone(
         "SELECT 1 FROM cp_minor_blocks WHERE minor_user_id='lila-id'"
     )
@@ -370,8 +370,8 @@ async def test_get_age_gate_default_for_unknown_space(client):
         "/api/cp/spaces/sp-nope/age-gate",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"min_age": 0}
 
 
@@ -382,12 +382,12 @@ async def test_set_age_gate_admin_204(client):
         json={"min_age": 13},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.get(
         "/api/cp/spaces/sp-1/age-gate",
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert body["min_age"] == 13
 
 
@@ -398,17 +398,17 @@ async def test_set_age_gate_missing_min_age_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_set_age_gate_bad_json_400(client):
     await _seed_space(client)
     r = await client.patch(
         "/api/cp/spaces/sp-1/age-gate",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_set_age_gate_unknown_space_404(client):
@@ -417,7 +417,7 @@ async def test_set_age_gate_unknown_space_404(client):
         json={"min_age": 13},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_set_age_gate_invalid_value_422(client):
@@ -427,7 +427,7 @@ async def test_set_age_gate_invalid_value_422(client):
         json={"min_age": 21},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── Guardian audit log (§CP) ──────────────────────────────────────────────
@@ -442,8 +442,8 @@ async def test_audit_log_admin_can_read(client):
         "/api/cp/minors/lila-id/audit-log",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert "entries" in body
 
 
@@ -462,7 +462,7 @@ async def test_audit_log_forbidden_for_non_guardian(client):
         "/api/cp/minors/lila-uid/audit-log",
         headers={"Authorization": "Bearer stranger-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── /api/cp/minors (guardian list) ──────────────────────────────────────
@@ -478,8 +478,8 @@ async def test_list_minors_for_self_guardian_200(client):
         headers=_auth(client._tok),
     )
     r = await client.get("/api/cp/minors", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert "lila-id" in body["minors"]
 
 
@@ -498,7 +498,7 @@ async def test_list_minors_other_guardian_requires_admin(client):
         "/api/cp/minors?guardian_id=some-other-id",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── /api/cp/minors/{id}/blocks (list) ──────────────────────────────────
@@ -520,8 +520,8 @@ async def test_list_blocks_as_guardian_200(client):
         "/api/cp/minors/lila-id/blocks",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert any(b["blocked_user_id"] == "bad-user-id" for b in body["blocks"])
 
 
@@ -540,7 +540,7 @@ async def test_list_blocks_non_guardian_403(client):
         "/api/cp/minors/lila-id/blocks",
         headers={"Authorization": "Bearer stranger-tok2"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── /api/cp/minors/{id}/conversations + /dm-contacts ────────────────────
@@ -557,8 +557,8 @@ async def test_list_conversations_as_guardian_200(client):
         "/api/cp/minors/lila-id/conversations",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert isinstance(body["conversations"], list)
 
 
@@ -577,7 +577,7 @@ async def test_list_conversations_non_guardian_403(client):
         "/api/cp/minors/lila-id/conversations",
         headers={"Authorization": "Bearer outside-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_list_dm_contacts_as_guardian_200(client):
@@ -591,8 +591,8 @@ async def test_list_dm_contacts_as_guardian_200(client):
         "/api/cp/minors/lila-id/dm-contacts",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert isinstance(body["contacts"], list)
 
 
@@ -607,8 +607,8 @@ async def test_membership_audit_admin_can_read(client):
         "/api/cp/minors/lila-id/membership-audit",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"entries": []}
 
 
@@ -627,7 +627,7 @@ async def test_membership_audit_forbidden_for_stranger(client):
         "/api/cp/minors/lila-id/membership-audit",
         headers={"Authorization": "Bearer stranger-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_membership_audit_returns_recorded_rows(client):
@@ -651,8 +651,8 @@ async def test_membership_audit_returns_recorded_rows(client):
         "/api/cp/minors/lila-id/membership-audit",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert len(body["entries"]) == 1
     assert body["entries"][0]["action"] == "removed"
     assert body["entries"][0]["space_id"] == "sp-audit"
@@ -666,19 +666,19 @@ async def test_membership_audit_limit_clamped(client):
         "/api/cp/minors/lila-id/membership-audit?limit=100000",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     # No crash — the service accepted the clamped value.
 
     r2 = await client.get(
         "/api/cp/minors/lila-id/membership-audit?limit=garbage",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
 
 
 async def test_membership_audit_requires_auth(client):
     r = await client.get("/api/cp/minors/anyone/membership-audit")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ─── Protection status (admin panel "Protected" column) ──────────────────
@@ -694,8 +694,8 @@ async def test_protection_status_admin_reflects_minor(client):
         headers=_auth(client._tok),
     )
     r = await client.get("/api/cp/protection", headers=_auth(client._tok))
-    assert r.status == 200
-    rows = (await r.json())["users"]
+    assert r.status_code == 200
+    rows = r.json()["users"]
     by_user = {u["username"]: u for u in rows}
     assert by_user["lila"]["is_minor"] is True
     assert by_user["lila"]["declared_age"] == 9
@@ -716,12 +716,12 @@ async def test_protection_status_non_admin_403(client):
         (sha256_token_hash(raw),),
     )
     r = await client.get("/api/cp/protection", headers=_auth(raw))
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_protection_status_requires_auth(client):
     r = await client.get("/api/cp/protection")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ─── The age gate is no oracle for a space you're not in ────────────────
@@ -739,12 +739,12 @@ async def test_get_age_gate_answers_an_outsider_like_an_unknown_space(client):
     await _seat(client, "sp-teen", "uid-mia", "member")
     for sid in ("sp-teen", "sp-nope"):
         r = await client.get(f"/api/cp/spaces/{sid}/age-gate", headers=hdr)
-        assert r.status == 403, await r.text()
-        assert (await r.json())["error"]["detail"] == "Not a space member."
+        assert r.status_code == 403, r.text
+        assert r.json()["error"]["detail"] == "Not a space member."
     r = await client.get("/api/cp/spaces/sp-teen/age-gate", headers=member)
-    assert (await r.json()) == {"min_age": 16}
+    assert r.json() == {"min_age": 16}
     r = await client.get("/api/cp/spaces/sp-teen/age-gate", headers=_auth(client._tok))
-    assert (await r.json()) == {"min_age": 16}
+    assert r.json() == {"min_age": 16}
 
 
 # ─── Guardian removes the minor from a space ─────────────────────────────
@@ -764,10 +764,10 @@ async def test_guardian_kick_ends_the_minors_seat(client):
         json={"enabled": True, "declared_age": 12},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.post("/api/cp/minors/lila-id/spaces/sp-k/kick", headers=mom)
-    assert r.status == 200
-    assert (await r.json())["removed"] is True
+    assert r.status_code == 200
+    assert r.json()["removed"] is True
     # Both audits name the guardian: the action and the membership change.
     cp = client.app[K.child_protection_service_key]
     actions = await cp.list_audit_log("lila-id")
@@ -782,7 +782,7 @@ async def test_guardian_kick_ends_the_minors_seat(client):
     )
     assert row is None
     r = await client.post("/api/cp/minors/lila-id/spaces/sp-k/kick", headers=mom)
-    assert (await r.json())["removed"] is False
+    assert r.json()["removed"] is False
 
 
 async def test_kick_by_someone_not_the_minors_guardian_even_an_admin_403(client):
@@ -792,7 +792,7 @@ async def test_kick_by_someone_not_the_minors_guardian_even_an_admin_403(client)
     r = await client.post(
         "/api/cp/minors/lila-id/spaces/sp-k/kick", headers=_auth(client._tok)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     row = await client._db.fetchone(
         "SELECT 1 FROM space_members WHERE space_id='sp-k' AND user_id='lila-id'"
     )
@@ -815,4 +815,4 @@ async def test_an_admin_reads_no_unprotected_persons_dm_list_403(client):
         r = await client.get(
             f"/api/cp/minors/lila-id/{path}", headers=_auth(client._tok)
         )
-        assert r.status == 403, path
+        assert r.status_code == 403, path

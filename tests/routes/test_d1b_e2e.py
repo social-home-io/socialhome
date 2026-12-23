@@ -1,6 +1,6 @@
 """End-to-end coverage for the §D1b cross-household-invite loop (#118).
 
-Stands up a single ``aiohttp`` test app representing the *joiner's*
+Stands up a single test app representing the *joiner's*
 instance and drives the inbound federation events that her instance
 would receive from a host on the other household. Verifies that the
 loop ``invite → accept → /api/spaces lists the space → /api/spaces/{id}
@@ -22,7 +22,6 @@ import base64
 import io
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
 from socialhome.app import create_app
@@ -32,6 +31,7 @@ from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
 from socialhome.domain.federation import FederationEvent, FederationEventType
+from tests.http_harness import AsyncTestClient
 
 
 def _auth(token: str) -> dict:
@@ -64,7 +64,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         db = app[_db_key]
         row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -197,14 +197,14 @@ async def test_invite_accept_loop_e2e(client):
         },
     )
     # Step 2: Anna sees the invite banner.
-    inbox = await (
+    inbox = (
         await client.get("/api/remote_invites", headers=_auth(client._anna_token))
     ).json()
     assert any(row.get("invite_token") == invite_token for row in inbox)
     # Step 3: /api/spaces should NOT include the space yet — the stub
     # is NOT seated before the accept (migration 0093), so Anna's list
     # cannot show it.
-    spaces_pre = await (
+    spaces_pre = (
         await client.get("/api/spaces", headers=_auth(client._anna_token))
     ).json()
     assert not any(s["id"] == space_id for s in spaces_pre)
@@ -213,11 +213,11 @@ async def test_invite_accept_loop_e2e(client):
         f"/api/remote_invites/{invite_token}/accept",
         headers=_auth(client._anna_token),
     )
-    assert resp.status == 204
+    assert resp.status_code == 204
     # Step 5: /api/spaces now lists the space, with ``owner_instance_id``
     # pointing at Pascal's instance — the SPA reads this to render the
     # "🏘 Other household" chip + hide admin gestures.
-    spaces_post = await (
+    spaces_post = (
         await client.get("/api/spaces", headers=_auth(client._anna_token))
     ).json()
     card = next((s for s in spaces_post if s["id"] == space_id), None)
@@ -227,7 +227,7 @@ async def test_invite_accept_loop_e2e(client):
     assert card["owner_instance_id"] == "peer-1"
     # Step 6: GET /api/spaces/{id} returns full detail including the
     # owner_instance_id (the SpaceFeedPage gates Settings on this).
-    detail = await (
+    detail = (
         await client.get(
             f"/api/spaces/{space_id}",
             headers=_auth(client._anna_token),
@@ -238,7 +238,7 @@ async def test_invite_accept_loop_e2e(client):
     # Pascal + Pascal's wife (both remote, from the roster). Each
     # remote row carries the host's instance_id so the SPA can badge
     # them. Anna's own role is "member".
-    members = await (
+    members = (
         await client.get(
             f"/api/spaces/{space_id}/members",
             headers=_auth(client._anna_token),
@@ -259,8 +259,8 @@ async def test_invite_accept_loop_e2e(client):
         f"/api/spaces/{space_id}/cover",
         headers=_auth(client._anna_token),
     )
-    assert cover_resp.status == 200
-    cover_body = await cover_resp.read()
+    assert cover_resp.status_code == 200
+    cover_body = cover_resp.content
     assert cover_body == _WHITE_WEBP
 
 
@@ -286,14 +286,12 @@ async def test_invite_without_meta_falls_back_gracefully(client):
         },
     )
     # Banner shows up.
-    inbox = await (
+    inbox = (
         await client.get("/api/remote_invites", headers=_auth(client._anna_token))
     ).json()
     assert any(row.get("invite_token") == invite_token for row in inbox)
     # No stub → /api/spaces stays empty.
-    spaces = await (
-        await client.get("/api/spaces", headers=_auth(client._anna_token))
-    ).json()
+    spaces = (await client.get("/api/spaces", headers=_auth(client._anna_token))).json()
     assert all(s["id"] != space_id for s in spaces)
 
 
@@ -339,7 +337,7 @@ async def test_invite_carries_space_content_key_for_decrypt(client):
         f"/api/remote_invites/{invite_token}/accept",
         headers=_auth(client._anna_token),
     )
-    assert resp.status == 204
+    assert resp.status_code == 204
     # The receiver's space_keys row exists now. Verify by exporting
     # it back through the service — round-trip proves persistence
     # without us reaching into the SQLite layer directly.
@@ -374,7 +372,7 @@ async def test_kick_loop_marks_stub_dissolved(client):
         headers=_auth(client._anna_token),
     )
     # Confirm listed.
-    spaces_pre = await (
+    spaces_pre = (
         await client.get("/api/spaces", headers=_auth(client._anna_token))
     ).json()
     assert any(s["id"] == space_id for s in spaces_pre)
@@ -386,7 +384,7 @@ async def test_kick_loop_marks_stub_dissolved(client):
         payload={"space_id": space_id, "user_id": client._anna_uid},
     )
     # Anna's /api/spaces no longer lists it.
-    spaces_post = await (
+    spaces_post = (
         await client.get("/api/spaces", headers=_auth(client._anna_token))
     ).json()
     assert all(s["id"] != space_id for s in spaces_post)

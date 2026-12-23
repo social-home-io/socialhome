@@ -11,10 +11,9 @@ from __future__ import annotations
 
 import json
 
-import aiohttp
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
+from wirehawk import web
+from wirehawk.client import AsyncClient
 
 from socialhome.capabilities_sig import sign_capabilities
 from socialhome.crypto import generate_identity_keypair
@@ -22,6 +21,7 @@ from socialhome.domain.federation import GfsConnection
 from socialhome.domain.gfs_server import GfsServer
 from socialhome.domain.space import SpacePermissionError
 from socialhome.federation.invite_bootstrap import EnvelopeRelayThrottled
+from socialhome.http_client import new_client
 from socialhome.outbound_fetch import OutboundFetchRefused
 from socialhome.services.gfs_connection_service import GfsConnectionService
 from socialhome.services.gfs_envelope_sender import (
@@ -29,6 +29,8 @@ from socialhome.services.gfs_envelope_sender import (
     GfsEnvelopeSender,
     normalize_gfs_base,
 )
+from tests.http_fakes import StreamFromVerbs
+from tests.http_harness import AsyncTestServer
 
 try:
     import pytest_socket  # noqa: F401
@@ -89,8 +91,8 @@ class _FakeGfs:
 
     def app(self) -> web.Application:
         app = web.Application()
-        app.router.add_get("/gfs/info", self._info)
-        app.router.add_post("/gfs/envelope", self._envelope)
+        app.add_route("GET", "/gfs/info", self._info)
+        app.add_route("POST", "/gfs/envelope", self._envelope)
         return app
 
     async def _info(self, _request: web.Request) -> web.Response:
@@ -120,16 +122,16 @@ class _FakeGfs:
 @pytest.fixture
 async def gfs():
     fake = _FakeGfs()
-    server = TestServer(fake.app())
-    await server.start_server()
-    fake.url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(fake.app())
+    await server.start()
+    fake.url = server.base_url
     yield fake
     await server.close()
 
 
 @pytest.fixture
 async def http_session():
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session
 
 
@@ -404,9 +406,9 @@ class _MediaGfs(_FakeGfs):
 @pytest.fixture
 async def media_gfs():
     fake = _MediaGfs()
-    server = TestServer(fake.app())
-    await server.start_server()
-    fake.url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(fake.app())
+    await server.start()
+    fake.url = server.base_url
     yield fake
     await server.close()
 
@@ -470,7 +472,7 @@ class _MultiGfs(_FakeGfs):
 
     def app(self) -> web.Application:
         app = super().app()
-        app.router.add_post("/gfs/envelope/multi", self._multi)
+        app.add_route("POST", "/gfs/envelope/multi", self._multi)
         return app
 
     async def _multi(self, request: web.Request) -> web.Response:
@@ -485,9 +487,9 @@ class _MultiGfs(_FakeGfs):
 
 async def _multi_gfs(**kw):
     fake = _MultiGfs(**kw)
-    server = TestServer(fake.app())
-    await server.start_server()
-    fake.url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(fake.app())
+    await server.start()
+    fake.url = server.base_url
     return fake, server
 
 
@@ -622,7 +624,7 @@ async def test_multi_unreachable_server_is_none(http_session):
 LISTED_SPACE = "sp-listed"
 
 
-class _NoSharedSession:
+class _NoSharedSession(StreamFromVerbs):
     """The shared mailbox session — a listing target must never ride it."""
 
     def post(self, *_a, **_kw):  # pragma: no cover - the assertion is the point
@@ -646,11 +648,11 @@ def _wire_listed(fake, http_session, *, servers, conns=(), refuse: bool = False)
     repo = _FakeRepo(list(conns))
     opened: list[str] = []
 
-    async def _listing(url: str) -> aiohttp.ClientSession:
+    async def _listing(url: str) -> AsyncClient:
         opened.append(url)
         if refuse:
             raise OutboundFetchRefused("private_address")
-        return aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+        return new_client(cookie_jar=False)
 
     service = GfsConnectionService(
         repo, http_client=http_session, listing_sessions=_listing

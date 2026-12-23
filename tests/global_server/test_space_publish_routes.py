@@ -16,7 +16,6 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.authority_cert import sign_authority_cert
 from socialhome.crypto import (
@@ -35,12 +34,14 @@ from socialhome.global_server.app_keys import (
 )
 from socialhome.global_server.domain import ClientInstance, GlobalSpace
 from socialhome.global_server.public import SPACE_PUBLISH_MAX_BODY_BYTES
+from socialhome.hardening import SECURITY_HEADERS
+from tests.http_harness import AsyncTestClient
 
 
 @pytest.fixture
 async def gfs_client(tmp_path):
     app = create_gfs_app(db_path=tmp_path / "gfs.db")
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 
@@ -118,8 +119,8 @@ async def test_get_space_detail_returns_active_row(gfs_client):
         )
     )
     resp = await gfs_client.get("/gfs/spaces/sp-detail")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["space_id"] == "sp-detail"
     assert body["name"] == "Detail Space"
     assert body["cover_url"] == "https://cdn.example/cover.jpg"
@@ -128,7 +129,7 @@ async def test_get_space_detail_returns_active_row(gfs_client):
 
 async def test_get_space_detail_404_when_missing(gfs_client):
     resp = await gfs_client.get("/gfs/spaces/nope")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_get_space_detail_404_when_banned(gfs_client):
@@ -146,7 +147,7 @@ async def test_get_space_detail_404_when_banned(gfs_client):
         )
     )
     resp = await gfs_client.get("/gfs/spaces/sp-banned")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ── POST /gfs/spaces/{id}/publish ───────────────────────────────────────
@@ -173,8 +174,8 @@ async def test_publish_space_happy_path_active(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-1/publish", json=body)
-    assert resp.status == 200
-    payload = await resp.json()
+    assert resp.status_code == 200
+    payload = resp.json()
     assert payload == {
         "status": "active",
         "space_id": "sp-1",
@@ -182,7 +183,7 @@ async def test_publish_space_happy_path_active(gfs_client):
     }
 
     listing = await gfs_client.get("/gfs/spaces")
-    items = (await listing.json())["spaces"]
+    items = listing.json()["spaces"]
     assert any(sp["space_id"] == "sp-1" and sp["name"] == "Local Birds" for sp in items)
 
 
@@ -208,12 +209,12 @@ async def test_publish_space_pending_when_auto_accept_off(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-pending/publish", json=body)
-    assert resp.status == 200
-    payload = await resp.json()
+    assert resp.status_code == 200
+    payload = resp.json()
     assert payload["status"] == "pending"
 
     listing = await gfs_client.get("/gfs/spaces")
-    items = (await listing.json())["spaces"]
+    items = listing.json()["spaces"]
     assert all(sp["space_id"] != "sp-pending" for sp in items)
 
 
@@ -230,7 +231,7 @@ async def test_publish_space_missing_field_400(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-bad/publish", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_publish_space_unknown_instance_403(gfs_client):
@@ -242,8 +243,8 @@ async def test_publish_space_unknown_instance_403(gfs_client):
         "signature": "AAAA",
     }
     resp = await gfs_client.post("/gfs/spaces/sp-unknown/publish", json=body)
-    assert resp.status == 403
-    err = await resp.json()
+    assert resp.status_code == 403
+    err = resp.json()
     assert "ghost.home" in err["error"]
 
 
@@ -272,8 +273,8 @@ async def test_publish_space_invalid_signature_403(gfs_client):
         seed=other_seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-badsig/publish", json=body)
-    assert resp.status == 403
-    err = await resp.json()
+    assert resp.status_code == 403
+    err = resp.json()
     assert "signature" in err["error"].lower()
 
 
@@ -312,8 +313,8 @@ async def test_publish_space_preserves_subscriber_count_across_publishes(gfs_cli
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-keep/publish", json=body)
-    assert resp.status == 200
-    detail = await (await gfs_client.get("/gfs/spaces/sp-keep")).json()
+    assert resp.status_code == 200
+    detail = (await gfs_client.get("/gfs/spaces/sp-keep")).json()
     assert detail["name"] == "New Name"
     # Relay seats are operator bookkeeping: kept, but never served publicly.
     assert "subscriber_count" not in detail
@@ -353,8 +354,8 @@ async def test_publish_space_cannot_unban_a_banned_row(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-banned-2/publish", json=body)
-    assert resp.status == 200
-    payload = await resp.json()
+    assert resp.status_code == 200
+    payload = resp.json()
     assert payload["status"] == "banned"
 
 
@@ -397,7 +398,7 @@ def _sign_unpublish(
 async def _listed(gfs_client, space_id: str) -> bool:
     """True when *space_id* shows up on the public ``GET /gfs/spaces`` list."""
     listing = await gfs_client.get("/gfs/spaces")
-    items = (await listing.json())["spaces"]
+    items = listing.json()["spaces"]
     return any(sp["space_id"] == space_id for sp in items)
 
 
@@ -424,9 +425,9 @@ async def test_unpublish_space_unsigned_is_rejected_and_stays_listed(gfs_client)
             "signature": "",
         },
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert await _listed(gfs_client, "sp-unsigned")
-    assert (await gfs_client.get("/gfs/spaces/sp-unsigned")).status == 200
+    assert (await gfs_client.get("/gfs/spaces/sp-unsigned")).status_code == 200
 
 
 async def test_unpublish_space_by_non_owner_403(gfs_client):
@@ -451,7 +452,7 @@ async def test_unpublish_space_by_non_owner_403(gfs_client):
         owning_instance="attacker.home",
     )
     resp = await gfs_client.delete("/gfs/spaces/sp-notmine/unpublish", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert await _listed(gfs_client, "sp-notmine")
 
 
@@ -471,7 +472,7 @@ async def test_unpublish_space_stale_ts_403(gfs_client):
     stale = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
     body = _sign_unpublish("sp-stale", seed=seed, ts=stale)
     resp = await gfs_client.delete("/gfs/spaces/sp-stale/unpublish", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert await _listed(gfs_client, "sp-stale")
 
 
@@ -491,7 +492,7 @@ async def test_unpublish_space_signature_for_other_action_403(gfs_client):
     )
     body = _sign_unpublish("sp-action", seed=seed, action="subscribe")
     resp = await gfs_client.delete("/gfs/spaces/sp-action/unpublish", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert await _listed(gfs_client, "sp-action")
 
 
@@ -504,7 +505,7 @@ async def test_unpublish_space_missing_field_400(gfs_client):
     for missing in ("owning_instance", "ts", "signature"):
         body = {k: v for k, v in full.items() if k != missing}
         resp = await gfs_client.delete("/gfs/spaces/sp-400/unpublish", json=body)
-        assert resp.status == 400, missing
+        assert resp.status_code == 400, missing
 
 
 async def test_unpublish_space_signed_by_owner_withdraws_listing(gfs_client):
@@ -525,10 +526,10 @@ async def test_unpublish_space_signed_by_owner_withdraws_listing(gfs_client):
     )
     body = _sign_unpublish("sp-bye", seed=seed)
     resp = await gfs_client.delete("/gfs/spaces/sp-bye/unpublish", json=body)
-    assert resp.status == 200
-    assert await resp.json() == {"status": "unpublished"}
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "unpublished"}
     assert not await _listed(gfs_client, "sp-bye")
-    assert (await gfs_client.get("/gfs/spaces/sp-bye")).status == 404
+    assert (await gfs_client.get("/gfs/spaces/sp-bye")).status_code == 404
     # Row survives for the audit trail; status is untouched, withdrawn is set.
     sp = await fed_repo.get_space("sp-bye")
     assert sp is not None
@@ -553,7 +554,7 @@ async def test_unpublish_space_post_method_also_works(gfs_client):
     )
     body = _sign_unpublish("sp-bye-2", seed=seed)
     resp = await gfs_client.post("/gfs/spaces/sp-bye-2/unpublish", json=body)
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert not await _listed(gfs_client, "sp-bye-2")
 
 
@@ -566,8 +567,8 @@ async def test_unpublish_space_idempotent_on_missing(gfs_client):
     seed, _pk = await _register_owner(app)
     body = _sign_unpublish("nope", seed=seed)
     resp = await gfs_client.delete("/gfs/spaces/nope/unpublish", json=body)
-    assert resp.status == 200
-    assert await resp.json() == {"status": "unpublished"}
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "unpublished"}
 
 
 _BACK_META = {
@@ -594,22 +595,22 @@ async def test_republish_after_withdrawal_restores_listing(gfs_client):
     publish = _sign_publish_body(meta, seed=seed, ts=_now_iso())
     assert (
         await gfs_client.post("/gfs/spaces/sp-back/publish", json=publish)
-    ).status == 200
+    ).status_code == 200
     assert await _listed(gfs_client, "sp-back")
 
     body = _sign_unpublish("sp-back", seed=seed)
     assert (
         await gfs_client.delete("/gfs/spaces/sp-back/unpublish", json=body)
-    ).status == 200
+    ).status_code == 200
     assert not await _listed(gfs_client, "sp-back")
 
     # Re-publish, freshly signed → visible again (a ban would NOT come back).
     republish = _sign_publish_body(meta, seed=seed, ts=_now_iso())
     assert (
         await gfs_client.post("/gfs/spaces/sp-back/publish", json=republish)
-    ).status == 200
+    ).status_code == 200
     assert await _listed(gfs_client, "sp-back")
-    assert (await gfs_client.get("/gfs/spaces/sp-back")).status == 200
+    assert (await gfs_client.get("/gfs/spaces/sp-back")).status_code == 200
 
 
 async def test_replayed_stale_publish_cannot_undo_withdrawal(gfs_client):
@@ -629,20 +630,20 @@ async def test_replayed_stale_publish_cannot_undo_withdrawal(gfs_client):
             "/gfs/spaces/sp-replay/publish",
             json=_sign_publish_body(meta, seed=seed, ts=_now_iso()),
         )
-    ).status == 200
+    ).status_code == 200
     assert (
         await gfs_client.delete(
             "/gfs/spaces/sp-replay/unpublish",
             json=_sign_unpublish("sp-replay", seed=seed),
         )
-    ).status == 200
+    ).status_code == 200
 
     stale = _now_iso_offset(minutes=-30)
     resp = await gfs_client.post(
         "/gfs/spaces/sp-replay/publish",
         json=_sign_publish_body(meta, seed=seed, ts=stale),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert not await _listed(gfs_client, "sp-replay")
     stored = await fed_repo.get_space("sp-replay")
     assert stored is not None
@@ -665,21 +666,21 @@ async def test_legacy_publish_without_ts_updates_metadata_but_keeps_withdrawn(
             "/gfs/spaces/sp-legacy/publish",
             json=_sign_publish_body(meta, seed=seed),
         )
-    ).status == 200
+    ).status_code == 200
     assert await _listed(gfs_client, "sp-legacy")
     assert (
         await gfs_client.delete(
             "/gfs/spaces/sp-legacy/unpublish",
             json=_sign_unpublish("sp-legacy", seed=seed),
         )
-    ).status == 200
+    ).status_code == 200
 
     renamed = {**meta, "name": "Legacy Renamed"}
     resp = await gfs_client.post(
         "/gfs/spaces/sp-legacy/publish",
         json=_sign_publish_body(renamed, seed=seed),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     stored = await fed_repo.get_space("sp-legacy")
     assert stored is not None
     assert stored.name == "Legacy Renamed"  # metadata still refreshes
@@ -698,7 +699,7 @@ async def test_legacy_publish_without_ts_still_publishes_fresh_space(gfs_client)
             "/gfs/spaces/sp-legacy-new/publish",
             json=_sign_publish_body(meta, seed=seed),
         )
-    ).status == 200
+    ).status_code == 200
     assert await _listed(gfs_client, "sp-legacy-new")
 
 
@@ -713,7 +714,7 @@ async def test_publish_with_naive_ts_is_403(gfs_client):
         "/gfs/spaces/sp-naive/publish",
         json=_sign_publish_body(meta, seed=seed, ts=naive),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_admin_ban_survives_withdrawal_and_republish(gfs_client):
@@ -744,8 +745,8 @@ async def test_admin_ban_survives_withdrawal_and_republish(gfs_client):
     body = _sign_unpublish("sp-banned-3", seed=seed)
     await gfs_client.delete("/gfs/spaces/sp-banned-3/unpublish", json=body)
     resp = await gfs_client.post("/gfs/spaces/sp-banned-3/publish", json=publish)
-    assert resp.status == 200
-    assert (await resp.json())["status"] == "banned"
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "banned"
     assert not await _listed(gfs_client, "sp-banned-3")
     stored = await fed_repo.get_space("sp-banned-3")
     assert stored is not None
@@ -779,7 +780,7 @@ async def test_unpublish_preserves_branding_fields(gfs_client):
     body = _sign_unpublish("sp-brand", seed=seed)
     assert (
         await gfs_client.delete("/gfs/spaces/sp-brand/unpublish", json=body)
-    ).status == 200
+    ).status_code == 200
 
     stored = await fed_repo.get_space("sp-brand")
     assert stored is not None
@@ -789,7 +790,7 @@ async def test_unpublish_preserves_branding_fields(gfs_client):
 
     # And they survive the re-publish round-trip too.
     await gfs_client.post("/gfs/spaces/sp-brand/publish", json=publish)
-    detail = await (await gfs_client.get("/gfs/spaces/sp-brand")).json()
+    detail = (await gfs_client.get("/gfs/spaces/sp-brand")).json()
     assert detail["icon_url"] == "data:image/webp;base64,AAAA"
     assert detail["primary_color"] == "#654321"
 
@@ -829,7 +830,7 @@ async def test_unpublish_preserves_tofu_pinned_identity_key(gfs_client):
     swapped = _sign_publish_body({**base, "identity_public_key": "22" * 32}, seed=seed)
     assert (
         await gfs_client.post("/gfs/spaces/sp-tofu/publish", json=swapped)
-    ).status == 200
+    ).status_code == 200
     stored = await fed_repo.get_space("sp-tofu")
     assert stored is not None
     assert stored.identity_public_key == pinned
@@ -853,8 +854,8 @@ async def test_instance_update_happy_path_200(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/instance", json=body)
-    assert resp.status == 200
-    payload = await resp.json()
+    assert resp.status_code == 200
+    payload = resp.json()
     assert payload == {"status": "ok", "instance_id": "rename.home"}
 
     stored = await app[gfs_fed_repo_key].get_instance("rename.home")
@@ -872,7 +873,7 @@ async def test_instance_update_unknown_instance_403(gfs_client):
         "signature": "AAAA",
     }
     resp = await gfs_client.post("/gfs/instance", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_instance_update_bad_signature_403(gfs_client):
@@ -886,8 +887,8 @@ async def test_instance_update_bad_signature_403(gfs_client):
         seed=other_seed,
     )
     resp = await gfs_client.post("/gfs/instance", json=body)
-    assert resp.status == 403
-    err = await resp.json()
+    assert resp.status_code == 403
+    err = resp.json()
     assert "signature" in err["error"].lower()
 
 
@@ -901,7 +902,7 @@ async def test_instance_update_stale_timestamp_403(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/instance", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_instance_update_overlong_name_422(gfs_client):
@@ -915,7 +916,7 @@ async def test_instance_update_overlong_name_422(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/instance", json=body)
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_instance_update_missing_field_400(gfs_client):
@@ -926,7 +927,7 @@ async def test_instance_update_missing_field_400(gfs_client):
         "/gfs/instance",
         json={"instance_id": "incomplete.home"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_publish_space_caps_about_markdown(gfs_client):
@@ -954,7 +955,7 @@ async def test_publish_space_caps_about_markdown(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-big/publish", json=body)
-    assert resp.status == 200
+    assert resp.status_code == 200
     stored = await app[gfs_fed_repo_key].get_space("sp-big")
     assert stored is not None
     assert len(stored.about_markdown) == MAX_ABOUT_MARKDOWN_CHARS
@@ -987,10 +988,10 @@ async def test_publish_round_trips_join_mode(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-jm-open/publish", json=body)
-    assert resp.status == 200
-    detail = await (await gfs_client.get("/gfs/spaces/sp-jm-open")).json()
+    assert resp.status_code == 200
+    detail = (await gfs_client.get("/gfs/spaces/sp-jm-open")).json()
     assert detail["join_mode"] == "open"
-    listing = await (await gfs_client.get("/gfs/spaces")).json()
+    listing = (await gfs_client.get("/gfs/spaces")).json()
     assert [s["join_mode"] for s in listing["spaces"]] == ["open"]
 
 
@@ -1017,8 +1018,8 @@ async def test_publish_without_join_mode_is_invite_only(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-jm-legacy/publish", json=body)
-    assert resp.status == 200
-    detail = await (await gfs_client.get("/gfs/spaces/sp-jm-legacy")).json()
+    assert resp.status_code == 200
+    detail = (await gfs_client.get("/gfs/spaces/sp-jm-legacy")).json()
     assert detail["join_mode"] == "invite_only"
 
 
@@ -1045,8 +1046,8 @@ async def test_publish_unknown_join_mode_falls_back_to_invite_only(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-jm-weird/publish", json=body)
-    assert resp.status == 200
-    detail = await (await gfs_client.get("/gfs/spaces/sp-jm-weird")).json()
+    assert resp.status_code == 200
+    detail = (await gfs_client.get("/gfs/spaces/sp-jm-weird")).json()
     assert detail["join_mode"] == "invite_only"
 
 
@@ -1075,7 +1076,7 @@ async def test_publish_join_mode_is_covered_by_the_signature(gfs_client):
     )
     body["join_mode"] = "open"
     resp = await gfs_client.post("/gfs/spaces/sp-jm-tamper/publish", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 # ── allow_subscribers on the publish body / directory row ────────────────
@@ -1108,11 +1109,11 @@ async def test_publish_round_trips_allow_subscribers(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-readable/publish", json=body)
-    assert resp.status == 200
-    detail = await (await gfs_client.get("/gfs/spaces/sp-readable")).json()
+    assert resp.status_code == 200
+    detail = (await gfs_client.get("/gfs/spaces/sp-readable")).json()
     assert detail["allow_subscribers"] is True
     assert detail["join_mode"] == "invite_only"
-    listing = await (await gfs_client.get("/gfs/spaces")).json()
+    listing = (await gfs_client.get("/gfs/spaces")).json()
     assert [s["allow_subscribers"] for s in listing["spaces"]] == [True]
 
 
@@ -1140,8 +1141,8 @@ async def test_publish_without_allow_subscribers_is_not_readable(gfs_client):
         seed=seed,
     )
     resp = await gfs_client.post("/gfs/spaces/sp-rd-legacy/publish", json=body)
-    assert resp.status == 200
-    detail = await (await gfs_client.get("/gfs/spaces/sp-rd-legacy")).json()
+    assert resp.status_code == 200
+    detail = (await gfs_client.get("/gfs/spaces/sp-rd-legacy")).json()
     # Open to JOIN, but nothing to read — the two dials really are separate.
     assert detail["join_mode"] == "open"
     assert detail["allow_subscribers"] is False
@@ -1173,7 +1174,7 @@ async def test_publish_allow_subscribers_is_covered_by_the_signature(gfs_client)
     )
     body["allow_subscribers"] = True
     resp = await gfs_client.post("/gfs/spaces/sp-rd-tamper/publish", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 def _big_cover_body(space_id: str, *, cover_url: str, icon_url: str = "") -> dict:
@@ -1205,8 +1206,8 @@ async def test_publish_space_with_a_large_cover_is_not_rejected_as_too_large(
     """A publish carrying a maximal cover + icon must be READ, not bounced.
 
     The publish embeds the space's cover + icon as base64 ``data:`` URIs; a
-    1200px WebP cover can base64 to over a megabyte. aiohttp's default 1 MiB
-    ``client_max_size`` rejected that with "400 Invalid JSON body: Content
+    1200px WebP cover can base64 to over a megabyte. A default 1 MiB
+    body cap rejected that with "400 Invalid JSON body: Content
     Too Large" before the handler ran, so a space with a cover simply could
     not be published. The route now reads under its own
     ``SPACE_PUBLISH_MAX_BODY_BYTES``; a body with BOTH images at the shared
@@ -1217,11 +1218,11 @@ async def test_publish_space_with_a_large_cover_is_not_rejected_as_too_large(
     body = _sign_publish_body(
         _big_cover_body("sp-big", cover_url=cover, icon_url=icon), seed=seed
     )
-    assert len(json.dumps(body)) > 1024 * 1024  # past aiohttp's default
+    assert len(json.dumps(body)) > 1024 * 1024  # past a 1 MiB default
     resp = await gfs_client.post("/gfs/spaces/sp-big/publish", json=body)
     # The whole point: it is READ and accepted, not 400 "Content Too Large".
-    assert resp.status == 200, await resp.text()
-    assert (await resp.json())["status"] == "active"
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "active"
     stored = await gfs_client.server.app[gfs_fed_repo_key].get_space("sp-big")
     assert stored.cover_url == cover
     assert stored.icon_url == icon
@@ -1237,7 +1238,7 @@ async def test_publish_space_drops_an_image_over_the_shared_bound(gfs_client):
         _big_cover_body("sp-over", cover_url=_max_image_uri() + "A"), seed=seed
     )
     resp = await gfs_client.post("/gfs/spaces/sp-over/publish", json=body)
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     stored = await gfs_client.server.app[gfs_fed_repo_key].get_space("sp-over")
     assert stored is not None
     assert stored.cover_url == ""
@@ -1252,10 +1253,10 @@ async def test_publish_space_body_over_the_route_cap_is_413(gfs_client):
     oversized = b'{"pad":"' + b"A" * SPACE_PUBLISH_MAX_BODY_BYTES + b'"}'
     resp = await gfs_client.post(
         "/gfs/spaces/sp-huge/publish",
-        data=oversized,
+        content=oversized,
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
     async def _chunks():
         for off in range(0, len(oversized), 256 * 1024):
@@ -1263,25 +1264,34 @@ async def test_publish_space_body_over_the_route_cap_is_413(gfs_client):
 
     resp = await gfs_client.post(
         "/gfs/spaces/sp-huge/publish",
-        data=_chunks(),
+        content=_chunks(),
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 async def test_publish_space_non_object_body_is_400(gfs_client):
     resp = await gfs_client.post("/gfs/spaces/sp-x/publish", json=["not", "a", "dict"])
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_other_gfs_routes_keep_the_default_body_limit(gfs_client):
     """The larger ceiling is scoped to the publish route: every other GFS
     route (here the unauthenticated ``/gfs/register``) still refuses a body
-    past aiohttp's 1 MiB default rather than buffering it."""
+    past the server's 1 MiB default rather than buffering it."""
     big = {"instance_id": "x", "pad": "A" * (2 * 1024 * 1024)}
     resp = await gfs_client.post("/gfs/register", json=big)
-    assert resp.status in (400, 413)
-    assert "Too Large" in await resp.text()
+    assert resp.status_code == 413
+
+
+async def test_a_refused_body_still_carries_the_security_headers(gfs_client):
+    """The server answers an oversized body itself, before any middleware
+    runs: the security headers must still be on that answer."""
+    big = {"instance_id": "x", "pad": "A" * (2 * 1024 * 1024)}
+    resp = await gfs_client.post("/gfs/register", json=big)
+    assert resp.status_code == 413
+    for name, value in SECURITY_HEADERS.items():
+        assert resp.headers.get(name) == value, name
 
 
 def test_space_publish_cap_fits_two_maximal_images_and_metadata():
@@ -1341,7 +1351,7 @@ async def test_publish_route_repins_and_detail_serves_only_key_and_seq(
     )
     assert (
         await gfs_client.post("/gfs/spaces/sp-rot/publish", json=first)
-    ).status == 200
+    ).status_code == 200
     cert = sign_authority_cert(
         space_id="sp-rot",
         owner_instance_id=owner_id,
@@ -1357,8 +1367,8 @@ async def test_publish_route_repins_and_detail_serves_only_key_and_seq(
     )
     assert (
         await gfs_client.post("/gfs/spaces/sp-rot/publish", json=second)
-    ).status == 200
-    body = await (await gfs_client.get("/gfs/spaces/sp-rot")).json()
+    ).status_code == 200
+    body = (await gfs_client.get("/gfs/spaces/sp-rot")).json()
     assert body["identity_public_key"] == k2.public_key.hex()
     # The GFS's own +1-per-re-pin counter, never the owner's (wall-clock)
     # epoch: followers order pins without learning WHEN a revocation was.
@@ -1370,7 +1380,7 @@ async def test_publish_route_repins_and_detail_serves_only_key_and_seq(
     blob = json.dumps(body)
     assert owner.public_key.hex() not in blob
     assert cert["issued_at"] not in blob
-    listing = await (await gfs_client.get("/gfs/spaces")).json()
+    listing = (await gfs_client.get("/gfs/spaces")).json()
     assert [s["authority_rotation_seq"] for s in listing["spaces"]] == [1]
     assert all("authority_cert" not in s for s in listing["spaces"])
     stored = await fed_repo.get_space("sp-rot")
@@ -1391,7 +1401,7 @@ async def test_publish_route_rejects_a_non_object_cert(gfs_client):
         ts=_now_iso(),
     )
     resp = await gfs_client.post("/gfs/spaces/sp-x/publish", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_a_re_publish_keeps_an_accepted_space_active(gfs_client):
@@ -1421,8 +1431,8 @@ async def test_a_re_publish_keeps_an_accepted_space_active(gfs_client):
             seed=seed,
         )
         resp = await gfs_client.post("/gfs/spaces/sp-acc/publish", json=body)
-        assert resp.status == 200
-        return (await resp.json())["status"]
+        assert resp.status_code == 200
+        return resp.json()["status"]
 
     assert await publish("First") == "pending"
     assert await publish("Still pending") == "pending"
@@ -1483,7 +1493,7 @@ async def test_publish_answers_with_the_key_this_gfs_pins(gfs_client):
         ts=_now_iso(),
     )
     resp = await gfs_client.post("/gfs/spaces/sp-pin/publish", json=first)
-    assert await resp.json() == {
+    assert resp.json() == {
         "status": "active",
         "space_id": "sp-pin",
         "identity_public_key": k1.public_key.hex(),
@@ -1494,7 +1504,7 @@ async def test_publish_answers_with_the_key_this_gfs_pins(gfs_client):
         ts=_now_iso(),
     )
     resp = await gfs_client.post("/gfs/spaces/sp-pin/publish", json=swap)
-    assert (await resp.json())["identity_public_key"] == k1.public_key.hex()
+    assert resp.json()["identity_public_key"] == k1.public_key.hex()
 
 
 async def test_publish_without_a_key_answers_an_empty_pin(gfs_client):
@@ -1505,12 +1515,12 @@ async def test_publish_without_a_key_answers_an_empty_pin(gfs_client):
         ts=_now_iso(),
     )
     resp = await gfs_client.post("/gfs/spaces/sp-nk/publish", json=body)
-    assert (await resp.json())["identity_public_key"] == ""
+    assert resp.json()["identity_public_key"] == ""
 
 
 async def _gfs_key(gfs_client) -> str:
     """The identity key this GFS serves — what a household pins and binds."""
-    return (await (await gfs_client.get("/gfs/info")).json())["public_key"]
+    return ((await gfs_client.get("/gfs/info")).json())["public_key"]
 
 
 @pytest.mark.security
@@ -1523,7 +1533,7 @@ async def test_unpublish_route_takes_the_addressed_server(gfs_client):
     )
     assert (
         await gfs_client.post("/gfs/spaces/sp-ua/publish", json=first)
-    ).status == 200
+    ).status_code == 200
     fed_repo = gfs_client.server.app[gfs_fed_repo_key]
     for key, status, withdrawn in (
         ("6b" * 32, 403, False),
@@ -1548,7 +1558,7 @@ async def test_unpublish_route_takes_the_addressed_server(gfs_client):
             "signature": b64url_encode(sign_ed25519(seed, canonical)),
         }
         resp = await gfs_client.post("/gfs/spaces/sp-ua/unpublish", json=body)
-        assert resp.status == status
+        assert resp.status_code == status
         assert (await fed_repo.get_space("sp-ua")).withdrawn is withdrawn
 
 
@@ -1566,7 +1576,7 @@ async def test_withdrawn_publish_route_repins_a_withdrawn_listing(gfs_client):
     )
     assert (
         await gfs_client.post("/gfs/spaces/sp-wd/publish", json=first)
-    ).status == 200
+    ).status_code == 200
     await fed_repo.set_space_withdrawn("sp-wd", True)
     cert = sign_authority_cert(
         space_id="sp-wd",
@@ -1587,7 +1597,7 @@ async def test_withdrawn_publish_route_repins_a_withdrawn_listing(gfs_client):
         ts=_now_iso(),
     )
     resp = await gfs_client.post("/gfs/spaces/sp-wd/publish", json=repin)
-    assert resp.status == 200
+    assert resp.status_code == 200
     # The same body minus the addressee, or for another server: refused.
     for other in ({}, {"gfs_key": "6b" * 32}):
         bad = _sign_publish_body(
@@ -1601,8 +1611,8 @@ async def test_withdrawn_publish_route_repins_a_withdrawn_listing(gfs_client):
             ts=_now_iso(),
         )
         refused = await gfs_client.post("/gfs/spaces/sp-wd/publish", json=bad)
-        assert refused.status == 403
-    assert await resp.json() == {
+        assert refused.status_code == 403
+    assert resp.json() == {
         "status": "active",
         "space_id": "sp-wd",
         "identity_public_key": k2.public_key.hex(),
@@ -1627,15 +1637,15 @@ async def test_withdrawn_publish_route_unknown_space_is_404(gfs_client):
         ts=_now_iso(),
     )
     resp = await gfs_client.post("/gfs/spaces/sp-gone/publish", json=body)
-    assert resp.status == 404
-    assert await resp.json() == {"error": "not listed"}
+    assert resp.status_code == 404
+    assert resp.json() == {"error": "not listed"}
     fed_repo = gfs_client.server.app[gfs_fed_repo_key]
     assert await fed_repo.get_space("sp-gone") is None
     # An unsigned caller gets the same 403 as for any space — never the 404.
     resp = await gfs_client.post(
         "/gfs/spaces/sp-gone/publish", json={**body, "signature": "AAAA"}
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 @pytest.mark.parametrize("value", [False, "yes", 1, None])
@@ -1652,6 +1662,6 @@ async def test_withdrawn_publish_route_rejects_anything_but_true(gfs_client, val
         ts=_now_iso(),
     )
     resp = await gfs_client.post("/gfs/spaces/sp-bad/publish", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
     fed_repo = gfs_client.server.app[gfs_fed_repo_key]
     assert await fed_repo.get_space("sp-bad") is None

@@ -29,8 +29,9 @@ import io
 
 import av
 import pytest
-from aiohttp import web
+from wirehawk import web
 
+from socialhome.http_client import new_client
 from socialhome.platform.ha.client import HaClient
 from socialhome.platform.ha.providers import HaSTTProvider
 from socialhome.services.audio_transcription_service import (
@@ -44,7 +45,7 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
-async def ha_stt_server(aiohttp_server):
+async def ha_stt_server(wirehawk_async_server):
     """Minimal HA fake — only the STT POST is implemented.
 
     Captures the request shape so the test can assert the wire
@@ -69,16 +70,14 @@ async def ha_stt_server(aiohttp_server):
         return web.json_response({"result": "success", "text": "hello from ha"})
 
     app = web.Application()
-    app.router.add_post(r"/api/stt/{entity_id}", stt)
-    server = await aiohttp_server(app)
+    app.add_route("POST", r"/api/stt/{entity_id}", stt)
+    server = await wirehawk_async_server(app)
     return server, captured
 
 
 @pytest.fixture
 async def http_session():
-    import aiohttp
-
-    async with aiohttp.ClientSession() as s:
+    async with new_client() as s:
         yield s
 
 
@@ -147,7 +146,7 @@ async def test_voice_note_round_trips_via_ha_stt(http_session, ha_stt_server):
     server, captured = ha_stt_server
     ha_client = HaClient(
         http_session,
-        str(server.make_url("")).rstrip("/"),
+        server.base_url,
         "ha-test-token",
     )
     adapter = _PlatformShim(HaSTTProvider(_AdapterShim(ha_client, "stt.whisper")))
@@ -185,7 +184,7 @@ async def test_voice_note_passes_bearer_token_to_ha(http_session, ha_stt_server)
     server, captured = ha_stt_server
     ha_client = HaClient(
         http_session,
-        str(server.make_url("")).rstrip("/"),
+        server.base_url,
         "ha-test-token",
     )
     adapter = _PlatformShim(HaSTTProvider(_AdapterShim(ha_client, "stt.whisper")))
@@ -202,7 +201,7 @@ async def test_voice_note_returns_none_when_entity_id_missing(
     server, captured = ha_stt_server
     ha_client = HaClient(
         http_session,
-        str(server.make_url("")).rstrip("/"),
+        server.base_url,
         "ha-test-token",
     )
     adapter = _PlatformShim(HaSTTProvider(_AdapterShim(ha_client, "")))
@@ -213,7 +212,7 @@ async def test_voice_note_returns_none_when_entity_id_missing(
 
 
 async def test_voice_note_returns_none_when_ha_returns_error_payload(
-    http_session, aiohttp_server
+    http_session, wirehawk_async_server
 ):
     """HA returns ``{"result":"failure"}`` → no transcript surfaced."""
     captured: dict = {"requests": []}
@@ -224,11 +223,11 @@ async def test_voice_note_returns_none_when_ha_returns_error_payload(
         return web.json_response({"result": "failure", "text": ""})
 
     app = web.Application()
-    app.router.add_post(r"/api/stt/{entity_id}", stt)
-    server = await aiohttp_server(app)
+    app.add_route("POST", r"/api/stt/{entity_id}", stt)
+    server = await wirehawk_async_server(app)
     ha_client = HaClient(
         http_session,
-        str(server.make_url("")).rstrip("/"),
+        server.base_url,
         "ha-test-token",
     )
     adapter = _PlatformShim(HaSTTProvider(_AdapterShim(ha_client, "stt.whisper")))
@@ -239,18 +238,20 @@ async def test_voice_note_returns_none_when_ha_returns_error_payload(
     assert len(captured["requests"]) == 1  # the call was made, just no text
 
 
-async def test_voice_note_returns_none_when_ha_500s(http_session, aiohttp_server):
+async def test_voice_note_returns_none_when_ha_500s(
+    http_session, wirehawk_async_server
+):
     """HA blowing up → swallowed; the audio bubble still plays."""
 
     async def stt(request: web.Request) -> web.Response:
         return web.json_response({"error": "internal"}, status=500)
 
     app = web.Application()
-    app.router.add_post(r"/api/stt/{entity_id}", stt)
-    server = await aiohttp_server(app)
+    app.add_route("POST", r"/api/stt/{entity_id}", stt)
+    server = await wirehawk_async_server(app)
     ha_client = HaClient(
         http_session,
-        str(server.make_url("")).rstrip("/"),
+        server.base_url,
         "ha-test-token",
     )
     adapter = _PlatformShim(HaSTTProvider(_AdapterShim(ha_client, "stt.whisper")))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from socialhome.domain.household_dashboard import DEFAULT_DASHBOARD_PORT
+from socialhome.http_client import new_client
 from socialhome.platform.adapter import Capability, DashboardHostPort
 from socialhome.platform.ha.displays import HaDisplayDirectory
 from socialhome.platform.ha.zones import HaZoneSource
@@ -588,8 +589,7 @@ async def test_on_startup_releases_the_ice_gate_after_the_first_attempt(
     federation send stalls for the full ICE-prime timeout."""
     import asyncio
 
-    import aiohttp
-    from aiohttp import web
+    from wirehawk import web
 
     from socialhome.app_keys import (
         db_key,
@@ -614,7 +614,7 @@ async def test_on_startup_releases_the_ice_gate_after_the_first_attempt(
 
     db = AsyncDatabase(str(tmp_path / "t.db"))
     await db.startup()
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         app = web.Application()
         app[db_key] = db
         app[instance_config_repo_key] = SqliteInstanceConfigRepo(db)

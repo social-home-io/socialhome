@@ -17,7 +17,7 @@ async def _space_with_profile(client) -> str:
     r = await client.post(
         "/api/spaces", json={"name": "Garden"}, headers=_auth(client._tok)
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await client.app[space_author_profile_repo_key].upsert_if_newer(
         SpaceAuthorProfile(
             space_id=sid,
@@ -37,8 +37,8 @@ async def _space_with_profile(client) -> str:
 async def test_a_reader_gets_the_authors_with_a_signed_picture(client):
     sid = await _space_with_profile(client)
     r = await client.get(f"/api/spaces/{sid}/authors", headers=_auth(client._tok))
-    assert r.status == 200
-    [row] = await r.json()
+    assert r.status_code == 200
+    [row] = r.json()
     assert row["user_id"] == "u-noor"
     assert (row["display_name"], row["bio"]) == ("Noor Haddad", "Beekeeper.")
     assert row["picture_url"].startswith(
@@ -47,8 +47,8 @@ async def test_a_reader_gets_the_authors_with_a_signed_picture(client):
     assert "sig=" in row["picture_url"]
     # The signed URL loads with no bearer (an ``<img src>``).
     pic = await client.get("/" + row["picture_url"])
-    assert pic.status == 200
-    assert await pic.read() == PIC
+    assert pic.status_code == 200
+    assert pic.content == PIC
     assert pic.headers["Content-Type"] == "image/webp"
 
 
@@ -62,7 +62,7 @@ async def test_someone_who_cannot_read_the_space_gets_nothing(client):
         ("t-eve", "u-eve", "t", sha256_token_hash("eve-tok")),
     )
     r = await client.get(f"/api/spaces/{sid}/authors", headers=_auth("eve-tok"))
-    assert r.status in (403, 404)
+    assert r.status_code in (403, 404)
 
 
 async def test_no_picture_is_a_404(client):
@@ -70,7 +70,7 @@ async def test_no_picture_is_a_404(client):
     r = await client.get(
         f"/api/spaces/{sid}/authors/u-nobody/picture", headers=_auth(client._tok)
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_across_a_guardian_block_the_name_only(client):
@@ -87,13 +87,13 @@ async def test_across_a_guardian_block_the_name_only(client):
         (client._uid, "u-noor", client._uid),
     )
     r = await client.get(f"/api/spaces/{sid}/authors", headers=_auth(client._tok))
-    [row] = await r.json()
+    [row] = r.json()
     assert row["display_name"] == "Noor Haddad"
     assert (row["bio"], row["picture_url"]) == (None, None)
     pic = await client.get(
         f"/api/spaces/{sid}/authors/u-noor/picture", headers=_auth(client._tok)
     )
-    assert pic.status == 404
+    assert pic.status_code == 404
 
 
 async def _seed_user(client, username: str, user_id: str, token: str) -> None:
@@ -119,7 +119,7 @@ async def test_a_non_reader_never_gets_an_author_picture(client):
         f"/api/spaces/{sid}/authors/u-noor/picture",
     ):
         r = await client.get(path, headers=_auth("eve-tok"))
-        assert r.status == 403, path
+        assert r.status_code == 403, path
 
 
 async def test_a_household_admin_without_a_seat_gets_no_author_picture(client):
@@ -130,8 +130,8 @@ async def test_a_household_admin_without_a_seat_gets_no_author_picture(client):
     r = await client.post(
         "/api/spaces", json={"name": "Eve's"}, headers=_auth("eve-tok")
     )
-    assert r.status in (200, 201)
-    sid = (await r.json())["id"]
+    assert r.status_code in (200, 201)
+    sid = r.json()["id"]
     await client.app[space_author_profile_repo_key].upsert_if_newer(
         SpaceAuthorProfile(
             space_id=sid,
@@ -149,7 +149,7 @@ async def test_a_household_admin_without_a_seat_gets_no_author_picture(client):
     pic = await client.get(
         f"/api/spaces/{sid}/authors/u-noor/picture", headers=_auth(client._tok)
     )
-    assert (authors.status, pic.status) == (403, 403)
+    assert (authors.status_code, pic.status_code) == (403, 403)
 
 
 async def test_a_protected_child_taken_out_of_the_space_gets_no_picture(client):
@@ -168,18 +168,18 @@ async def test_a_protected_child_taken_out_of_the_space_gets_no_picture(client):
     )
     path = f"/api/spaces/{sid}/authors/u-noor/picture"
     before = await client.get(path, headers=_auth("kid-tok"))
-    assert before.status == 200
+    assert before.status_code == 200
     r = await client.post(
         f"/api/cp/users/u-kid/guardians/{client._uid}", headers=_auth(client._tok)
     )
-    assert r.status == 204, await r.text()
+    assert r.status_code == 204, r.text
     r = await client.post(
         f"/api/cp/minors/u-kid/spaces/{sid}/kick", headers=_auth(client._tok)
     )
-    assert r.status == 200, await r.text()
-    assert (await r.json())["removed"] is True
+    assert r.status_code == 200, r.text
+    assert r.json()["removed"] is True
     after = await client.get(path, headers=_auth("kid-tok"))
-    assert after.status == 403
+    assert after.status_code == 403
 
 
 async def test_a_signed_picture_url_still_loads_without_a_bearer(client):
@@ -188,8 +188,8 @@ async def test_a_signed_picture_url_still_loads_without_a_bearer(client):
     only with a valid signature."""
     sid = await _space_with_profile(client)
     r = await client.get(f"/api/spaces/{sid}/authors", headers=_auth(client._tok))
-    [row] = await r.json()
+    [row] = r.json()
     pic = await client.get("/" + row["picture_url"])
-    assert pic.status == 200
+    assert pic.status_code == 200
     tampered = await client.get("/" + row["picture_url"].replace("sig=", "sig=0"))
-    assert tampered.status == 401
+    assert tampered.status_code == 401

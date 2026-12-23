@@ -17,7 +17,7 @@ hide the tab.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     config_key,
@@ -96,12 +96,7 @@ class HaUserProvisionView(BaseView):
         if ext is None:
             return error_response(404, "NOT_FOUND", f"HA user {username!r} not found")
 
-        body: dict = {}
-        if self.request.can_read_body:
-            try:
-                body = await self.request.json()
-            except ValueError:
-                body = {}
+        body = await self.optional_body()
         password = str(body.get("password") or "")
 
         if config.mode == "ha":

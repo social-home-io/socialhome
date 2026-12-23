@@ -13,7 +13,7 @@ HOME_LOCATION_FROM_PLATFORM``. :class:`HomeLocationService` holds the rules.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import home_location_service_key
 from ..domain.home_location import HomeLocation
@@ -46,8 +46,6 @@ class AdminHomeLocationView(BaseView):
         if (denied := self._forbidden()) is not None:
             return denied
         body = await self.body()
-        if not isinstance(body, dict):
-            body = {}  # → 422 INVALID_HOME_LOCATION, like a missing field
         home = await self.svc(home_location_service_key).set(
             body.get("latitude"), body.get("longitude")
         )

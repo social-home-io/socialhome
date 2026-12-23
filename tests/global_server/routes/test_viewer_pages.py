@@ -16,7 +16,6 @@ from dataclasses import replace
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
 from socialhome.global_server.app_keys import (
@@ -36,6 +35,7 @@ from socialhome.global_server.routes.viewer_pages import (
 )
 from socialhome.global_server.server import create_gfs_app
 from socialhome.pinned_viewer import load_pinned_viewer
+from tests.http_harness import AsyncTestClient
 
 from ..conftest import assert_strict_public_page
 
@@ -58,8 +58,8 @@ def _config(tmp_dir, **kw) -> GfsConfig:
 
 async def _client(tmp_dir, **kw):
     app = create_gfs_app(_config(tmp_dir, **kw))
-    tc = TestClient(TestServer(app))
-    await tc.start_server()
+    tc = AsyncTestClient(app)
+    await tc.start()
     tc._app = app  # type: ignore[attr-defined]
     return tc
 
@@ -165,7 +165,7 @@ _REFRESH_RE = re.compile(r'<meta http-equiv="refresh" content="0;url=([^"]+)">')
 
 async def _handoff_target(resp) -> str:
     """The viewer URL the hand-off page refreshes to (HTML-unescaped)."""
-    match = _REFRESH_RE.search(await resp.text())
+    match = _REFRESH_RE.search(resp.text)
     assert match, "hand-off page without a refresh"
     return html.unescape(match.group(1))
 
@@ -184,8 +184,8 @@ async def _handoff_target(resp) -> str:
 async def test_a_public_page_hands_off_to_the_pinned_viewer(
     client, path, view, key, value
 ):
-    resp = await client.get(path, allow_redirects=False)
-    assert resp.status == 200
+    resp = await client.get(path, follow_redirects=False)
+    assert resp.status_code == 200
     assert "Location" not in resp.headers
     assert resp.headers["Cache-Control"] == "no-store"
     assert resp.headers["Referrer-Policy"] == "no-referrer"
@@ -198,10 +198,10 @@ async def test_a_public_page_hands_off_to_the_pinned_viewer(
 
 
 async def test_the_handoff_names_no_token_outside_the_fragment(client):
-    resp = await client.get("/join/tok_abc-123", allow_redirects=False)
+    resp = await client.get("/join/tok_abc-123", follow_redirects=False)
     page, _ = _fragment(await _handoff_target(resp))
     assert "tok_abc-123" not in page
-    text = await resp.text()
+    text = resp.text
     # The token appears only inside the viewer link (refresh + plain link).
     assert text.count("tok_abc-123") == 2
 
@@ -213,10 +213,10 @@ async def test_every_invite_token_gets_the_same_handoff(client):
     live = await _invite(client._app, token="tok_live_0001")
     texts = []
     for token in (live, "tok_none_0001"):
-        resp = await client.get(f"/join/{token}", allow_redirects=False)
-        assert resp.status == 200
+        resp = await client.get(f"/join/{token}", follow_redirects=False)
+        assert resp.status_code == 200
         assert _fragment(await _handoff_target(resp))[1]["t"] == token
-        texts.append((await resp.text()).replace(token, "TOKEN"))
+        texts.append((resp.text).replace(token, "TOKEN"))
     assert texts[0] == texts[1]
     # Generic tags only: nothing about the space the invite is for.
     assert "Garden Club" not in texts[0]
@@ -226,8 +226,8 @@ async def test_every_invite_token_gets_the_same_handoff(client):
 async def test_the_space_handoff_carries_its_preview(client):
     await _space(client._app)
     await client._app[gfs_admin_repo_key].set_config("server_name", "Bern GFS")
-    resp = await client.get("/spaces/sp-garden", allow_redirects=False)
-    text = await resp.text()
+    resp = await client.get("/spaces/sp-garden", follow_redirects=False)
+    text = resp.text
     assert '<meta property="og:title" content="Garden Club">' in text
     assert '<meta property="og:description" content="Tomatoes and swaps">' in text
     assert '<meta property="og:site_name" content="Bern GFS">' in text
@@ -238,9 +238,9 @@ async def test_the_space_handoff_carries_its_preview(client):
     assert url.startswith(f"{_GFS}/gfs/pages/spaces/sp-garden/image?v=")
     # The image URL is one this GFS serves anonymously.
     img = await client.get(urlsplit(url).path + "?" + urlsplit(url).query)
-    assert img.status == 200
+    assert img.status_code == 200
     assert img.headers["Content-Type"] == "image/png"
-    assert await img.read() == base64.b64decode(_PNG.split(",", 1)[1])
+    assert img.content == base64.b64decode(_PNG.split(",", 1)[1])
 
 
 async def test_the_space_handoff_escapes_owner_text(client):
@@ -250,8 +250,8 @@ async def test_the_space_handoff_escapes_owner_text(client):
         description="a & b <i>",
         cover_url="https://tracker.example.com/c.png",
     )
-    resp = await client.get("/spaces/sp-garden", allow_redirects=False)
-    text = await resp.text()
+    resp = await client.get("/spaces/sp-garden", follow_redirects=False)
+    text = resp.text
     assert "<script" not in text
     assert "&quot;&gt;&lt;script&gt;" in text
     assert "a &amp; b &lt;i&gt;" in text
@@ -262,25 +262,25 @@ async def test_the_space_handoff_escapes_owner_text(client):
 
 async def test_an_unlisted_space_hands_off_with_generic_tags(client):
     await _space(client._app, status="pending")
-    resp = await client.get("/spaces/sp-garden", allow_redirects=False)
-    assert resp.status == 200
-    text = await resp.text()
+    resp = await client.get("/spaces/sp-garden", follow_redirects=False)
+    assert resp.status_code == 200
+    text = resp.text
     assert "Garden Club" not in text
     assert "og:image" not in text
     img = await client.get("/gfs/pages/spaces/sp-garden/image")
-    assert img.status == 404
+    assert img.status_code == 404
 
 
 async def test_a_broken_stored_image_is_a_404_not_a_crash(client):
     await _space(client._app, cover_url="data:image/png;base64,iVBORw0KGgo")
     img = await client.get("/gfs/pages/spaces/sp-garden/image")
-    assert img.status == 404
+    assert img.status_code == 404
 
 
 async def test_the_person_handoff_carries_name_bio_and_picture(client):
     await _person(client._app)
-    resp = await client.get("/moments/u-noor", allow_redirects=False)
-    text = await resp.text()
+    resp = await client.get("/moments/u-noor", follow_redirects=False)
+    text = resp.text
     assert '<meta property="og:title" content="Noor Haddad">' in text
     assert "Beekeeper on a rooftop." in text
     assert '<meta property="og:type" content="profile">' in text
@@ -294,9 +294,9 @@ async def test_the_person_handoff_carries_name_bio_and_picture(client):
 async def test_an_inactive_person_shows_nothing_of_theirs(client):
     await _person(client._app)
     await client._app[gfs_moment_public_registry_key].deregister_user("u-noor")
-    resp = await client.get("/moments/u-noor", allow_redirects=False)
-    assert resp.status == 200
-    text = await resp.text()
+    resp = await client.get("/moments/u-noor", follow_redirects=False)
+    assert resp.status_code == 200
+    text = resp.text
     assert "Noor" not in text
     assert "Beekeeper" not in text
     assert "og:image" not in text
@@ -316,10 +316,10 @@ async def test_an_inactive_person_shows_nothing_of_theirs(client):
 async def test_an_id_the_viewer_would_refuse_renders_here_instead(client, path):
     """Never an open redirect: an id outside the viewer's alphabet is not
     forwarded at all — the page renders (or 404s) on this server."""
-    resp = await client.get(path, allow_redirects=False)
-    assert resp.status in (200, 404)
+    resp = await client.get(path, follow_redirects=False)
+    assert resp.status_code in (200, 404)
     assert "Location" not in resp.headers
-    assert "http-equiv" not in await resp.text()
+    assert "http-equiv" not in resp.text
 
 
 @pytest.mark.security
@@ -327,7 +327,7 @@ async def test_the_handoff_target_never_comes_from_the_request(client):
     resp = await client.get(
         "/spaces/sp-garden",
         headers={"Host": "evil.example", "X-Forwarded-Host": "evil.example"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
     location = await _handoff_target(resp)
     assert urlsplit(location).netloc == "viewer.example.org"
@@ -347,16 +347,16 @@ async def test_without_a_usable_viewer_the_pages_render_here(tmp_dir, kw):
     tc = await _client(tmp_dir, **kw)
     try:
         await _space(tc._app)
-        resp = await tc.get("/spaces/sp-garden", allow_redirects=False)
-        assert resp.status == 200
-        assert "Garden Club" in await resp.text()
+        resp = await tc.get("/spaces/sp-garden", follow_redirects=False)
+        assert resp.status_code == 200
+        assert "Garden Club" in resp.text
     finally:
         await tc.close()
 
 
 async def test_the_landing_always_renders_here(client):
-    resp = await client.get("/", allow_redirects=False)
-    assert resp.status == 200
+    resp = await client.get("/", follow_redirects=False)
+    assert resp.status_code == 200
 
 
 async def test_the_fallback_pages_still_render(ssr_client):
@@ -369,13 +369,13 @@ async def test_the_fallback_pages_still_render(ssr_client):
         (f"/join/{token}", "socialhome://invite#eyJ0IjoxfQ"),
         ("/moments/u-noor", "Noor Haddad"),
     ):
-        resp = await ssr_client.get(path, allow_redirects=False)
-        assert resp.status == 200, path
-        text = await resp.text()
+        resp = await ssr_client.get(path, follow_redirects=False)
+        assert resp.status_code == 200, path
+        text = resp.text
         assert needle in text
         assert_strict_public_page(resp, text)
-    resp = await ssr_client.get("/join/nope", allow_redirects=False)
-    assert resp.status == 404
+    resp = await ssr_client.get("/join/nope", follow_redirects=False)
+    assert resp.status_code == 404
 
 
 # ─── Space page JSON ──────────────────────────────────────────────────────
@@ -385,10 +385,10 @@ async def test_space_page_json_carries_what_the_page_shows(client):
     await _space(client._app)
     await client._app[gfs_admin_repo_key].set_config("server_name", "Bern GFS")
     resp = await client.get("/gfs/pages/spaces/sp-garden")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert resp.headers["Access-Control-Allow-Origin"] == "*"
     assert "Access-Control-Allow-Credentials" not in resp.headers
-    body = await resp.json()
+    body = resp.json()
     assert body == {
         "server_name": "Bern GFS",
         "space": {
@@ -412,7 +412,7 @@ async def test_space_page_json_carries_what_the_page_shows(client):
 
 async def test_space_page_json_bounds_the_about_text(client):
     await _space(client._app, about_markdown="x" * 10_000, category="nonsense")
-    body = await (await client.get("/gfs/pages/spaces/sp-garden")).json()
+    body = (await client.get("/gfs/pages/spaces/sp-garden")).json()
     assert len(body["space"]["about_markdown"]) == 4000
     assert body["space"]["category"] == "general"
 
@@ -423,9 +423,9 @@ async def test_space_page_json_bounds_the_about_text(client):
 async def test_space_page_json_is_one_404_for_anything_unlisted(client, kw):
     await _space(client._app, **kw)
     resp = await client.get("/gfs/pages/spaces/sp-garden")
-    assert resp.status == 404
+    assert resp.status_code == 404
     assert resp.headers["Access-Control-Allow-Origin"] == "*"
-    assert await resp.json() == {"server_name": "My Global Server"}
+    assert resp.json() == {"server_name": "My Global Server"}
 
 
 # ─── Invite JSON ──────────────────────────────────────────────────────────
@@ -435,10 +435,10 @@ async def test_invite_json_hands_over_the_code_and_its_qr(client):
     await _space(client._app, icon_url=_PNG)
     token = await _invite(client._app)
     resp = await client.post("/gfs/pages/invite", json={"token": token})
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert resp.headers["Cache-Control"] == "no-store"
     assert resp.headers["Access-Control-Allow-Origin"] == "*"
-    body = await resp.json()
+    body = resp.json()
     assert body["server_name"] == "My Global Server"
     assert body["space"] == {
         "name": "Garden Club",
@@ -464,7 +464,7 @@ async def test_invite_json_qr_is_the_short_link(client, monkeypatch):
         return await real(payload)
 
     monkeypatch.setattr(viewer_pages, "_render_qr_png_data_uri", spy)
-    body = await (await client.post("/gfs/pages/invite", json={"token": token})).json()
+    body = (await client.post("/gfs/pages/invite", json={"token": token})).json()
     assert seen == [f"{_GFS}/join/{token}"]
     assert body["invite_code"] == "socialhome://invite#eyJ0b2tlbiI6" + "A" * 850
     png = base64.b64decode(body["qr"].split(",", 1)[1])
@@ -480,8 +480,8 @@ async def test_invite_json_is_one_404_for_every_dead_link(client, case):
     if case == "unknown":
         token = "never-issued"
     resp = await client.post("/gfs/pages/invite", json={"token": token})
-    assert resp.status == 404
-    assert await resp.json() == {"server_name": "My Global Server"}
+    assert resp.status_code == 404
+    assert resp.json() == {"server_name": "My Global Server"}
 
 
 @pytest.mark.parametrize(
@@ -489,16 +489,16 @@ async def test_invite_json_is_one_404_for_every_dead_link(client, case):
 )
 async def test_invite_json_refuses_a_malformed_body(client, body):
     resp = await client.post("/gfs/pages/invite", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_invite_json_body_is_bounded(client):
     resp = await client.post(
         "/gfs/pages/invite",
-        data=b'{"token":"' + b"a" * INVITE_BODY_MAX_BYTES + b'"}',
+        content=b'{"token":"' + b"a" * INVITE_BODY_MAX_BYTES + b'"}',
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 async def test_invite_json_writes_nothing(client):
@@ -520,7 +520,7 @@ async def test_invite_json_preflight_allows_the_json_post(client):
             "Access-Control-Request-Headers": "content-type",
         },
     )
-    assert resp.status == 204
+    assert resp.status_code == 204
     assert resp.headers["Access-Control-Allow-Origin"] == "*"
     assert "Access-Control-Allow-Credentials" not in resp.headers
 
@@ -531,9 +531,9 @@ async def test_invite_json_preflight_allows_the_json_post(client):
 async def test_person_json_carries_the_profile_and_picture(client):
     await _person(client._app)
     resp = await client.get("/gfs/pages/people/u-noor")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert resp.headers["Access-Control-Allow-Origin"] == "*"
-    body = await resp.json()
+    body = resp.json()
     assert body == {
         "server_name": "My Global Server",
         "gfs_id": "gfs-test",
@@ -552,14 +552,14 @@ async def test_person_json_carries_the_profile_and_picture(client):
 
 async def test_person_json_without_a_picture(client):
     await _person(client._app, picture=False)
-    body = await (await client.get("/gfs/pages/people/u-noor")).json()
+    body = (await client.get("/gfs/pages/people/u-noor")).json()
     assert body["person"]["picture"] is None
 
 
 async def test_person_json_404s_an_unknown_person(client):
     resp = await client.get("/gfs/pages/people/nobody")
-    assert resp.status == 404
-    assert await resp.json() == {"server_name": "My Global Server"}
+    assert resp.status_code == 404
+    assert resp.json() == {"server_name": "My Global Server"}
 
 
 # ─── Shared rules ─────────────────────────────────────────────────────────
@@ -575,7 +575,7 @@ async def test_person_json_404s_an_unknown_person(client):
     ],
 )
 async def test_no_cors_beyond_the_page_routes(client, method, path):
-    resp = await client.request(method, path, allow_redirects=False)
+    resp = await client.request(method, path, follow_redirects=False)
     assert "Access-Control-Allow-Origin" not in resp.headers
 
 
@@ -589,7 +589,7 @@ async def test_the_page_json_has_its_own_rate_limit(client):
             await client.get(
                 "/gfs/pages/spaces/x", headers={"X-Forwarded-For": "198.51.100.9"}
             )
-        ).status
+        ).status_code
         for _ in range(LISTING_MAX_PER_MINUTE + 1)
     ]
     assert statuses[-1] == 429

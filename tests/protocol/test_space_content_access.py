@@ -55,11 +55,11 @@ pytestmark = pytest.mark.security
 
 
 @pytest.fixture
-async def access_env(aiohttp_client, tmp_dir):
+async def access_env(app_client, tmp_dir):
     """The authorship suite's real app + seeded space (``SP`` hosted by
     ``HOST``; u-a / u-adm / u-mod / u-sub seated on their households)."""
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     for sql, params in _SEED:
         await db.enqueue(sql, params)

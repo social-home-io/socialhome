@@ -4,15 +4,14 @@ and where a space's follower copies go."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
-import aiohttp
+from wirehawk import ConnectError, WirehawkError
 
 from socialhome.canonical_json import canonical_bytes
 from socialhome.crypto import b64url_decode, ed25519_public_key, verify_ed25519
 from socialhome.domain.gfs_space_media import SPACE_MEDIA_AUTH_HEADER
 from socialhome.domain.gfs_space_media_on_demand import serve_signing_body
 from socialhome.services.gfs_connection_service import GfsConnectionService
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 from . import test_gfs_connection_service as _base
 
@@ -21,7 +20,7 @@ env = _base.env
 BID = "ab" * 32
 
 
-class _MediaSession:
+class _MediaSession(StreamFromVerbs):
     """GET ``/gfs/info`` (scriptable) and the blob fetch; PUT recorded."""
 
     def __init__(
@@ -46,28 +45,24 @@ class _MediaSession:
     def get(self, url, **_kw):
         self.gets.append(url)
         if self.raise_on == "GET":
-            raise aiohttp.ClientError("down")
+            raise WirehawkError("down")
         if url.endswith("/gfs/info"):
             return _base._StubResp(200, self.info)
-        resp = _base._StubResp(self.get_status)
-        resp.content = _base._Content(self.blob or b"")
-        return resp
+        return FakeResponse(self.get_status, content=self.blob or b"")
 
-    def put(self, url, *, data=None, headers=None, **_kw):
+    def put(self, url, *, content=None, headers=None, **_kw):
         if self.raise_on == "PUT":
-            raise aiohttp.ClientError("down")
-        self.puts.append((url, data, dict(headers or {})))
+            raise WirehawkError("down")
+        self.puts.append((url, content, dict(headers or {})))
         return _base._StubResp(self.put_status, {"stored": True})
 
     def post(self, url, *, json=None, data=None, headers=None, **_kw):
         if self.raise_on == "POST":
-            raise aiohttp.ClientError("down")
+            raise WirehawkError("down")
         self.posts.append(
             (url, json if json is not None else data, dict(headers or {}))
         )
-        resp = _base._StubResp(self.post_status, {"declined": True})
-        resp.content = _base._Content(self.blob or b"")
-        return resp
+        return FakeResponse(self.post_status, content=self.blob or b"")
 
 
 async def _svc(env, session, *, gfs_ids=("g1",)) -> GfsConnectionService:
@@ -254,19 +249,6 @@ async def test_the_capability_says_which_scopes_it_serves(env):
     assert await svc.space_media_max_blob(conn) is None
 
 
-class _ChunkedContent:
-    """Like aiohttp's StreamReader: ``read(n)`` returns at most one chunk."""
-
-    def __init__(self, raw: bytes, chunk: int = 1000):
-        self._raw = raw
-        self._chunk = chunk
-
-    async def read(self, n: int = -1) -> bytes:
-        size = self._chunk if n < 0 else min(n, self._chunk)
-        out, self._raw = self._raw[:size], self._raw[size:]
-        return out
-
-
 async def test_fetch_reads_a_body_that_arrives_in_chunks(env):
     """Regression (federation demo): a 1 MiB blob arrives in many chunks;
     one ``read(n)`` returned only the first, the hash check refused it."""
@@ -276,9 +258,7 @@ async def test_fetch_reads_a_body_that_arrives_in_chunks(env):
     orig_get = session.get
 
     def _get(url, **kw):
-        resp = orig_get(url, **kw)
-        resp.content = _ChunkedContent(blob)
-        return resp
+        return _chunked_resp(orig_get(url, **kw), blob)
 
     session.get = _get
     got = await svc.fetch_space_media(
@@ -295,8 +275,8 @@ async def test_fetch_reads_a_body_that_arrives_in_chunks(env):
 
 
 def _chunked_resp(resp, raw: bytes):
-    resp.content = _ChunkedContent(raw)
-    return resp
+    """The answer's body arriving 1000 bytes at a time."""
+    return FakeResponse(resp.status_code, content=raw, chunk_size=1000)
 
 
 async def test_a_fetch_rides_the_cookie_less_session(env):
@@ -484,10 +464,7 @@ async def test_a_serve_that_never_left_is_none(env):
 
     class _Refusing(_MediaSession):
         def put(self, url, **_kw):
-            raise aiohttp.ClientConnectorError(
-                SimpleNamespace(ssl=None, host="g1.example", port=443),
-                OSError("connect refused"),
-            )
+            raise ConnectError("connect refused")
 
     svc = GfsConnectionService(
         repo, http_client=_Refusing(), publish_client=_MediaSession()

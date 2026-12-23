@@ -38,11 +38,11 @@ async def _table(client, *, engines=("draw",)) -> tuple[str, dict[str, str]]:
     r = await client.post(
         f"/api/apps/{APP}/groups", json={"targets": targets}, headers=_auth(client._tok)
     )
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["group"]["session_id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["group"]["session_id"]
     for tok in toks.values():
         r = await client.post(f"/api/apps/{APP}/groups/{sid}/join", headers=_auth(tok))
-        assert r.status == 200, await r.text()
+        assert r.status_code == 200, r.text
     return sid, toks
 
 
@@ -52,8 +52,8 @@ async def test_a_draw_over_the_routes(client):
     host = client._tok
 
     r = await client.get(base, headers=_auth(host))
-    assert r.status == 200, await r.text()
-    state = (await r.json())["state"]
+    assert r.status_code == 200, r.text
+    state = r.json()["state"]
     assert (state["state"], state["is_host"]) == ("gathering", True)
 
     r = await client.post(
@@ -61,60 +61,60 @@ async def test_a_draw_over_the_routes(client):
         json={"name": "Familie Müller", "budget": "20 €", "day": "2026-12-24"},
         headers=_auth(host),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     # A patch: a pair keeps the name, budget and day.
     r = await client.post(f"{base}/configure", json={"pairs": []}, headers=_auth(host))
-    assert (await r.json())["state"]["settings"]["name"] == "Familie Müller"
+    assert r.json()["state"]["settings"]["name"] == "Familie Müller"
     r = await client.post(
         f"{base}/configure", json={"name": "x"}, headers=_auth(toks["bob"])
     )
-    assert (r.status, (await r.json())["error"]["code"]) == (403, "APP_DRAW_NOT_HOST")
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "APP_DRAW_NOT_HOST")
     r = await client.post(
         f"{base}/wish", json={"text": "Lego"}, headers=_auth(toks["bob"])
     )
-    assert r.status == 200 and (await r.json())["state"]["wish"] == "Lego"
+    assert r.status_code == 200 and r.json()["state"]["wish"] == "Lego"
     r = await client.post(f"{base}/wish", json={"text": 7}, headers=_auth(toks["bob"]))
-    assert r.status == 422
+    assert r.status_code == 422
     r = await client.get(f"{base}/result", headers=_auth(toks["bob"]))
-    assert (r.status, (await r.json())["error"]["code"]) == (404, "APP_DRAW_NO_RESULT")
+    assert (r.status_code, r.json()["error"]["code"]) == (404, "APP_DRAW_NO_RESULT")
 
     r = await client.post(f"{base}/start", json={}, headers=_auth(host))
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _settle(client)
 
     names = set()
     for tok in (host, *toks.values()):
         r = await client.get(base, headers=_auth(tok))
-        state = (await r.json())["state"]
+        state = r.json()["state"]
         assert (state["state"], state["has_result"]) == ("ready", True)
         r = await client.get(f"{base}/result", headers=_auth(tok))
-        assert r.status == 200, await r.text()
-        result = (await r.json())["result"]
+        assert r.status_code == 200, r.text
+        result = r.json()["result"]
         assert (result["budget"], result["day"]) == ("20 €", "2026-12-24")
         names.add(result["name"])
     assert len(names) == 4
 
     r = await client.post(f"{base}/start", json={"again": "yes"}, headers=_auth(host))
-    assert r.status == 422
+    assert r.status_code == 422
     r = await client.post(f"{base}/start", json={}, headers=_auth(host))
-    assert (r.status, (await r.json())["error"]["code"]) == (409, "APP_DRAW_STATE")
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "APP_DRAW_STATE")
     r = await client.post(f"{base}/start", json={"again": True}, headers=_auth(host))
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _settle(client)
     r = await client.get(f"{base}/result", headers=_auth(host))
-    assert (await r.json())["result"]["again"] == 1
+    assert r.json()["result"]["again"] == 1
 
 
 async def test_only_engines_the_app_declares_and_this_home_has(client):
     sid, _toks = await _table(client, engines=("deal",))
     base = f"/api/apps/{APP}/groups/{sid}/engines"
     r = await client.get(f"{base}/draw", headers=_auth(client._tok))
-    assert (r.status, (await r.json())["error"]["code"]) == (
+    assert (r.status_code, r.json()["error"]["code"]) == (
         403,
         "APP_ENGINE_NOT_DECLARED",
     )
     r = await client.get(f"{base}/deal", headers=_auth(client._tok))
-    assert (r.status, (await r.json())["error"]["code"]) == (
+    assert (r.status_code, r.json()["error"]["code"]) == (
         409,
         "APP_ENGINE_UNSUPPORTED",
     )
@@ -132,12 +132,12 @@ async def test_unknown_actions_and_strangers(client):
         r = await client.request(
             method, f"{base}/{action}", json={}, headers=_auth(client._tok)
         )
-        assert r.status == 404, (method, action)
+        assert r.status_code == 404, (method, action)
     stranger = await _member(client._db, "eve")
     r = await client.get(base, headers=_auth(stranger))
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.get(f"{base}/result", headers=_auth(stranger))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_settings_out_of_shape(client):
@@ -150,19 +150,19 @@ async def test_settings_out_of_shape(client):
         {"name": "x" * 81},
     ):
         r = await client.post(base, json=body, headers=_auth(client._tok))
-        assert r.status == 422, body
+        assert r.status_code == 422, body
     r = await client.post(base, json={"pairs": [[1, 77]]}, headers=_auth(client._tok))
-    assert (r.status, (await r.json())["error"]["code"]) == (422, "APP_DRAW_PAIRS")
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "APP_DRAW_PAIRS")
 
 
 async def test_the_runtime_names_the_engines_the_app_may_call(client):
     await _table(client, engines=("draw", "deal"))
     r = await client.get(f"/api/apps/{APP}/runtime", headers=_auth(client._tok))
-    if r.status == 200:
-        body = await r.json()
+    if r.status_code == 200:
+        body = r.json()
         assert body["engines"] == ["draw"]
         assert body["engines_declared"] == ["draw", "deal"]
     r = await client.get("/api/apps", headers=_auth(client._tok))
-    apps = await r.json()
+    apps = r.json()
     listed = apps["apps"] if isinstance(apps, dict) else apps
     assert next(a for a in listed if a["app_id"] == APP)["engines"] == ["draw", "deal"]

@@ -22,25 +22,21 @@ from socialhome.services.moment_reaction_gfs import (
     MomentReactionGfs,
     classify_react_status,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 SEED = b"\x07" * 32
 KW = "ab" * 32
 SEALED = {"kem_suite": "x25519", "eph_pk": "e" * 43, "ciphertext": "n:c"}
 
 
-class _Resp:
+class _Resp(FakeResponse):
     def __init__(self, status: int, retry_after: str | None = None) -> None:
-        self.status = status
-        self.headers = {"Retry-After": retry_after} if retry_after else {}
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
+        super().__init__(
+            status, headers={"Retry-After": retry_after} if retry_after else {}
+        )
 
 
-class _Session:
+class _Session(StreamFromVerbs):
     def __init__(self, status: int = 202, retry_after: str | None = None) -> None:
         self.status = status
         self.retry_after = retry_after
@@ -258,7 +254,7 @@ async def test_a_retry_resends_the_same_bytes(env):
 async def test_a_transport_error_is_transient(env):
     gfs, _follows, _caps, _session = env
 
-    class _Broken:
+    class _Broken(StreamFromVerbs):
         def post(self, *_a, **_kw):
             raise TimeoutError
 

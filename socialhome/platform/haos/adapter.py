@@ -55,7 +55,7 @@ from .bootstrap import HaBootstrap
 from .supervisor import SupervisorClient, primary_lan_ipv4
 
 if TYPE_CHECKING:
-    from aiohttp import web
+    from wirehawk import web
 
     from ...repositories.instance_config_repo import AbstractInstanceConfigRepo
 
@@ -89,7 +89,7 @@ class HaIngressAuthProvider:
 
     async def authenticate(
         self,
-        request: web.Request,
+        request: web.AsyncRequest,
     ) -> ExternalUser | None:
         # Gate on the canonical "came through HA Core's ingress proxy"
         # marker first. HA Core sets ``X-Hass-Source: core.ingress`` by
@@ -119,7 +119,7 @@ class HaosAdapter(PlatformAdapter):
 
     Constructed upfront in the app factory; the actual :class:`HaClient`
     and :class:`SupervisorClient` are built in :meth:`on_startup` once
-    the shared aiohttp session is available. Tests can inject pre-built
+    the shared HTTP client is available. Tests can inject pre-built
     clients via the ``ha_client`` / ``supervisor_client`` kwargs.
     """
 
@@ -489,7 +489,7 @@ class HaosAdapter(PlatformAdapter):
         # reports in. Every await it sat behind was pure added latency
         # before the Cloudflare TURN credentials could reach a boot-time
         # outbox drain — the outage this ordering fixes.
-        federation_service = app.get(K.federation_service_key)
+        federation_service = app.state.get(K.federation_service_key)
         if federation_service is not None:
 
             async def _apply(servers: list[dict]) -> None:
@@ -539,8 +539,8 @@ class HaosAdapter(PlatformAdapter):
         self._ha_bridge = HaBridgeService(
             app[K.event_bus_key],
             self,
-            users=app.get(K.user_repo_key),
-            child_protection=app.get(K.child_protection_service_key),
+            users=app.state.get(K.user_repo_key),
+            child_protection=app.state.get(K.child_protection_service_key),
         )
         self._ha_bridge.wire()
         # Read HA Core's time_zone once at startup and mirror it into
@@ -550,7 +550,7 @@ class HaosAdapter(PlatformAdapter):
         # timezones change rarely enough that this is the right
         # cadence. A failed initial fetch leaves the previous value
         # in place (defaults to ``'UTC'`` at install).
-        household_svc = app.get(K.preferences_service_key)
+        household_svc = app.state.get(K.preferences_service_key)
         if household_svc is not None:
             try:
                 cfg = await self._ha_client.get_config()
@@ -577,8 +577,8 @@ class HaosAdapter(PlatformAdapter):
         self,
         app: web.Application,
     ) -> None:
-        user_service = app.get(K.user_service_key)
-        user_repo = app.get(K.user_repo_key)
+        user_service = app.state.get(K.user_service_key)
+        user_repo = app.state.get(K.user_repo_key)
         if user_service is None or user_repo is None:
             return
         owner = await self.users.get_owner()
@@ -603,7 +603,7 @@ class HaosAdapter(PlatformAdapter):
 
     async def on_cleanup(self, app: web.Application) -> None:
         """Stop the daily ICE-server sync. The HaClient session is
-        owned by the app's shared aiohttp ClientSession and torn
+        owned by the app's shared HTTP client and torn
         down by its own cleanup hook."""
         if self._ice_sync is not None:
             await self._ice_sync.stop()

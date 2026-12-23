@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 
 import pytest
@@ -9,12 +11,20 @@ import pytest
 from socialhome.config import PROJECT_PINNED_VIEWER_URL
 from socialhome.db.database import DEFAULT_WRITE_BATCH_WINDOW_MS
 from socialhome.global_server.config import (
+    DEFAULT_TRUSTED_PROXIES,
     DEFAULT_TURN_TTL_SECONDS,
     EXAMPLE_TOML,
     GfsConfig,
+    HttpServerConfig,
     SpaceMediaOnDemandConfig,
+    TlsConfig,
     set_password_in_toml,
     write_example_config,
+)
+from tests.global_server.tls_material import (
+    write_encrypted_key,
+    write_other_key,
+    write_self_signed,
 )
 
 
@@ -1101,3 +1111,518 @@ def test_the_example_config_carries_the_channel_ring_defaults(tmp_dir):
     assert "[channel_ring]" in text
     p.write_text(text.replace('base_url = ""', 'base_url = "https://g.example"'))
     assert GfsConfig.from_toml(p).channel_ring == GfsConfig().channel_ring
+
+
+# ── [http] — the HTTP server's own settings ─────────────────────────────
+
+
+def _http_toml(tmp_dir, lines: str) -> Path:
+    p = tmp_dir / "global_server.toml"
+    p.write_text(f'[server]\nbase_url = "https://g.example"\n[http]\n{lines}\n')
+    return p
+
+
+def test_http_defaults():
+    """An absent ``[http]`` table: wirehawk's defaults, except 32 HTTP/2
+    streams per connection (each may hold a body up to the 1 MiB cap) and a
+    shutdown grace below Docker's 10 s."""
+    h = GfsConfig().http
+    assert h == HttpServerConfig()
+    assert (h.max_connections, h.backlog) == (10_000, 1024)
+    assert h.max_connections_per_client == 0  # off
+    assert (h.io_threads, h.file_threads) == (0, 4)
+    assert (h.keepalive_timeout, h.request_header_timeout) == (75.0, 30.0)
+    assert (h.body_read_timeout, h.write_timeout, h.shutdown_grace) == (
+        60.0,
+        60.0,
+        5.0,
+    )
+    assert (h.http2, h.http2_max_concurrent_streams) == (True, 32)
+    assert h.access_log is True
+
+
+def test_an_absent_http_table_or_key_keeps_the_defaults(tmp_dir):
+    p = tmp_dir / "global_server.toml"
+    p.write_text('[server]\nbase_url = "https://g.example"\n')
+    assert GfsConfig.from_toml(p).http == HttpServerConfig()
+    p = _http_toml(tmp_dir, "max_connections = 500")
+    h = GfsConfig.from_toml(p).http
+    assert h.max_connections == 500
+    assert h.backlog == HttpServerConfig().backlog
+
+
+def test_every_http_key_loads_from_toml(tmp_dir):
+    p = _http_toml(
+        tmp_dir,
+        "max_connections = 0\nbacklog = 4096\nio_threads = 2\nfile_threads = 8\n"
+        "keepalive_timeout = 30\nrequest_header_timeout = 2.5\n"
+        "body_read_timeout = 90\nwrite_timeout = 45.5\nshutdown_grace = 0\n"
+        "http2 = false\nhttp2_max_concurrent_streams = 64\naccess_log = false\n"
+        "max_connections_per_client = 200",
+    )
+    h = GfsConfig.from_toml(p).http
+    assert h == HttpServerConfig(
+        max_connections=0,
+        backlog=4096,
+        io_threads=2,
+        file_threads=8,
+        keepalive_timeout=30.0,
+        request_header_timeout=2.5,
+        body_read_timeout=90.0,
+        write_timeout=45.5,
+        shutdown_grace=0.0,
+        http2=False,
+        http2_max_concurrent_streams=64,
+        access_log=False,
+        max_connections_per_client=200,
+    )
+
+
+@pytest.mark.parametrize(
+    ("lines", "match"),
+    [
+        ("max_connection = 10", r"\[http\] unknown key\(s\): max_connection"),
+        ("workers = 4", r"\[http\] unknown key\(s\): workers"),
+        ("max_body_size = 1", r"\[http\] unknown key\(s\): max_body_size"),
+        ("max_connections = 10", r"\[http\] max_connections"),
+        ("max_connections = 2000000", r"\[http\] max_connections"),
+        ("max_connections = -1", r"\[http\] max_connections"),
+        ("max_connections_per_client = 15", r"max_connections_per_client .*or 0, off"),
+        ("max_connections_per_client = -1", r"\[http\] max_connections_per_client"),
+        ("max_connections_per_client = 1000001", r"max_connections_per_client must"),
+        ("max_connections_per_client = false", r"max_connections_per_client must"),
+        ('max_connections_per_client = "200"', r"max_connections_per_client must"),
+        ("max_connections_per_client = 200.0", r"max_connections_per_client must"),
+        ("backlog = 1", r"\[http\] backlog"),
+        ("backlog = 100000", r"\[http\] backlog"),
+        ("io_threads = 65", r"\[http\] io_threads"),
+        ("file_threads = 0", r"\[http\] file_threads"),
+        ("keepalive_timeout = 0", r"\[http\] keepalive_timeout"),
+        ("request_header_timeout = 0", r"\[http\] request_header_timeout"),
+        ("request_header_timeout = 301", r"\[http\] request_header_timeout"),
+        ("body_read_timeout = 0", r"\[http\] body_read_timeout"),
+        ("write_timeout = 0.0", r"\[http\] write_timeout"),
+        ("shutdown_grace = -1", r"\[http\] shutdown_grace"),
+        ("shutdown_grace = 3601", r"\[http\] shutdown_grace"),
+        ("http2_max_concurrent_streams = 0", r"\[http\] http2_max_concurrent_streams"),
+        # Wrong types: never coerced.
+        ("max_connections = true", r"\[http\] max_connections"),
+        ('max_connections = "100"', r"\[http\] max_connections"),
+        ("max_connections = 100.0", r"\[http\] max_connections"),
+        ("keepalive_timeout = true", r"\[http\] keepalive_timeout"),
+        ('keepalive_timeout = "75"', r"\[http\] keepalive_timeout"),
+        ("keepalive_timeout = nan", r"\[http\] keepalive_timeout"),
+        ("keepalive_timeout = inf", r"\[http\] keepalive_timeout"),
+        ("shutdown_grace = -inf", r"\[http\] shutdown_grace"),
+        ('http2 = "yes"', r"\[http\] http2"),
+        ("access_log = 1", r"\[http\] access_log"),
+        # Too large for a float, and too long to echo whole.
+        ("keepalive_timeout = " + "9" * 400, r"\[http\] keepalive_timeout .*\.\.\.$"),
+        ("backlog = " + "9" * 400, r"\[http\] backlog .*\.\.\.$"),
+        ("backlog = { a = 1 }", r"\[http\] backlog must be an integer"),
+    ],
+)
+def test_a_bad_http_value_refuses_to_start(tmp_dir, lines, match):
+    """A bad value stops startup, naming the section and key; it is never
+    clamped into range."""
+    with pytest.raises(ValueError, match=match):
+        GfsConfig.from_toml(_http_toml(tmp_dir, lines))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http = 5\n",
+        'http = "fast"\n',
+        "[[http]]\nbacklog = 64\n",
+        "tls = true\n",
+        "[[tls]]\nhttp3 = true\n",
+    ],
+)
+def test_an_http_or_tls_that_is_no_table_refuses_to_start(tmp_dir, text):
+    """A scalar or an array of tables is a ValueError naming the section."""
+    p = tmp_dir / "global_server.toml"
+    p.write_text(f'{text}[server]\nbase_url = "https://g.example"\n')
+    section = "tls" if "tls" in text else "http"
+    with pytest.raises(ValueError, match=rf"\[{section}\] must be a table"):
+        GfsConfig.from_toml(p)
+
+
+@pytest.mark.parametrize("value", [0, 16, 1_000_000])
+def test_the_ends_of_the_per_client_limit_load(tmp_dir, value):
+    p = _http_toml(tmp_dir, f"max_connections_per_client = {value}")
+    assert GfsConfig.from_toml(p).http.max_connections_per_client == value
+
+
+def test_http_has_no_env_bindings(tmp_dir, monkeypatch):
+    """The ``[http]`` table is file-owned: no ``GFS_HTTP_*`` env var."""
+    p = _http_toml(tmp_dir, "max_connections = 500")
+    monkeypatch.setenv("GFS_HTTP_MAX_CONNECTIONS", "900")
+    assert GfsConfig.load(p).http.max_connections == 500
+
+
+def test_the_example_config_carries_the_http_defaults(tmp_dir):
+    """The example lists every ``[http]`` key, commented out, and loads to
+    the defaults."""
+    p = tmp_dir / "example.toml"
+    write_example_config(p)
+    text = p.read_text()
+    assert "[http]" in text
+    for key in HttpServerConfig.__dataclass_fields__:
+        assert f"# {key} = " in text, key
+    p.write_text(text.replace('base_url = ""', 'base_url = "https://g.example"'))
+    assert GfsConfig.from_toml(p).http == HttpServerConfig()
+
+
+# ── [tls] — serving HTTPS (and HTTP/3) without a reverse proxy ──────────
+
+
+def _tls_toml(tmp_dir, tls_lines: str, *, server_lines: str = "") -> Path:
+    p = tmp_dir / "global_server.toml"
+    p.write_text(
+        f'[server]\nbase_url = "https://g.example"\n{server_lines}\n[tls]\n{tls_lines}\n'
+    )
+    return p
+
+
+def _files(tmp_dir) -> tuple[Path, Path, str]:
+    cert, key = write_self_signed(tmp_dir)
+    return cert, key, f'cert_file = "{cert}"\nkey_file = "{key}"'
+
+
+def test_no_tls_table_serves_plain_http(tmp_dir):
+    p = tmp_dir / "global_server.toml"
+    p.write_text('[server]\nbase_url = "http://g.example"\n')
+    cfg = GfsConfig.from_toml(p)
+    assert cfg.tls is None
+    assert cfg.trusted_proxies == DEFAULT_TRUSTED_PROXIES
+
+
+def test_tls_loads_from_toml(tmp_dir):
+    cert, key, lines = _files(tmp_dir)
+    cfg = GfsConfig.from_toml(
+        _tls_toml(tmp_dir, lines + '\nmin_version = "1.3"\nhttp3 = true')
+    )
+    assert cfg.tls == TlsConfig(
+        cert_file=str(cert), key_file=str(key), min_version="1.3", http3=True
+    )
+
+
+@pytest.mark.parametrize("port", [1, 443, 65_535])
+def test_alt_svc_port_loads_from_toml(tmp_dir, port):
+    _cert, _key, lines = _files(tmp_dir)
+    tls = GfsConfig.from_toml(
+        _tls_toml(tmp_dir, f"{lines}\nhttp3 = true\nalt_svc_port = {port}")
+    ).tls
+    assert tls is not None
+    assert tls.alt_svc_port == port
+
+
+@pytest.mark.parametrize(
+    ("lines", "match"),
+    [
+        ("alt_svc_port = 443", r"\[tls\] alt_svc_port needs http3 = true"),
+        ("http3 = false\nalt_svc_port = 443", r"alt_svc_port needs http3 = true"),
+        ("http3 = true\nalt_svc_port = 0", r"\[tls\] alt_svc_port must be 1\.\.65535"),
+        ("http3 = true\nalt_svc_port = 65536", r"alt_svc_port must be 1\.\.65535"),
+        ("http3 = true\nalt_svc_port = -1", r"alt_svc_port must be 1\.\.65535"),
+        ("http3 = true\nalt_svc_port = true", r"alt_svc_port must be an integer"),
+        ('http3 = true\nalt_svc_port = "443"', r"alt_svc_port must be an integer"),
+        ("http3 = true\nalt_svc_port = 443.0", r"alt_svc_port must be an integer"),
+    ],
+)
+def test_a_bad_alt_svc_port_refuses_to_start(tmp_dir, lines, match):
+    _cert, _key, files = _files(tmp_dir)
+    with pytest.raises(ValueError, match=match):
+        GfsConfig.from_toml(_tls_toml(tmp_dir, f"{files}\n{lines}"))
+
+
+def test_tls_defaults(tmp_dir):
+    _cert, _key, lines = _files(tmp_dir)
+    tls = GfsConfig.from_toml(_tls_toml(tmp_dir, lines)).tls
+    assert tls is not None
+    assert (tls.min_version, tls.http3) == ("1.2", False)
+    assert tls.alt_svc_port is None  # the listen port
+
+
+def test_relative_tls_paths_are_taken_as_written(tmp_dir, monkeypatch):
+    """Like ``data_dir``: a relative path is relative to the working
+    directory the server starts in."""
+    write_self_signed(tmp_dir)
+    monkeypatch.chdir(tmp_dir)
+    tls = GfsConfig.from_toml(
+        _tls_toml(tmp_dir, 'cert_file = "gfs.crt"\nkey_file = "gfs.key"')
+    ).tls
+    assert tls is not None
+    assert (tls.cert_file, tls.key_file) == ("gfs.crt", "gfs.key")
+
+
+@pytest.mark.parametrize(
+    ("lines", "match"),
+    [
+        ("", r"\[tls\] cert_file"),
+        ('cert_file = "{cert}"', r"\[tls\] key_file"),
+        ('key_file = "{key}"', r"\[tls\] cert_file"),
+        ("http3 = true", r"\[tls\] cert_file"),
+        ('cert_file = "{cert}"\nkey_file = "{key}"\nciphers = "x"', "unknown key"),
+        (
+            'cert_file = "{cert}"\nkey_file = "{key}"\nmin_version = "1.1"',
+            "min_version",
+        ),
+        ('cert_file = "{cert}"\nkey_file = "{key}"\nmin_version = 1.3', "min_version"),
+        ('cert_file = "{cert}"\nkey_file = "{key}"\nhttp3 = "yes"', "http3"),
+        ('cert_file = ""\nkey_file = "{key}"', r"\[tls\] cert_file"),
+        ('cert_file = 5\nkey_file = "{key}"', r"\[tls\] cert_file"),
+    ],
+)
+def test_a_bad_tls_table_refuses_to_start(tmp_dir, lines, match):
+    cert, key = write_self_signed(tmp_dir)
+    p = _tls_toml(tmp_dir, lines.format(cert=cert, key=key))
+    with pytest.raises(ValueError, match=match):
+        GfsConfig.from_toml(p)
+
+
+def test_a_missing_certificate_file_refuses_to_start(tmp_dir):
+    _cert, key = write_self_signed(tmp_dir)
+    gone = tmp_dir / "missing.crt"
+    p = _tls_toml(tmp_dir, f'cert_file = "{gone}"\nkey_file = "{key}"')
+    with pytest.raises(ValueError, match=r"\[tls\] cert_file .*missing\.crt"):
+        GfsConfig.from_toml(p)
+
+
+def test_an_unreadable_key_file_refuses_to_start(tmp_dir):
+    cert, key = write_self_signed(tmp_dir)
+    key.chmod(0)
+    try:
+        if os.access(key, os.R_OK):
+            pytest.skip("running as a user that reads any file")
+        p = _tls_toml(tmp_dir, f'cert_file = "{cert}"\nkey_file = "{key}"')
+        with pytest.raises(ValueError, match=r"\[tls\] key_file .*gfs\.key"):
+            GfsConfig.from_toml(p)
+    finally:
+        key.chmod(0o600)
+
+
+def test_a_file_that_is_no_certificate_refuses_to_start(tmp_dir):
+    _cert, key = write_self_signed(tmp_dir)
+    junk = tmp_dir / "junk.crt"
+    junk.write_text("not a certificate\n")
+    p = _tls_toml(tmp_dir, f'cert_file = "{junk}"\nkey_file = "{key}"')
+    with pytest.raises(ValueError, match=r"\[tls\] cert_file .*junk\.crt"):
+        GfsConfig.from_toml(p)
+
+
+def test_a_file_that_is_no_key_refuses_to_start(tmp_dir):
+    cert, _key = write_self_signed(tmp_dir)
+    p = _tls_toml(tmp_dir, f'cert_file = "{cert}"\nkey_file = "{cert}"')
+    with pytest.raises(ValueError, match=r"\[tls\] key_file .*gfs\.crt"):
+        GfsConfig.from_toml(p)
+
+
+def test_a_key_that_does_not_match_the_certificate_refuses_to_start(tmp_dir):
+    cert, _key = write_self_signed(tmp_dir)
+    other = write_other_key(tmp_dir)
+    p = _tls_toml(tmp_dir, f'cert_file = "{cert}"\nkey_file = "{other}"')
+    with pytest.raises(ValueError, match=r"does not match") as exc:
+        GfsConfig.from_toml(p)
+    assert "other.key" in str(exc.value)
+    # Never key material in the message.
+    assert "PRIVATE KEY" not in str(exc.value)
+    assert other.read_text().splitlines()[1] not in str(exc.value)
+
+
+def test_an_encrypted_key_refuses_to_start(tmp_dir):
+    cert, _key = write_self_signed(tmp_dir)
+    locked = write_encrypted_key(tmp_dir)
+    p = _tls_toml(tmp_dir, f'cert_file = "{cert}"\nkey_file = "{locked}"')
+    with pytest.raises(ValueError, match=r"\[tls\] key_file .*locked\.key.*encrypted"):
+        GfsConfig.from_toml(p)
+
+
+def test_tls_needs_an_https_base_url(tmp_dir, monkeypatch):
+    monkeypatch.delenv("GFS_BASE_URL", raising=False)
+    _cert, _key, lines = _files(tmp_dir)
+    p = tmp_dir / "global_server.toml"
+    p.write_text(f'[server]\nbase_url = "http://g.example"\n[tls]\n{lines}\n')
+    with pytest.raises(ValueError, match="base_url"):
+        GfsConfig.load(p)
+
+
+def test_an_env_https_base_url_wins_over_an_http_one_in_the_file(tmp_dir, monkeypatch):
+    """The https check runs on the final config: ``GFS_BASE_URL`` wins."""
+    _cert, _key, lines = _files(tmp_dir)
+    p = tmp_dir / "global_server.toml"
+    p.write_text(f'[server]\nbase_url = "http://g.example"\n[tls]\n{lines}\n')
+    monkeypatch.setenv("GFS_BASE_URL", "https://g.example")
+    assert GfsConfig.load(p).base_url == "https://g.example"
+
+
+@pytest.mark.parametrize(
+    "base_url", ["https://g.example:99999", "https://g.example:http", "http://g:-1"]
+)
+def test_a_base_url_with_a_bad_port_refuses_to_start(tmp_dir, monkeypatch, base_url):
+    monkeypatch.delenv("GFS_BASE_URL", raising=False)
+    p = tmp_dir / "global_server.toml"
+    p.write_text(f'[server]\nbase_url = "{base_url}"\n')
+    with pytest.raises(ValueError, match=r"base_url .* invalid port"):
+        GfsConfig.load(p)
+
+
+def test_an_env_base_url_with_a_bad_port_refuses_to_start(tmp_dir, monkeypatch):
+    p = tmp_dir / "global_server.toml"
+    p.write_text('[server]\nbase_url = "https://g.example"\n')
+    monkeypatch.setenv("GFS_BASE_URL", "https://g.example:70000")
+    with pytest.raises(ValueError, match="invalid port"):
+        GfsConfig.load(p)
+
+
+def test_check_alt_svc_never_raises_on_a_bad_port(tmp_dir, caplog):
+    cert, key = write_self_signed(tmp_dir)
+    cfg = GfsConfig(
+        base_url="https://g.example:99999",
+        tls=TlsConfig(cert_file=str(cert), key_file=str(key), http3=True),
+    )
+    cfg.check_alt_svc()  # no exception
+
+
+@pytest.mark.parametrize(
+    ("proxies", "warned"),
+    [
+        (DEFAULT_TRUSTED_PROXIES, True),
+        (("10.1.2.3",), True),
+        (("::1",), True),
+        (("0.0.0.0/0",), True),
+        (("203.0.113.7", "198.51.100.0/24"), False),
+        ((), False),
+        (("not-a-network",), False),
+    ],
+)
+def test_tls_warns_about_private_trusted_proxies(tmp_dir, caplog, proxies, warned):
+    """With ``[tls]`` no proxy is in front: an explicit list naming private or
+    loopback networks lets a visitor from there choose its address."""
+    cert, key = write_self_signed(tmp_dir)
+    cfg = GfsConfig(
+        base_url="https://g.example",
+        trusted_proxies=proxies,
+        tls=TlsConfig(cert_file=str(cert), key_file=str(key)),
+    )
+    with caplog.at_level("WARNING", logger="socialhome.global_server.config"):
+        cfg.check_tls_trusted_proxies()
+    hits = [r for r in caplog.records if "trusted_proxies" in r.getMessage()]
+    assert bool(hits) is warned
+    assert all(r.levelname == "WARNING" for r in hits)
+
+
+def test_no_tls_never_warns_about_trusted_proxies(caplog):
+    with caplog.at_level("WARNING", logger="socialhome.global_server.config"):
+        GfsConfig(trusted_proxies=DEFAULT_TRUSTED_PROXIES).check_tls_trusted_proxies()
+    assert not caplog.records
+
+
+def _enable_every_example_key(text: str, cert: Path, key: Path) -> str:
+    """The example with every commented-out key (and ``# [tls]``) enabled."""
+    out: list[str] = []
+    in_list = False
+    for line in text.splitlines():
+        if in_list:
+            out.append(line[2:])
+            in_list = line != "# ]"
+        elif line == "# [tls]":
+            out.append("[tls]")
+        elif re.match(r"^# [a-z_0-9]+ = ", line):
+            out.append(line[2:])
+            in_list = line.endswith("[")
+        else:
+            out.append(line)
+    enabled = "\n".join(out) + "\n"
+    enabled = enabled.replace('base_url = ""', 'base_url = "https://g.example"')
+    enabled = re.sub(r'cert_file = "[^"]*"', f'cert_file = "{cert}"', enabled)
+    return re.sub(r'key_file = "[^"]*"', f'key_file = "{key}"', enabled)
+
+
+def test_the_example_with_every_commented_key_enabled_loads(tmp_dir, monkeypatch):
+    """Every commented key in the example is valid as written, and shows the
+    default: enabling them all changes nothing but [tls] itself — whose
+    explicit private trusted_proxies then draw the startup warning."""
+    for var in ("GFS_TRUSTED_PROXIES", "GFS_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    cert, key = write_self_signed(tmp_dir)
+    p = tmp_dir / "example.toml"
+    write_example_config(p)
+    text = _enable_every_example_key(p.read_text(), cert, key)
+    assert "\n# trusted_proxies" not in text
+    assert "\n[tls]\n" in text
+    p.write_text(text)
+    cfg = GfsConfig.load(p)
+    assert cfg.http == HttpServerConfig()
+    assert cfg.trusted_proxies == DEFAULT_TRUSTED_PROXIES
+    assert cfg.tls == TlsConfig(cert_file=str(cert), key_file=str(key))
+    # The same file without [tls]: the commented list is the built-in default.
+    plain = tmp_dir / "plain.toml"
+    plain.write_text(text.split("\n[tls]\n")[0] + "\n")
+    assert GfsConfig.load(plain).trusted_proxies == DEFAULT_TRUSTED_PROXIES
+
+
+def test_the_example_leaves_trusted_proxies_to_the_default(tmp_dir, monkeypatch):
+    """``--init`` must not pin the private ranges: with [tls] added later the
+    safe empty default has to apply."""
+    monkeypatch.delenv("GFS_TRUSTED_PROXIES", raising=False)
+    cert, key = write_self_signed(tmp_dir)
+    p = tmp_dir / "example.toml"
+    write_example_config(p)
+    text = p.read_text().replace('base_url = ""', 'base_url = "https://g.example"')
+    p.write_text(f'{text}\n[tls]\ncert_file = "{cert}"\nkey_file = "{key}"\n')
+    assert GfsConfig.load(p).trusted_proxies == ()
+
+
+def test_an_env_base_url_over_http_is_refused_with_tls(tmp_dir, monkeypatch):
+    _cert, _key, lines = _files(tmp_dir)
+    p = _tls_toml(tmp_dir, lines)
+    monkeypatch.setenv("GFS_BASE_URL", "http://g.example")
+    with pytest.raises(ValueError, match="base_url"):
+        GfsConfig.load(p)
+
+
+def test_tls_without_trusted_proxies_believes_no_forwarded_for(tmp_dir, monkeypatch):
+    """Direct TLS: a visitor can arrive from a private address (Docker NAT),
+    so the private-network default would let it spoof X-Forwarded-For."""
+    monkeypatch.delenv("GFS_TRUSTED_PROXIES", raising=False)
+    _cert, _key, lines = _files(tmp_dir)
+    p = _tls_toml(tmp_dir, lines)
+    assert GfsConfig.from_toml(p).trusted_proxies == ()
+    assert GfsConfig.load(p).trusted_proxies == ()
+
+
+def test_tls_keeps_trusted_proxies_set_in_the_file(tmp_dir, monkeypatch):
+    """TLS re-encrypted behind a proxy is valid: an explicit value wins."""
+    monkeypatch.delenv("GFS_TRUSTED_PROXIES", raising=False)
+    _cert, _key, lines = _files(tmp_dir)
+    p = _tls_toml(tmp_dir, lines, server_lines='trusted_proxies = ["10.0.0.0/8"]')
+    assert GfsConfig.load(p).trusted_proxies == ("10.0.0.0/8",)
+
+
+def test_tls_keeps_trusted_proxies_set_by_env(tmp_dir, monkeypatch):
+    _cert, _key, lines = _files(tmp_dir)
+    p = _tls_toml(tmp_dir, lines)
+    monkeypatch.setenv("GFS_TRUSTED_PROXIES", "192.168.0.0/16")
+    assert GfsConfig.load(p).trusted_proxies == ("192.168.0.0/16",)
+
+
+def test_tls_keeps_an_explicitly_empty_trusted_proxies(tmp_dir, monkeypatch):
+    monkeypatch.delenv("GFS_TRUSTED_PROXIES", raising=False)
+    _cert, _key, lines = _files(tmp_dir)
+    p = _tls_toml(tmp_dir, lines, server_lines="trusted_proxies = []")
+    assert GfsConfig.load(p).trusted_proxies == ()
+
+
+def test_the_example_config_lists_tls_commented_out(tmp_dir):
+    p = tmp_dir / "example.toml"
+    write_example_config(p)
+    text = p.read_text()
+    assert "# [tls]" in text
+    for key in ("cert_file", "key_file", "min_version", "http3"):
+        assert f"# {key} = " in text, key
+    # Indented: it is not a default, and is refused without http3 = true.
+    assert "#   alt_svc_port = 443 " in text
+    p.write_text(text.replace('base_url = ""', 'base_url = "https://g.example"'))
+    assert GfsConfig.from_toml(p).tls is None

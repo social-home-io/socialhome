@@ -37,26 +37,26 @@ async def _album(client, name: str = "Summer", tok: str | None = None) -> str:
     r = await client.post(
         "/api/gallery/albums", json={"name": name}, headers=_auth(tok or client._tok)
     )
-    assert r.status == 201
-    return (await r.json())["id"]
+    assert r.status_code == 201
+    return r.json()["id"]
 
 
 async def _upload(client, album_id: str, color=(200, 40, 40), tok: str | None = None):
     r = await client.post(
         f"/api/gallery/albums/{album_id}/items",
-        data=_jpeg(color),
+        content=_jpeg(color),
         headers={**_auth(tok or client._tok), "Content-Type": "image/jpeg"},
     )
-    assert r.status == 201
-    return await r.json()
+    assert r.status_code == 201
+    return r.json()
 
 
 async def _space(client, name: str = "Grandparents", *, gallery: bool = True) -> str:
     r = await client.post(
         "/api/spaces", json={"name": name}, headers=_auth(client._tok)
     )
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     await client._db.enqueue(
         "UPDATE spaces SET feature_gallery=? WHERE id=?", (int(gallery), sid)
     )
@@ -75,13 +75,13 @@ async def test_targets_list_feed_spaces_and_chats_with_limits(client):
     r = await client.post(
         "/api/conversations/dm", json={"username": "oma"}, headers=_auth(client._tok)
     )
-    assert r.status == 201
-    conv = (await r.json())["id"]
+    assert r.status_code == 201
+    conv = r.json()["id"]
 
     r = await client.get("/api/gallery/share/targets", headers=_auth(client._tok))
 
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["feed"] is True
     [space] = body["spaces"]
     assert space == {
@@ -103,7 +103,7 @@ async def test_targets_list_feed_spaces_and_chats_with_limits(client):
         "chat_items": 5,
         "video_seconds": 60,
     }
-    assert (await client.get("/api/gallery/share/targets")).status == 401
+    assert (await client.get("/api/gallery/share/targets")).status_code == 401
 
 
 async def test_share_to_the_feed_makes_one_image_post_of_copies(client):
@@ -115,14 +115,14 @@ async def test_share_to_the_feed_makes_one_image_post_of_copies(client):
         {"item_ids": [one["id"], two["id"]], "target": "feed", "text": "For Oma"},
     )
 
-    assert r.status == 200
-    assert await r.json() == {
+    assert r.status_code == 200
+    assert r.json() == {
         "shared": 2,
         "skipped": [],
         "trimming": 0,
         "queued": False,
     }
-    feed = await (await client.get("/api/feed", headers=_auth(client._tok))).json()
+    feed = (await client.get("/api/feed", headers=_auth(client._tok))).json()
     [post] = [p for p in feed if p.get("image_urls")]
     assert post["content"] == "For Oma"
     assert len(post["image_urls"]) == 2
@@ -141,7 +141,7 @@ async def test_share_into_a_space_album_and_as_a_space_post(client):
         json={"name": "Family reunion"},
         headers=_auth(client._tok),
     )
-    space_album = (await r.json())["id"]
+    space_album = r.json()["id"]
 
     r = await _share(
         client,
@@ -152,11 +152,11 @@ async def test_share_into_a_space_album_and_as_a_space_post(client):
             "album_id": space_album,
         },
     )
-    assert r.status == 200 and (await r.json())["shared"] == 1
+    assert r.status_code == 200 and r.json()["shared"] == 1
     r = await client.get(
         f"/api/gallery/albums/{space_album}/items", headers=_auth(client._tok)
     )
-    [copy] = await r.json()
+    [copy] = r.json()
     assert copy["id"] != item["id"]
     assert copy["item_type"] == "photo"
 
@@ -169,8 +169,8 @@ async def test_share_into_a_space_album_and_as_a_space_post(client):
             "new_album_name": "Oma's birthday",
         },
     )
-    assert r.status == 200
-    albums = await (
+    assert r.status_code == 200
+    albums = (
         await client.get(
             f"/api/spaces/{sid}/gallery/albums", headers=_auth(client._tok)
         )
@@ -180,9 +180,9 @@ async def test_share_into_a_space_album_and_as_a_space_post(client):
     r = await _share(
         client, {"item_ids": [item["id"]], "target": "space_post", "space_id": sid}
     )
-    assert r.status == 200 and (await r.json())["shared"] == 1
+    assert r.status_code == 200 and r.json()["shared"] == 1
     r = await client.get(f"/api/spaces/{sid}/feed", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     posts = body if isinstance(body, list) else body.get("posts", body.get("items"))
     assert [len(p["image_urls"]) for p in posts] == [1]
 
@@ -192,7 +192,7 @@ async def test_share_to_a_chat_sends_one_message_per_photo(client):
     r = await client.post(
         "/api/conversations/dm", json={"username": "oma"}, headers=_auth(client._tok)
     )
-    conv = (await r.json())["id"]
+    conv = r.json()["id"]
     a = await _album(client)
     items = [await _upload(client, a, (i * 90, 9, 9)) for i in range(2)]
 
@@ -205,30 +205,36 @@ async def test_share_to_a_chat_sends_one_message_per_photo(client):
         },
     )
 
-    assert r.status == 200 and (await r.json())["shared"] == 2
+    assert r.status_code == 200 and r.json()["shared"] == 2
     r = await client.get(
         f"/api/conversations/{conv}/messages", headers=_auth(client._tok)
     )
-    msgs = await r.json()
+    msgs = r.json()
     assert sorted(m["type"] for m in msgs) == ["image", "image"]
 
 
 async def test_over_a_targets_limit_or_bad_input_is_refused(client):
     a = await _album(client)
     ids = [(await _upload(client, a, (i * 40, 0, 0)))["id"] for i in range(6)]
-    assert (await _share(client, {"item_ids": ids, "target": "feed"})).status == 422
-    assert (await _share(client, {"item_ids": ids, "target": "moon"})).status == 422
-    assert (await _share(client, {"item_ids": "x", "target": "feed"})).status == 422
+    assert (
+        await _share(client, {"item_ids": ids, "target": "feed"})
+    ).status_code == 422
+    assert (
+        await _share(client, {"item_ids": ids, "target": "moon"})
+    ).status_code == 422
+    assert (
+        await _share(client, {"item_ids": "x", "target": "feed"})
+    ).status_code == 422
     r = await _share(
         client, {"item_ids": ids[:1], "target": "space_post", "space_id": "nope"}
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await _share(
         client, {"item_ids": ids[:1], "target": "chat", "conversation_id": "nope"}
     )
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.post("/api/gallery/share", json={"item_ids": ids[:1]})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_a_private_albums_photo_is_shared_only_by_its_uploader(client):
@@ -240,14 +246,14 @@ async def test_a_private_albums_photo_is_shared_only_by_its_uploader(client):
     )
 
     r = await _share(client, {"item_ids": [item["id"]], "target": "feed"})
-    assert await r.json() == {
+    assert r.json() == {
         "shared": 0,
         "skipped": [{"item_id": item["id"], "reason": "private"}],
         "trimming": 0,
         "queued": False,
     }
     r = await _share(client, {"item_ids": [item["id"]], "target": "feed"}, tok=tok)
-    assert (await r.json())["shared"] == 1
+    assert r.json()["shared"] == 1
 
 
 async def test_a_subscriber_gets_no_space_target_and_cannot_share_there(client):
@@ -259,13 +265,13 @@ async def test_a_subscriber_gets_no_space_target_and_cannot_share_there(client):
     a = await _album(client)
     item = await _upload(client, a, tok=tok)
     r = await client.get("/api/gallery/share/targets", headers=_auth(tok))
-    assert (await r.json())["spaces"] == []
+    assert r.json()["spaces"] == []
     r = await _share(
         client,
         {"item_ids": [item["id"]], "target": "space_post", "space_id": sid},
         tok=tok,
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_the_uploader_is_told_in_the_app(client):
@@ -278,9 +284,9 @@ async def test_the_uploader_is_told_in_the_app(client):
         client,
         {"item_ids": [i["id"] for i in (*items, mine)], "target": "feed"},
     )
-    assert (await r.json())["shared"] == 3
+    assert r.json()["shared"] == 3
 
     await client.app[K.notification_delivery_key].drain()
     r = await client.get("/api/notifications", headers=_auth(tok))
-    rows = [n for n in await r.json() if n["type"] == "gallery_shared"]
+    rows = [n for n in r.json() if n["type"] == "gallery_shared"]
     assert [n["title"] for n in rows] == ["Admin shared 2 of your photos in the feed"]

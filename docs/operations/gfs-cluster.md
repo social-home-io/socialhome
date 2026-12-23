@@ -373,7 +373,7 @@ can be round-robined like `/gfs/ws`.
   `/gfs/mailbox/ws` (GET + `Upgrade: websocket`) to the GFS backend like
   `/gfs/envelope` and `/gfs/ws` — if the frontend lists paths explicitly,
   add all three. The WebSocket route needs the same `timeout tunnel` as `/gfs/ws`
-  (aiohttp pings every 30 s, inside Cloudflare's 100 s idle timeout, so an
+  (the GFS pings every 30 s, inside Cloudflare's 100 s idle timeout, so an
   idle claim socket stays up through both).
 - **Connections and file descriptors.** Every household reached through the
   GFS holds one extra socket **per space** it is reached for (one mailbox per
@@ -393,6 +393,218 @@ recipient" (the same uniform `202`). Households use mailboxes only from
 redesign PR 2 on, and only where `/gfs/info` signs `envelope_mailbox`, so
 upgrade every node before rolling out a household release that uses them.
 
+## HTTP server settings (`[http]`)
+
+The optional `[http]` table tunes the GFS's HTTP server (wirehawk). Every
+key is optional; an absent table or key gives the default
+shown below. It is file-only: no `GFS_HTTP_*`
+environment variables.
+
+```toml
+[http]
+max_connections = 10000         # open connections; 0 = unlimited
+max_connections_per_client = 0  # open connections per client address; 0 = off
+backlog = 1024                  # listen queue
+io_threads = 0                  # native I/O threads; 0 = automatic (up to 4)
+file_threads = 4                # threads sending static files
+keepalive_timeout = 75          # idle keep-alive connection, seconds
+request_header_timeout = 30     # to send the request headers, seconds
+body_read_timeout = 60          # no request-body byte for this long, seconds
+write_timeout = 60              # no response byte written for this long, seconds
+shutdown_grace = 5              # for in-flight requests on stop, seconds
+http2 = true                    # HTTP/2 (h2c prior knowledge on a plain listener)
+http2_max_concurrent_streams = 32
+access_log = true               # one redacted line per request
+```
+
+A value out of its bounds, of the wrong type (a string, a bool for a
+number, `nan`, `inf`) or an unknown key stops startup with an error that
+names `[http]` and the key; nothing is clamped. Timeouts take a TOML
+integer or float.
+
+| Key | Bounds | Why these bounds |
+|---|---|---|
+| `max_connections` | 0, or 64 – 1 000 000 | Every connected household holds a WebSocket open, so this caps households as well as visitors. Below 64 a handful of households, the admin page and cluster peers fill it; above a million is past Linux's default per-process file limit (`nr_open`). Past the cap a new connection is closed as soon as it is accepted. |
+| `max_connections_per_client` | 0, or 16 – 1 000 000 | Off by default; see [below](#connections-per-client). Below 16, one browser and one household at the same address could already fill it. |
+| `backlog` | 16 – 65 535 | The kernel also caps it at `net.core.somaxconn`; 65 535 is that setting's historical ceiling. |
+| `io_threads` | 0 – 64 | 0 picks min(4, CPUs). More threads than cores only adds switching. |
+| `file_threads` | 1 – 64 | Static files (admin UI, public page assets) are small; wirehawk needs at least one. |
+| `keepalive_timeout` | 1 – 3600 s | 0 would close every connection after one request. An hour is long enough for any client that means to come back. |
+| `request_header_timeout` | 1 – 300 s | The slow-headers (slowloris) guard: under a second fails slow mobile links, over five minutes protects nothing. |
+| `body_read_timeout` | 1 – 3600 s | An idle timeout (no byte for that long), not a total, so long uploads that keep moving are never cut. The routes' own progress windows (space media: 64 KiB per 5 s) still apply on top. |
+| `write_timeout` | 1 – 3600 s | Idle, like the body read: a highlight relay stream that keeps moving is never cut. |
+| `shutdown_grace` | 0 – 600 s | 0 stops at once. Keep it **below the container's stop timeout** (Docker's default is 10 s, `docker stop -t` / `stop_grace_period` raise it) with a few seconds to spare: the database is closed after the grace, and a killed container skips that. |
+| `http2_max_concurrent_streams` | 1 – 1024 | At least one stream; past 1024 one connection could hold more requests than a household ever needs. The default is 32, below wirehawk's 128: each stream may hold a body of up to the route's cap before any handler runs, so this bounds what one connection can make the server buffer. |
+
+`max_connections` only helps if the process may open that many files: set
+the file descriptor limit high enough (`ulimit -n`, Docker's
+`--ulimit nofile=…`, systemd's `LimitNOFILE=`), with room for the database
+and outbound connections.
+
+### Connections per client
+
+`max_connections` is one limit for everybody, so a single client could use
+it up. **When the GFS faces the internet itself** (`[tls]`, no reverse
+proxy), also limit each client:
+
+```toml
+[http]
+max_connections_per_client = 200
+```
+
+It counts the open connections of one IPv4 address or one IPv6 `/64`, TCP
+and HTTP/3 together, and closes one more before its TLS handshake. Nothing
+is logged for it. Before you pick a lower value:
+
+- **Many people can share one address.** All households and visitors behind
+  one NAT count together, and with a provider's CGNAT that can be hundreds
+  of customers.
+- **Every connected household holds connections open all the time**: its
+  `/gfs/ws` WebSocket, usually a mailbox claim socket (`/gfs/mailbox/ws`),
+  and a few more for its requests. Browsers add up to six each over HTTP/1.1.
+  Households that find no free connection keep retrying, so for them the GFS
+  is down.
+- `[envelope_relay] mailbox_max_sockets_per_ip` (512) is a limit of its own;
+  the lower of the two is what counts.
+- **Look at the addresses in the access log first.** Behind a NAT that hides
+  them, such as Docker's userland proxy (see *Client addresses*
+  [below](#running-without-a-reverse-proxy-tls)), all those visitors share the
+  gateway's address and so the one limit.
+
+**Behind a reverse proxy, limit connections in the proxy.** All of them come
+from its address here, so loopback and every network in
+`[server] trusted_proxies` have no per-client limit. A proxy on a public
+address that is not in that list would be limited like one client. With
+several cluster nodes each one counts for itself.
+
+`access_log = false` only turns the log off; when on, the redacting
+formatter (invite, share and revoke tokens never reach the log) is always
+used.
+
+Not configurable, on purpose:
+
+- **Worker processes.** The WebSocket registries, rate limiters, relay
+  sessions and public-highlight sessions live in the memory of one
+  process; a second process would split them. Scale out with `[cluster]`
+  (this page).
+- **The request body cap.** The protocol and the per-route limits define
+  it (1 MiB by default, more on the routes that need it).
+- **Debug tracebacks, the error / security headers and the JSON codec.**
+- **Ciphers and client certificates.** TLS and HTTP/3 have their own
+  `[tls]` table (below): the certificate, the minimum version and HTTP/3
+  only.
+- **Response compression.** Pages that carry secrets (invite and pairing
+  tokens) would be open to BREACH-style attacks.
+
+## Running without a reverse proxy (`[tls]`)
+
+Behind a reverse proxy (the usual setup) the proxy terminates TLS and the
+GFS speaks plain HTTP: leave `[tls]` out. Without one, the GFS can serve
+HTTPS itself, and HTTP/3 too:
+
+```toml
+[server]
+base_url = "https://gfs.example.org"   # must be https:// with [tls]
+port = 443
+
+[tls]
+cert_file = "/var/lib/sh-gfs/tls/fullchain.pem"   # PEM, full chain, leaf first
+key_file = "/var/lib/sh-gfs/tls/privkey.pem"      # PEM, unencrypted
+min_version = "1.2"                                # or "1.3"
+http3 = true                                       # also QUIC on 443/udp
+```
+
+- **Both files are required.** A table with one of them, `http3 = true`
+  without them, a missing or unreadable file, a file that holds no PEM
+  certificate or key, an encrypted key, or a key that does not match the
+  first certificate stops startup with an error naming the file. The GFS
+  never falls back to plain HTTP and never logs key material. A relative
+  path is relative to the working directory, like `data_dir`.
+- **File permissions.** The image runs as `gfsuser` (uid and gid 10001).
+  Mount the files read-only and make the key readable by that user only,
+  for example `chown 10001:10001 privkey.pem && chmod 600 privkey.pem`
+  on the host.
+- **Ports.** Publish the port for TCP and, with `http3`, for UDP:
+  `docker run -p 443:443/tcp -p 443:443/udp …` with `[server] port = 443`.
+  The image `EXPOSE`s `8765/tcp` and `8765/udp` for the default port. In
+  a container `gfsuser` may bind ports below 1024: Docker sets
+  `net.ipv4.ip_unprivileged_port_start=0` in a container's network
+  namespace (checked with Docker 29: uid 10001 bound 443/tcp and 443/udp).
+  On a host without Docker, a non-root server needs
+  `CAP_NET_BIND_SERVICE` (systemd `AmbientCapabilities=`) or that sysctl.
+- **HTTP/3 port.** The server advertises HTTP/3 (`Alt-Svc: h3=":<port>"`)
+  on the port it listens on. If a container or firewall publishes another
+  one, name it, or browsers never find HTTP/3 and stay on HTTP/2:
+
+  ```toml
+  # docker run -p 443:8765/tcp -p 443:8765/udp …
+  [tls]
+  http3 = true
+  alt_svc_port = 443      # 1 – 65535; the published UDP port
+  ```
+
+  Without `http3 = true` the key stops startup. When the advertised port is
+  not the one in `base_url` (443 when it names none), the GFS logs a WARNING
+  at startup.
+- **Client addresses.** With `[tls]`, `trusted_proxies` defaults to
+  empty: no `X-Forwarded-For` is believed, because a visitor can reach
+  the GFS from a private address and would otherwise spoof its address
+  past the rate limits. Docker's port publishing can do exactly that: a
+  connection through Docker's userland proxy arrives from the bridge
+  network's gateway (checked: a connection from the host to a published
+  port showed `172.18.0.1`), so every such visitor shares one rate-limit
+  bucket. Host networking (`--network host`) avoids the NAT and the GFS
+  sees the real peer. A `trusted_proxies` set in the file or by
+  `GFS_TRUSTED_PROXIES` always wins (TLS re-encrypted behind a proxy is a
+  valid setup); with `[tls]`, a list that names a private or loopback
+  network logs a WARNING at startup. The example config from `--init`
+  leaves `trusted_proxies` commented out for this reason: unset, it is
+  the private ranges without `[tls]` and empty with it.
+- **Renewal.** Replace both files, then send the GFS a SIGHUP: see
+  [below](#renewing-the-certificate). No restart is needed.
+
+### Renewing the certificate
+
+On **SIGHUP** the GFS reads `cert_file` and `key_file` again and uses them
+for new connections, over HTTP/3 too. Open connections carry on, so no
+household drops its WebSocket. The log says how it went:
+
+- `reloaded the TLS certificates` (INFO).
+- `TLS reload failed, keeping the current certificates: …` (ERROR): a file is
+  missing, unreadable or encrypted, or the key does not match. The old
+  certificate stays in use until a later SIGHUP succeeds, but a restart with
+  these files fails.
+
+Without `[tls]` there is nothing to reload: the GFS only logs that. SIGHUP
+never stops a running server; use SIGTERM or SIGINT. Only the files are read
+again: a changed `global_server.toml` still needs a restart.
+
+Let the ACME client's deploy hook copy the files and send the signal. certbot
+keeps its own copies readable by root only, so give the GFS user copies:
+
+```sh
+#!/bin/sh
+# /etc/letsencrypt/renewal-hooks/deploy/gfs.sh (executable)
+set -e
+dir=/srv/gfs/tls    # on the host; mounted into the container as a directory
+install -o 10001 -g 10001 -m 644 "$RENEWED_LINEAGE/fullchain.pem" "$dir/fullchain.pem"
+install -o 10001 -g 10001 -m 600 "$RENEWED_LINEAGE/privkey.pem" "$dir/privkey.pem"
+docker kill --signal=HUP gfs
+```
+
+- **Docker:** mount the directory (`-v /srv/gfs/tls:/var/lib/sh-gfs/tls:ro`),
+  not the two files: a mounted file stays the old one when the hook replaces
+  it. `docker kill --signal=HUP` only sends the signal, it does not stop the
+  container.
+- **systemd:** put `ExecReload=/bin/kill -HUP $MAINPID` in the unit and end
+  the hook with `systemctl reload <unit>`; use the service's own user in
+  `install`.
+- **Cluster:** every node reads its own files and needs its own signal.
+
+Not included: a second plain-HTTP listener, an HTTP → HTTPS redirect,
+HSTS and ACME (certificate issuance). Use an ACME client (certbot, lego,
+acme.sh) that writes the PEM files, or a reverse proxy.
+
 ## Client addresses behind a CDN
 
 Every per-client limit keys on the address the GFS resolves for a request
@@ -407,6 +619,9 @@ Cloudflare:
   edge serves then shares one budget, and the busiest minute 429s them all.
 - An appended header keeps whatever the client sent first, so a client
   that reaches the proxy directly could pick its own address.
+
+An entry must be a bare address: a proxy that writes ports into it
+(`203.0.113.7:51234`) makes all its clients share one budget, the proxy's.
 
 The fix is to have the proxy **set** a single `X-Forwarded-For`: the TCP
 peer, or `CF-Connecting-IP` when — and only when — the peer is one of

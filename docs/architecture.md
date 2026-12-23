@@ -68,14 +68,14 @@ them with that moment's item key from the URL fragment; the GFS's
 ```mermaid
 flowchart LR
     subgraph HFS_A["HFS (household A)"]
-        A_app["aiohttp app"]
+        A_app["wirehawk app"]
         A_db[(SQLite)]
         A_pc[("PeerConnection")]
         A_app --- A_db
         A_app --- A_pc
     end
     subgraph HFS_B["HFS (household B)"]
-        B_app["aiohttp app"]
+        B_app["wirehawk app"]
         B_db[(SQLite)]
         B_pc[("PeerConnection")]
         B_app --- B_db
@@ -499,7 +499,7 @@ event needs and whether the peer is reachable:
 **Redirects.** Every outbound POST to a household inbox — tier 3 and outbox
 redelivery (a connection server never POSTs to a household: it holds no
 household address, and its relay fan-out is WebSocket-only) — goes through
-`socialhome/peer_http.post_to_peer`, which never lets aiohttp follow a `3xx`.
+`socialhome/peer_http.post_to_peer`, which never lets the client follow a `3xx`.
 At most one hop is followed by hand, and only when it stays on the stored
 address: same host, same scheme and port or an `http`→`https` upgrade (a
 downgrade is refused), a target that passes `validate_peer_url`, status
@@ -823,7 +823,8 @@ earlier POST timed out on our side while the peer was still working on
 it), so the row is marked delivered — see
 [Replay cache](#replay-cache). Every other 4xx (any other 410 — timestamp
 skew, a peer that predates the code — 403 bad signature, 400 malformed) is
-permanent and dropped; 404 is
+permanent and dropped, so the inbox answers a body that stops arriving with
+503, not 408; 404 is
 retried briefly for the pair-window race (`PAIR_WINDOW_404_ATTEMPTS`).
 Treating 429 as permanent once turned a single echo storm into the silent
 loss of unrelated envelopes (an `UNPAIR`, a replayed highlight).
@@ -936,8 +937,8 @@ the queue existed. Bounded at 256 pending publishes, at most 64 per
 connection so one dead GFS cannot crowd out the others. A GFS already known
 to lack the capability stays "unsupported" even if a later `/gfs/info`
 refresh fails; only a connection with no answer at all is "unknown". The
-publish and its retries ride a **separate cookie-less `aiohttp` session**
-(`DummyCookieJar`), so a sticky load-balancer cookie from the household's
+publish and its retries ride a **separate cookie-less client**
+(`cookie_jar=False`), so a sticky load-balancer cookie from the household's
 authenticated GFS calls can never be replayed on an anonymous publish. The
 loop follows the
 `_stop: asyncio.Event` scheduler pattern and is started / stopped with the
@@ -1872,10 +1873,12 @@ user typed"):
   image, so a post create waits at most that long on the network; a page
   is read only up to its `</head>` — `stop_after` — and never past 2 MiB,
   room for heads like YouTube's ~866 KB);
-- the host that is vetted is the one aiohttp connects to (`yarl`'s
-  IDNA/UTS46 `raw_host`), and a host aiohttp would treat as an IP literal
-  must parse as one — Unicode digit look-alikes cannot turn a "name" into
-  an unvetted literal;
+- the host that is vetted is the one the client connects to: the URL is
+  parsed once, by the client's own parser in its strict form
+  (`http_client.parse_dialled_url`), which refuses every spelling another
+  parser could read as another host or port (`127.1`, Unicode digit
+  look-alikes, `:080`, a backslash before the query, any user-info); an
+  internationalised name is fine;
 - NAT64 / DNS64 answers (`64:ff9b::/96`) count as non-global and are
   refused, so a v6-only network behind NAT64 gets no previews (fails
   safe);
@@ -2038,11 +2041,11 @@ household member and has no account: it signs in once with a
 household-wide **dashboard password** the admin sets
 (`/api/admin/dashboard*`, see [api.md](./api.md#hfs--household-dashboard);
 the SPA's **Admin › Dashboard** tab, `client/src/features/admin/DashboardTab.tsx`,
-drives it) and is then served by a **separate aiohttp application on its own port**
+drives it) and is then served by a **separate web application on its own port**
 (`socialhome/dashboard/`, default `8100`).
 
-- **Separate app + runner.** `DashboardServer` (`dashboard/server.py`) owns
-  one `web.AppRunner` and moves it between "off" and "listening on port N";
+- **Separate app + server.** `DashboardServer` (`dashboard/server.py`) owns
+  one `web.AsyncServer` and moves it between "off" and "listening on port N";
   a port change binds the new port before releasing the old one, so a
   taken port (409 `DASHBOARD_PORT_IN_USE`) leaves the old one serving.
   `DashboardController` (`dashboard/controller.py`) is what the admin API

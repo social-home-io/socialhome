@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import re
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import platform_adapter_key
 from ..platform.adapter import Capability
@@ -35,13 +35,13 @@ log = logging.getLogger(__name__)
 INGRESS_PATH_RE = re.compile(r"/api/hassio_ingress/[A-Za-z0-9_-]+/?")
 
 
-def trusted_ingress_path(request: web.Request) -> str:
+def trusted_ingress_path(request: web.AsyncRequest) -> str:
     """The validated ingress prefix without trailing ``/``, or ``""``.
 
     ``""`` unless the adapter advertises ``Capability.INGRESS`` and the
     ``X-Ingress-Path`` header fully matches :data:`INGRESS_PATH_RE`.
     """
-    adapter = request.app.get(platform_adapter_key)
+    adapter = request.app.state.get(platform_adapter_key)
     if adapter is None or Capability.INGRESS not in adapter.capabilities:
         return ""
     header = request.headers.get("X-Ingress-Path", "")

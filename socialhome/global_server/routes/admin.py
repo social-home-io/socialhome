@@ -14,11 +14,11 @@ import re
 from pathlib import Path
 
 import aiofiles.os
-from aiohttp import BodyPartReader, web
+from wirehawk import web
 
 from ...domain.errors import PayloadTooLargeError
 from ...domain.space import ModerationAlreadyDecidedError
-from ...hardening import read_part_capped
+from ...hardening import next_part, read_part_capped
 from ...media.image_processor import ImageProcessor
 from .. import app_keys as K
 from ..cluster import (
@@ -38,6 +38,11 @@ _ADMIN_UI_DIR = Path(__file__).resolve().parent.parent / "admin_ui"
 #: segment, no dot-file — so nothing but a top-level file of ``media/`` is
 #: ever served from there.
 _BRANDING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+#: Headroom over the header image's own cap for the rest of its multipart
+#: body (boundaries, part headers, a small field or two) and the reader's
+#: look-ahead, so an image at its cap still fits the request's body cap.
+_MULTIPART_FRAMING_BYTES: int = 256 * 1024
 
 
 class BrandingMediaView(GfsBaseView):
@@ -125,7 +130,7 @@ class AdminClientActionView(GfsBaseView):
             )
         if action == "ban":
             body = await self.body()
-            reason = body.get("reason") if isinstance(body, dict) else None
+            reason = body.get("reason")
             await svc.ban_client(instance_id, reason=reason, admin_ip=ip)
             return web.json_response(
                 {"instance_id": instance_id, "status": "banned"},
@@ -168,7 +173,7 @@ class AdminSpaceActionView(GfsBaseView):
             )
         if action == "ban":
             body = await self.body()
-            reason = body.get("reason") if isinstance(body, dict) else None
+            reason = body.get("reason")
             await svc.ban_space(space_id, reason=reason, admin_ip=ip)
             return web.json_response(
                 {"space_id": space_id, "status": "banned"},
@@ -236,9 +241,19 @@ class AdminBrandingHeaderImageView(GfsBaseView):
         admin_repo = self.svc(K.gfs_admin_repo_key)
         svc = self.svc(K.gfs_admin_service_key)
         max_bytes = 2 * 1024 * 1024
+        too_large = web.json_response(
+            {"error": "too_large", "limit_bytes": max_bytes}, status=413
+        )
+        # The whole form may exceed the server's 1 MiB body cap by the
+        # picture's allowance plus the multipart framing around it.
+        body_cap = max_bytes + _MULTIPART_FRAMING_BYTES
+        declared = self.request.content_length
+        if declared is not None and declared > body_cap:
+            return too_large  # refused before a byte of the body is read
+        self.request.set_max_body_size(body_cap)
         try:
             reader = await self.request.multipart()
-        except Exception:
+        except web.MultipartError:
             log.debug(
                 "AdminBrandingHeaderImageView.post: fail-soft error ignored",
                 exc_info=True,
@@ -249,24 +264,18 @@ class AdminBrandingHeaderImageView(GfsBaseView):
             )
         file_bytes: bytes | None = None
         filename = "header.webp"
-        while True:
-            part = await reader.next()
-            if part is None:
-                break
-            if not isinstance(part, BodyPartReader):
-                continue
-            if part.name == "file":
-                filename = part.filename or "upload"
-                # Streamed under this view's own cap: ``part.read()`` would
-                # 413 at aiohttp's 1 MiB ``client_max_size`` first. The GFS
-                # base view maps no ``CodedError``, so keep the wire shape.
-                try:
+        # The part is streamed under the picture cap; a chunked form (no
+        # declared length) may outrun the reader past the body cap instead.
+        try:
+            while True:
+                part = await next_part(reader)
+                if part is None:
+                    break
+                if part.name == "file":
+                    filename = part.filename or "upload"
                     file_bytes = await read_part_capped(part, max_bytes)
-                except PayloadTooLargeError:
-                    return web.json_response(
-                        {"error": "too_large", "limit_bytes": max_bytes},
-                        status=413,
-                    )
+        except PayloadTooLargeError, web.HTTPRequestEntityTooLarge:
+            return too_large
         if not file_bytes:
             return web.json_response({"error": "missing_file"}, status=400)
         proc = ImageProcessor()

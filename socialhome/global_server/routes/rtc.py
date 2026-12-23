@@ -18,11 +18,11 @@ from __future__ import annotations
 import logging
 import time
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..admin_service import verify_report_signature
-from .base import GfsBaseView
+from .base import SIGNED_JSON_MAX_BYTES, GfsBaseView
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ async def _rtc_authenticate(
     view: GfsBaseView,
     *,
     keep_signature: bool = False,
-    max_bytes: int | None = None,
+    max_bytes: int = SIGNED_JSON_MAX_BYTES,
 ) -> tuple[dict, str] | web.Response:
     """Shared signature check for signed household → GFS POST bodies.
 
@@ -44,15 +44,11 @@ async def _rtc_authenticate(
     success, or a ready-to-return error Response. The returned body has
     no ``signature`` unless ``keep_signature`` — a body the GFS forwards
     verbatim (a public moment envelope) keeps it, because the receiver
-    verifies that same signature itself. With *max_bytes* the body is
-    read bounded (413 past it) before anything is parsed.
+    verifies that same signature itself. The body is read bounded by
+    *max_bytes* (413 past it) before anything is parsed.
     """
     fed_repo = view.svc(K.gfs_fed_repo_key)
-    body = (
-        await view.bounded_json(max_bytes)
-        if max_bytes is not None
-        else await view.body_or_400()
-    )
+    body = await view.body_or_400(max_bytes)
     instance_id = str(body.get("instance_id") or "")
     if not instance_id:
         return web.json_response(

@@ -58,7 +58,6 @@ import logging
 import pathlib
 import stat
 import uuid
-from typing import Protocol
 
 import aiofiles
 import aiofiles.os
@@ -394,29 +393,6 @@ async def publish_once(tmp: pathlib.Path, target: pathlib.Path) -> bool:
         return True
     await remove_quietly(tmp)
     return True
-
-
-class _ByteStream(Protocol):
-    async def read(self, n: int = -1) -> bytes: ...
-
-
-async def read_bounded(stream: _ByteStream, max_bytes: int) -> bytes | None:
-    """A response body read to its end — ``None`` once it passes
-    *max_bytes* (never buffering more than one byte past it). aiohttp's
-    ``read(n)`` returns at most one chunk, so it is read in a loop: a single
-    read truncates any body larger than a chunk. Shared by the GFS media
-    readers (moments, space media)."""
-    parts: list[bytes] = []
-    held = 0
-    while held <= max_bytes:
-        part = await stream.read(max_bytes + 1 - held)
-        if not part:
-            break
-        parts.append(part)
-        held += len(part)
-    if held > max_bytes:
-        return None
-    return b"".join(parts)
 
 
 async def write_once(

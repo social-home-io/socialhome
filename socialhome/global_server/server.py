@@ -1,6 +1,6 @@
 """Global Federation Server (GFS) entry point (§24).
 
-aiohttp application factory for the GFS relay process. Wires together:
+wirehawk application factory for the GFS relay process. Wires together:
 
 * Config loader (:mod:`.config`) — TOML + env fallback.
 * Data layer — :class:`SqliteGfsFederationRepo` + :class:`SqliteGfsAdminRepo` +
@@ -31,15 +31,19 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import aiohttp
-from aiohttp import web
 from cryptography.hazmat.primitives import serialization as _ser
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from wirehawk import web
+from wirehawk.tls import TLSConfig, TLSVersion
 
-from ..access_log import RedactingAccessLogger
+from ..access_log import SECRETS_LOG_FILTER, redacting_access_log_formatter
 from ..db import AsyncDatabase
-from ..hardening import install_security_headers
-from ..json_text import dumps_str
+from ..hardening import (
+    DEFAULT_JSON_MAX_BYTES,
+    SECURITY_HEADERS,
+    install_security_headers,
+)
+from ..http_client import JSON_CODEC, new_client
 from ..pinned_viewer import load_pinned_viewer
 from . import app_keys as K
 from .addressee import GfsAddressee
@@ -59,6 +63,7 @@ from .cluster_relay import (
 from .config import (
     DEFAULT_CONFIG_FILENAME,
     GfsConfig,
+    TlsConfig,
     set_password_in_toml,
     write_example_config,
 )
@@ -114,6 +119,7 @@ from .repositories import (
     SqliteGfsUserPictureRepo,
     SqliteGfsUserRegistrationRepo,
 )
+from .request_guard import request_guard
 from .routes import register_routes
 from .rtc_transport import GfsRtcSession
 from .space_media import GfsSpaceMediaStore, SpaceMediaLimits
@@ -242,19 +248,126 @@ def load_or_create_signing_seed(
     return seed
 
 
+# ─── Server configuration ──────────────────────────────────────────────
+
+
+def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
+    """The wirehawk server settings the GFS runs with (production and the
+    test servers alike — they start from ``app.config``).
+
+    * ``max_body_size`` — 1 MiB (:data:`DEFAULT_JSON_MAX_BYTES`) for every
+      body read, streamed or whole, so each route that takes more sets its
+      own cap on the request before it reads
+      (``GfsBaseView.bounded_raw``, the space media upload, the highlight
+      relay upload, the branding image).
+    * ``inline_body_limit`` — 0: every request reaches its handler on its
+      headers. wirehawk would otherwise read a body of up
+      to 256 KiB before the handler runs, so an unauthenticated client could
+      make it buffer that much per connection, and the checks made before a
+      body is read (authorization, the body-read gates, the progress window)
+      would not see a stalled body at all.
+    * ``json`` — nbjson with non-``str`` keys allowed (an ``int`` size
+      bucket in the admin stats).
+    * the redacting access log (:mod:`socialhome.access_log`): invite,
+      share and revoke tokens never reach an operator's log verbatim.
+    * ``error_headers`` — the security headers on the errors the server
+      answers itself (400 / 413 / 431 …), which skip
+      ``on_response_prepare``.
+
+    * ``[http]`` (:class:`~.config.HttpServerConfig`) — the connection caps,
+      listen backlog, threads, timeouts, HTTP/2 and the access-log switch;
+      its defaults are wirehawk's. The body-read and write timeouts are idle
+      timeouts (no byte for that long), so a long highlight relay stream
+      that keeps moving is never cut. The per-client cap spares loopback and
+      ``[server] trusted_proxies``, from whose address every visitor arrives.
+
+    * ``[tls]`` (:class:`~.config.TlsConfig`) — the listener's certificate,
+      minimum TLS version and HTTP/3 (same port number, UDP) with the port it
+      is advertised on. Absent: plain HTTP behind a reverse proxy. ``main()``
+      serves with ``run_app``, which reads the certificate files again on
+      SIGHUP.
+
+    Fixed here, never from the config: one worker process (the in-memory
+    registries), the body cap, no compression (BREACH), no debug
+    tracebacks, the error headers and the JSON codec.
+    """
+    http = config.http
+    tls = config.tls
+    return web.ServerConfig(
+        listen=(
+            web.ListenConfig(
+                host=config.host,
+                port=config.port,
+                backlog=http.backlog,
+                tls=_listener_tls(tls) if tls is not None else None,
+                http3=tls is not None and tls.http3,
+            ),
+        ),
+        limits=web.ServerLimits(
+            max_body_size=DEFAULT_JSON_MAX_BYTES,
+            inline_body_limit=0,
+            max_connections=http.max_connections,
+            max_connections_per_client=http.max_connections_per_client,
+            exempt_clients=(
+                *_LOOPBACK,
+                *(net for _entry, net in config.trusted_proxy_networks()),
+            ),
+        ),
+        timeouts=web.ServerTimeouts(
+            keepalive=http.keepalive_timeout,
+            request_header=http.request_header_timeout,
+            body_read=http.body_read_timeout,
+            write=http.write_timeout,
+            shutdown_grace=http.shutdown_grace,
+        ),
+        http2=web.HTTP2Config(
+            enabled=http.http2,
+            max_concurrent_streams=http.http2_max_concurrent_streams,
+        ),
+        http3=web.HTTP3Config(alt_svc_port=tls.alt_svc_port if tls else None),
+        execution=web.ExecutionConfig(
+            io_threads=http.io_threads, file_threads=http.file_threads
+        ),
+        json=JSON_CODEC,
+        access_log=web.AccessLogConfig(
+            enabled=http.access_log, formatter=redacting_access_log_formatter
+        ),
+        error_headers=SECURITY_HEADERS,
+    )
+
+
+#: Never limited per client, whatever ``trusted_proxies`` says: a proxy or
+#: tunnel on this machine, and the health checks.
+_LOOPBACK: tuple[str, ...] = ("127.0.0.0/8", "::1/128")
+
+_TLS_VERSIONS: dict[str, TLSVersion] = {
+    "1.2": TLSVersion.TLSv1_2,
+    "1.3": TLSVersion.TLSv1_3,
+}
+
+
+def _listener_tls(tls: TlsConfig) -> TLSConfig:
+    """The server certificate of ``[tls]`` (checked at config load)."""
+    return TLSConfig(
+        cert_file=tls.cert_file,
+        key_file=tls.key_file,
+        minimum_version=_TLS_VERSIONS[tls.min_version],
+    )
+
+
 # ─── Application factory ───────────────────────────────────────────────
 
 
 class GfsApp:
     """Owns the GFS runtime — repos, services, middleware, and the
-    :class:`aiohttp.web.Application`.
+    :class:`wirehawk.web.Application`.
 
     Mirrors the structure of :func:`socialhome.app.create_app` but in
     class form: each ``_build_*`` method lives as a method on the class
     so tests can subclass + override one piece without reimplementing
     the whole factory. The public entry point stays
     :func:`create_gfs_app` — a thin wrapper that instantiates
-    :class:`GfsApp` and returns its aiohttp application.
+    :class:`GfsApp` and returns its wirehawk application.
     """
 
     __slots__ = (
@@ -280,6 +393,8 @@ class GfsApp:
         config.check_cluster_identity()
         config.check_cluster_routing()
         config.check_turn()
+        config.check_alt_svc()
+        config.check_tls_trusted_proxies()
         self.config = config
         # The data dir is wherever the SQLite DB lives — the identity seed is
         # stored beside it, so a test/override db path keeps both together.
@@ -628,7 +743,11 @@ class GfsApp:
             return cluster.live_node_count()
 
         middlewares = [
-            # First, so it sees every request — refused ones included: a
+            # Outermost: an encoded ``/`` or ``\\`` in the path is a 404
+            # before anything else runs, and a client gone mid-request is
+            # dropped quietly (``request_guard``).
+            request_guard,
+            # Then, so it sees every other request — refused ones included: a
             # WARNING when one client bucket takes most of the traffic
             # (a CDN / proxy the resolver can't see through).
             build_client_spread_watch(self.client_ip),
@@ -649,7 +768,9 @@ class GfsApp:
             build_space_media_rate_limit(self.client_ip, nodes=live_nodes),
             build_space_media_wanted_rate_limit(self.client_ip, nodes=live_nodes),
         ]
-        app = web.Application(middlewares=middlewares)
+        app = web.Application(
+            config=gfs_server_config(self.config), middlewares=middlewares
+        )
         # ``nosniff``, ``X-Frame-Options: SAMEORIGIN``, ``Referrer-Policy``
         # and ``Permissions-Policy`` on every response — the same hook as
         # the household app. It sets no Content-Security-Policy itself:
@@ -661,6 +782,8 @@ class GfsApp:
         # public-highlight viewer routes only: the pinned viewer page lives
         # on another origin (``viewer_cors``).
         install_viewer_cors(app)
+        # The traceback of a failed request may hold a token from its path.
+        logging.getLogger("wirehawk.web").addFilter(SECRETS_LOG_FILTER)
         return app
 
     # ─── Wiring ────────────────────────────────────────────────────
@@ -735,7 +858,7 @@ class GfsApp:
             self.config.base_url,
         )
         await self.db.startup()
-        http_session = aiohttp.ClientSession(json_serialize=dumps_str)
+        http_session = new_client()
         app[K.gfs_http_session_key] = http_session
 
         # Mirror TOML's admin_password_hash into the DB on first run.
@@ -774,7 +897,7 @@ class GfsApp:
         await self.services.space_media_on_demand.close()
         await self.services.ws_registry.close_all()
         await self.services.mailbox_ws_registry.close_all()
-        session = app.get(K.gfs_http_session_key)
+        session = app.state.get(K.gfs_http_session_key)
         if session is not None:
             await session.close()
         await self.db.shutdown()
@@ -785,10 +908,10 @@ def create_gfs_app(
     *,
     db_path: str | Path | None = None,
 ) -> web.Application:
-    """Build and return the configured GFS :class:`aiohttp.web.Application`.
+    """Build and return the configured GFS :class:`wirehawk.web.Application`.
 
     Thin wrapper over :class:`GfsApp` for compatibility with every
-    existing caller + ``aiohttp.web.run_app``. ``db_path`` is a legacy
+    existing caller + ``wirehawk.web.run_app``. ``db_path`` is a legacy
     test knob; new code should pass a fully-populated :class:`GfsConfig`.
     """
     if config is None:
@@ -859,12 +982,8 @@ def main() -> None:
         config.port,
         config.base_url,
     )
-    # Redacting access log: the highlight relay's ``?token=`` and the
-    # ``/join/{token}`` / ``/highlight/…/{token}`` share links are bearer
-    # credentials and must never land in an operator's log verbatim.
-    web.run_app(
-        create_gfs_app(config),
-        host=config.host,
-        port=config.port,
-        access_log_class=RedactingAccessLogger,
-    )
+    # The app's own ``ServerConfig`` (:func:`gfs_server_config`) drives the
+    # whole server, its listener included: ``run_app(host=, port=)`` would
+    # rebuild the listener and drop the rest of it (``backlog``).
+    app = create_gfs_app(config)
+    web.run_app(app, config=app.config)

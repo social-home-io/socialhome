@@ -17,17 +17,17 @@ the §D2b invite-link bootstrap: ``a`` (a squatter), ``b`` (the host), ``c``
 
 from __future__ import annotations
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestServer
 
 from socialhome.domain.federation_capabilities import OURS
 from socialhome.domain.space import JoinMode, SpacePermissionError, SpaceRole, SpaceType
 from socialhome.domain.user import User
 from socialhome.federation.invite_bootstrap import InviteBootstrapHint
 from socialhome.federation.invite_token_redeem import BOOTSTRAP_DENY_CLIENT_MESSAGE
+from socialhome.http_client import new_client
 from socialhome.repositories.user_repo import SqliteUserRepo
 from tests.federation.test_invite_bootstrap_gfs_e2e import _FakeGfs, _household
+from tests.http_harness import AsyncTestServer
 
 try:
     import pytest_socket  # noqa: F401
@@ -48,9 +48,9 @@ TOKEN = "p5-person-proof-token"
 @pytest.fixture
 async def gfs():
     fake = _FakeGfs()
-    server = TestServer(fake.app())
-    await server.start_server()
-    fake.url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(fake.app())
+    await server.start()
+    fake.url = server.base_url
     yield fake
     await fake.drain()
     await server.close()
@@ -58,7 +58,7 @@ async def gfs():
 
 @pytest.fixture
 async def http_session():
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session
 
 

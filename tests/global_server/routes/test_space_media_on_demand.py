@@ -9,10 +9,9 @@ import hashlib
 import os
 import time
 
-import aiohttp
 import nbjson
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
+from wirehawk.exceptions import ConnectionClosedError
 
 from socialhome.canonical_json import canonical_bytes
 from socialhome.crypto import b64url_encode, ed25519_public_key, sign_ed25519
@@ -44,6 +43,7 @@ from socialhome.global_server.domain import ClientInstance, GfsSpaceMedia
 from socialhome.global_server.server import create_gfs_app
 from socialhome.moment_public_media import PAD_BUCKETS
 from socialhome.space_media_hint import SpaceMediaLocator, seal_space_media_hint
+from tests.http_harness import AsyncTestClient
 
 SEED = os.urandom(32)
 PK = ed25519_public_key(SEED)
@@ -71,7 +71,7 @@ class _HolderWS:
         self.frames: asyncio.Queue[dict] = asyncio.Queue()
         self.count = 0
 
-    async def send_str(self, data: str) -> None:
+    async def send_text(self, data: str) -> None:
         self.count += 1
         self.frames.put_nowait(nbjson.loads(data))
 
@@ -101,7 +101,7 @@ async def gfs(tmp_dir, request):
         **params.get("cfg", {}),
     )
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         fed = app[gfs_fed_repo_key]
         for iid, seed in (
             (HOST, HOST_SEED),
@@ -205,9 +205,9 @@ async def _answer(tc, ws: _HolderWS, iid: str, seed: bytes, blob: bytes, *, auth
     if auth and frame["mode"] == "cache":
         headers[SPACE_MEDIA_AUTH_HEADER] = _auth(blob, frame["blob_id"])
     resp = await tc.put(
-        f"/gfs/media/serve/{frame['ticket']}", data=blob, headers=headers
+        f"/gfs/media/serve/{frame['ticket']}", content=blob, headers=headers
     )
-    return frame, resp.status, await resp.json()
+    return frame, resp.status_code, resp.json()
 
 
 def _blob(scope=SCOPE_SPACE, scope_id=SPACE) -> tuple[bytes, str]:
@@ -249,8 +249,8 @@ async def test_a_cached_blob_is_answered_from_the_cache(gfs):
     )
     ws = await _connect(gfs, HOST)
     resp = await _want(gfs, bid)
-    assert resp.status == 200
-    assert await resp.read() == data
+    assert resp.status_code == 200
+    assert resp.content == data
     assert resp.headers["Cache-Control"] == "no-store"
     assert ws.count == 0
 
@@ -265,7 +265,7 @@ async def test_old_content_streams_and_nothing_is_stored(gfs):
     resp = await reader
     assert frame["mode"] == "stream"
     assert (status, body) == (200, {"stored": False})
-    assert resp.status == 200 and await resp.read() == data
+    assert resp.status_code == 200 and resp.content == data
     assert resp.headers["Cache-Control"] == "no-store"
     assert await gfs.app_[gfs_space_media_store_key].read(bid) is None
 
@@ -299,10 +299,10 @@ async def test_fresh_content_is_re_uploaded_into_the_cache(gfs):
     frame, status, body = await _answer(gfs, ws, HOST, HOST_SEED, data)
     assert frame["mode"] == "cache"
     assert (status, body) == (200, {"stored": True})
-    assert await (await reader).read() == data
+    assert (await reader).content == data
     # Every later reader is served from the cache — the plain GET too.
     resp = await gfs.get(f"/gfs/media/{bid}")
-    assert resp.status == 200 and await resp.read() == data
+    assert resp.status_code == 200 and resp.content == data
     stats = await gfs.app_[gfs_space_media_on_demand_key].stats()
     assert stats["reuploads"] == 1 and stats["streams_served"] == 1
 
@@ -327,7 +327,7 @@ async def test_a_full_cache_streams_fresh_content_and_stores_nothing(gfs):
     frame, _status, body = await _answer(gfs, ws, HOST, HOST_SEED, data)
     assert frame["mode"] == "stream"
     assert body == {"stored": False}
-    assert await (await reader).read() == data
+    assert (await reader).content == data
     assert await store.read(bid) is None
     assert await store.read(fid) == filler
 
@@ -346,7 +346,7 @@ async def test_content_requested_n_times_gets_cached(gfs, monkeypatch):
         reader = asyncio.create_task(_want(gfs, bid))
         frame, _, _ = await _answer(gfs, ws, HOST, HOST_SEED, data)
         modes.append(frame["mode"])
-        assert await (await reader).read() == data
+        assert (await reader).content == data
         # The session lingers coalesce_seconds; let it go.
         for s in list(svc._sessions.values()):
             svc._close(s)
@@ -364,7 +364,7 @@ async def test_fifty_readers_share_one_stream(gfs):
     await asyncio.sleep(0.2)
     _, status, _ = await _answer(gfs, ws, HOST, HOST_SEED, data)
     assert status == 200
-    bodies = [await (await r).read() for r in readers]
+    bodies = [(await r).content for r in readers]
     assert all(b == data for b in bodies)
     assert ws.count == 1
 
@@ -377,7 +377,7 @@ async def test_fifty_readers_share_one_re_upload(gfs):
     await asyncio.sleep(0.2)
     frame, _, body = await _answer(gfs, ws, HOST, HOST_SEED, data)
     assert (frame["mode"], body) == ("cache", {"stored": True})
-    assert all([await (await r).read() == data for r in readers])
+    assert all([(await r).content == data for r in readers])
     assert ws.count == 1
 
 
@@ -386,9 +386,9 @@ async def test_a_reader_right_after_a_stream_joins_it_without_a_new_request(gfs)
     ws = await _connect(gfs, HOST)
     first = asyncio.create_task(_want(gfs, bid))
     await _answer(gfs, ws, HOST, HOST_SEED, data)
-    assert await (await first).read() == data
+    assert (await first).content == data
     again = await _want(gfs, bid)
-    assert await again.read() == data
+    assert again.content == data
     assert ws.count == 1
 
 
@@ -399,12 +399,12 @@ async def test_an_offline_holder_is_a_clean_miss_and_a_repeat_asks_nobody(gfs):
     _, bid = _blob()
     started = time.monotonic()
     resp = await _want(gfs, bid)
-    assert resp.status == 404
+    assert resp.status_code == 404
     assert resp.headers["Cache-Control"] == "no-store"
     assert time.monotonic() - started < 5
     # The holder comes online, but a repeat inside the window asks nobody.
     ws = await _connect(gfs, HOST)
-    assert (await _want(gfs, bid)).status == 404
+    assert (await _want(gfs, bid)).status_code == 404
     assert ws.count == 0
 
 
@@ -415,7 +415,7 @@ async def test_a_holder_that_never_answers_is_a_bounded_miss(gfs, monkeypatch):
     ws = await _connect(gfs, HOST)
     started = time.monotonic()
     resp = await _want(gfs, bid)
-    assert resp.status == 404
+    assert resp.status_code == 404
     assert time.monotonic() - started < 4
     assert ws.count == 1
 
@@ -430,15 +430,15 @@ async def test_a_decline_is_a_miss_at_once(gfs):
         f"/gfs/media/serve/{frame['ticket']}/decline",
         headers=_serve_headers(HOST, HOST_SEED, frame["ticket"], "decline"),
     )
-    assert resp.status == 200
-    assert (await reader).status == 404
+    assert resp.status_code == 200
+    assert (await reader).status_code == 404
     assert time.monotonic() - started < 2
 
 
 async def test_a_holder_without_the_label_is_never_asked(gfs):
     _, bid = _blob()
     ws = await _connect(gfs, HOST, serves=False)
-    assert (await _want(gfs, bid)).status == 404
+    assert (await _want(gfs, bid)).status_code == 404
     assert ws.count == 0
 
 
@@ -449,10 +449,9 @@ async def test_other_bytes_never_reach_a_reader_whole_and_are_not_stored(gfs):
     reader = asyncio.create_task(_want(gfs, bid))
     _, status, _ = await _answer(gfs, ws, HOST, HOST_SEED, os.urandom(SMALL))
     assert status == 422
-    resp = await reader
     # Cut short of Content-Length: the client never sees a whole body.
-    with pytest.raises(aiohttp.ClientPayloadError):
-        await resp.read()
+    with pytest.raises(ConnectionClosedError):
+        await reader
     assert await gfs.app_[gfs_space_media_store_key].read(bid) is None
 
 
@@ -463,29 +462,29 @@ async def test_only_the_household_asked_may_serve(gfs):
     frame = await asyncio.wait_for(ws.frames.get(), 5)
     resp = await gfs.put(
         f"/gfs/media/serve/{frame['ticket']}",
-        data=data,
+        content=data,
         headers=_serve_headers(SEAT, SEAT_SEED, frame["ticket"]),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     bad = _serve_headers(HOST, HOST_SEED, frame["ticket"])
     bad["X-SH-Signature"] = b64url_encode(b"x" * 64)
     assert (
-        await gfs.put(f"/gfs/media/serve/{frame['ticket']}", data=data, headers=bad)
-    ).status == 401
+        await gfs.put(f"/gfs/media/serve/{frame['ticket']}", content=data, headers=bad)
+    ).status_code == 401
     ok = await gfs.put(
         f"/gfs/media/serve/{frame['ticket']}",
-        data=data,
+        content=data,
         headers=_serve_headers(HOST, HOST_SEED, frame["ticket"]),
     )
-    assert ok.status == 200
-    assert await (await reader).read() == data
+    assert ok.status_code == 200
+    assert (await reader).content == data
     assert (
         await gfs.put(
             "/gfs/media/serve/" + "0" * 32,
-            data=data,
+            content=data,
             headers=_serve_headers(HOST, HOST_SEED, "0" * 32),
         )
-    ).status == 404
+    ).status_code == 404
 
 
 # ── Scopes ───────────────────────────────────────────────────────────────
@@ -499,16 +498,16 @@ async def test_a_channel_is_served_by_its_seated_key_holders_only(gfs):
     reader = asyncio.create_task(_want(gfs, bid, SCOPE_CHANNEL, CHANNEL2))
     frame, status, _ = await _answer(gfs, seat_ws, SEAT, SEAT_SEED, data)
     assert (frame["scope"], frame["scope_id"], status) == (SCOPE_CHANNEL, CHANNEL2, 200)
-    assert await (await reader).read() == data
+    assert (await reader).content == data
     assert host_ws.count == 0 and other_ws.count == 0
 
 
 async def test_an_unlisted_scope_or_bad_body_asks_nobody(gfs):
     ws = await _connect(gfs, HOST)
     _, bid = _blob(scope_id="3e" * 16)
-    assert (await _want(gfs, bid, SCOPE_CHANNEL, "3e" * 16)).status == 404
+    assert (await _want(gfs, bid, SCOPE_CHANNEL, "3e" * 16)).status_code == 404
     resp = await gfs.post(f"/gfs/media/{bid}/wanted", json={"scope": "space"})
-    assert resp.status == 422
+    assert resp.status_code == 422
     assert ws.count == 0
 
 
@@ -516,18 +515,18 @@ async def test_an_unlisted_scope_or_bad_body_asks_nobody(gfs):
 async def test_one_reader_prefix_is_bounded(gfs):
     for _ in range(2):
         _, bid = _blob()
-        assert (await _want(gfs, bid)).status == 404
+        assert (await _want(gfs, bid)).status_code == 404
     _, bid = _blob()
     resp = await _want(gfs, bid)
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert resp.headers["Retry-After"] == "600"
 
 
 @pytest.mark.parametrize("gfs", [{"od": {"enabled": False}}], indirect=True)
 async def test_off_is_a_miss_and_not_advertised(gfs):
     _, bid = _blob()
-    assert (await _want(gfs, bid)).status == 404
-    info = await (await gfs.get("/gfs/info")).json()
+    assert (await _want(gfs, bid)).status_code == 404
+    info = (await gfs.get("/gfs/info")).json()
     assert "on_demand" not in info["capabilities"]["space_media"]
 
 
@@ -547,7 +546,7 @@ async def test_concurrent_readers_never_open_a_second_session(gfs):
         ]
         _, status, _ = await _answer(gfs, ws, HOST, HOST_SEED, data)
         assert status == 200
-        assert all([await (await r).read() == data for r in readers])
+        assert all([(await r).content == data for r in readers])
         assert ws.frames.empty()
     assert ws.count == 5
 
@@ -567,18 +566,18 @@ async def test_a_junk_hint_never_makes_a_blob_dark(gfs):
         json={"reason": "bad_hint"},
         headers=_serve_headers(HOST, HOST_SEED, first["ticket"], "decline"),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     second = await asyncio.wait_for(ws.frames.get(), 5)
     assert second["ticket"] == first["ticket"]
     assert second["hint"] != first["hint"]
     ok = await gfs.put(
         f"/gfs/media/serve/{second['ticket']}",
-        data=data,
+        content=data,
         headers=_serve_headers(HOST, HOST_SEED, second["ticket"]),
     )
-    assert ok.status == 200
-    assert await (await real).read() == data
-    assert await (await junk).read() == data
+    assert ok.status_code == 200
+    assert (await real).content == data
+    assert (await junk).content == data
 
 
 async def test_only_junk_hints_leave_the_blob_askable(gfs):
@@ -591,7 +590,7 @@ async def test_only_junk_hints_leave_the_blob_askable(gfs):
         json={"reason": "bad_hint"},
         headers=_serve_headers(HOST, HOST_SEED, frame["ticket"], "decline"),
     )
-    assert (await reader).status == 404
+    assert (await reader).status_code == 404
     # Not marked missing: the next reader asks the holder again.
     again = asyncio.create_task(_want(gfs, bid))
     await asyncio.wait_for(ws.frames.get(), 5)
@@ -608,7 +607,7 @@ async def test_a_serve_signature_is_not_a_decline(gfs):
         f"/gfs/media/serve/{frame['ticket']}/decline",
         headers=_serve_headers(HOST, HOST_SEED, frame["ticket"], "serve"),
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
     reader.cancel()
 
 
@@ -621,14 +620,14 @@ async def test_a_second_serve_of_one_ticket_is_refused(gfs):
     url = f"/gfs/media/serve/{frame['ticket']}"
     puts = await asyncio.gather(
         gfs.put(
-            url, data=data, headers=_serve_headers(HOST, HOST_SEED, frame["ticket"])
+            url, content=data, headers=_serve_headers(HOST, HOST_SEED, frame["ticket"])
         ),
         gfs.put(
-            url, data=data, headers=_serve_headers(HOST, HOST_SEED, frame["ticket"])
+            url, content=data, headers=_serve_headers(HOST, HOST_SEED, frame["ticket"])
         ),
     )
-    assert sorted(p.status for p in puts) == [200, 409]
-    assert await (await reader).read() == data
+    assert sorted(p.status_code for p in puts) == [200, 409]
+    assert (await reader).content == data
 
 
 # ── Review regressions (adversarial round 2) ─────────────────────────────
@@ -645,10 +644,10 @@ async def test_a_reader_past_its_stream_share_never_makes_a_holder_send(gfs):
     data, bid = _blob()
     reader = asyncio.create_task(_want(gfs, bid, reader=7))
     await _answer(gfs, ws, HOST, HOST_SEED, data)
-    assert await (await reader).read() == data
+    assert (await reader).content == data
     _, other = _blob()
     resp = await _want(gfs, other, reader=7)
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert ws.count == 1
     # Another reader is not limited by that one's share, and the blob was
     # not marked missing.
@@ -672,11 +671,11 @@ async def test_a_quota_refusal_ends_the_session_at_once(gfs, monkeypatch):
     frame = await asyncio.wait_for(ws.frames.get(), 5)
     resp = await gfs.put(
         f"/gfs/media/serve/{frame['ticket']}",
-        data=data,
+        content=data,
         headers=_serve_headers(HOST, HOST_SEED, frame["ticket"]),
     )
-    assert resp.status == 429
-    assert (await reader).status == 404
+    assert resp.status_code == 429
+    assert (await reader).status_code == 404
     for _ in range(50):
         if not svc._sessions:
             break
@@ -715,9 +714,8 @@ async def test_a_cached_answer_is_bounded_by_a_reader_deadline(gfs, monkeypatch)
     monkeypatch.setattr(
         od_mod.GfsSpaceMediaOnDemand, "cached_deadline", lambda _self, _size: 0.0
     )
-    resp = await _want(gfs, bid)
-    with pytest.raises(aiohttp.ClientPayloadError):
-        await resp.read()
+    with pytest.raises(ConnectionClosedError):
+        await _want(gfs, bid)
 
 
 @pytest.mark.parametrize("gfs", [{"od": {"stream_wait_seconds": 8}}], indirect=True)
@@ -749,7 +747,7 @@ async def test_readers_on_a_node_without_the_claim_poll_once_and_stop_with_it(
     readers = [asyncio.create_task(_want(gfs, bid, reader=n)) for n in range(3)]
     await asyncio.sleep(2.0)
     await svc._demand.release_claim(bid, SCOPE_SPACE, SPACE, until=now + 60)
-    statuses = [(await r).status for r in readers]
+    statuses = [(await r).status_code for r in readers]
     assert statuses == [404, 404, 404]
     assert time.monotonic() - started < 4.5
     # One poller (≈ every 0.5 s) plus each reader's first look.
@@ -781,9 +779,9 @@ async def _answer_piece(
             blob, frame["blob_id"], addr_suite=claim_suite
         )
     resp = await tc.put(
-        f"/gfs/media/serve/{frame['ticket']}", data=blob, headers=headers
+        f"/gfs/media/serve/{frame['ticket']}", content=blob, headers=headers
     )
-    return frame, resp.status, await resp.json()
+    return frame, resp.status_code, resp.json()
 
 
 async def test_a_piece_is_streamed_when_its_proof_places_it(gfs):
@@ -793,7 +791,7 @@ async def test_a_piece_is_streamed_when_its_proof_places_it(gfs):
     _frame, status, body = await _answer_piece(gfs, ws, pieces[2], proof)
     resp = await reader
     assert (status, body) == (200, {"stored": False})
-    assert resp.status == 200 and await resp.read() == pieces[2]
+    assert resp.status_code == 200 and resp.content == pieces[2]
 
 
 async def test_a_re_uploaded_piece_is_stored_under_its_proof(gfs):
@@ -805,7 +803,7 @@ async def test_a_re_uploaded_piece_is_stored_under_its_proof(gfs):
     resp = await reader
     assert frame["mode"] == "cache"
     assert (status, body) == (200, {"stored": True})
-    assert await resp.read() == pieces[2]
+    assert resp.content == pieces[2]
     assert await gfs.app_[gfs_space_media_store_key].read(addr) == pieces[2]
 
 
@@ -817,9 +815,8 @@ async def test_a_wrong_piece_with_a_proof_never_reaches_a_reader_whole(gfs):
     # The right proof with other bytes, and a proof of another index.
     _, status, _ = await _answer_piece(gfs, ws, pieces[1], proof)
     assert status == 422
-    resp = await reader
-    with pytest.raises(aiohttp.ClientPayloadError):
-        await resp.read()
+    with pytest.raises(ConnectionClosedError):
+        await reader
     assert await gfs.app_[gfs_space_media_store_key].read(addr) is None
 
 
@@ -845,5 +842,5 @@ async def test_a_piece_under_an_sm1_claim_is_streamed_never_stored(gfs):
     resp = await reader
     assert frame["mode"] == "cache"
     assert (status, body) == (200, {"stored": False})
-    assert await resp.read() == pieces[2]
+    assert resp.content == pieces[2]
     assert await gfs.app_[gfs_space_media_store_key].read(addr) is None

@@ -11,10 +11,10 @@ delivery to the host is handed over by hand).
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestServer
+from wirehawk.testing import AsyncTestServer
 
 from socialhome.domain.federation import GfsConnection
 from socialhome.federation.member_card import verify_card
@@ -22,6 +22,7 @@ from socialhome.global_server.app_keys import gfs_fed_repo_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.services import gfs_mailbox_service as gms
 from socialhome.services.gfs_envelope_sender import normalize_gfs_base
@@ -46,7 +47,7 @@ from tests.services.test_space_member_directory import (
 SEALED = {"kem_suite": "x25519", "eph_pk": "ZXBo", "ciphertext": "Y2lwaGVy"}
 
 
-async def _gfs_server(tmp_path, gfs_id: str) -> TestServer:
+async def _gfs_server(tmp_path, gfs_id: str) -> AsyncTestServer:
     data = tmp_path / gfs_id
     data.mkdir()
     cfg = GfsConfig(
@@ -59,8 +60,16 @@ async def _gfs_server(tmp_path, gfs_id: str) -> TestServer:
         cluster_node_id=gfs_id,
         cluster_peers=(),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
+    app = create_gfs_app(cfg)
+    # A short shutdown grace: "the GFS goes down" below must not wait out
+    # the open claim socket.
+    server = AsyncTestServer(
+        app,
+        config=replace(
+            app.config, timeouts=replace(app.config.timeouts, shutdown_grace=0.1)
+        ),
+    )
+    await server.start()
     await server.app[gfs_fed_repo_key].upsert_instance(
         ClientInstance(
             instance_id=HOME_ID,
@@ -72,10 +81,10 @@ async def _gfs_server(tmp_path, gfs_id: str) -> TestServer:
     return server
 
 
-async def _connection(session, server: TestServer, gfs_id: str) -> GfsConnection:
-    url = str(server.make_url("")).rstrip("/")
-    async with session.get(url + "/gfs/info") as resp:
-        pk = (await resp.json())["public_key"]
+async def _connection(session, server: AsyncTestServer, gfs_id: str) -> GfsConnection:
+    url = server.base_url
+    resp = await session.get(url + "/gfs/info")
+    pk = (resp.json())["public_key"]
     return GfsConnection(
         id=f"conn-{gfs_id}",
         gfs_instance_id=gfs_id,
@@ -97,7 +106,7 @@ async def _until(check, *, timeout: float = 10.0) -> None:
 async def two_gfs(tmp_path):
     a = await _gfs_server(tmp_path, "gfs-node-a")
     b = await _gfs_server(tmp_path, "gfs-node-b")
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session, a, b
     for server in (a, b):
         await server.close()
@@ -210,25 +219,21 @@ async def test_a_member_on_two_gfss_still_receives_after_its_cards_gfs_goes_down
 
     # ── The card's GFS goes down ──
     # It stops taking connections and drops every open one — our claim
-    # socket and any pooled keep-alive a reconnect could ride (a full app
-    # shutdown would wait out its open sockets for a minute).
-    assert down.runner is not None and down.runner.server is not None
-    for site in list(down.runner.sites):
-        await site.stop()
-    await down.runner.server.shutdown(0.1)
+    # socket and any pooled keep-alive a reconnect could ride.
+    await down.close()
     await _until(lambda: bool(member.fed.cards), timeout=15)
     await hand_over_cards()
     moved = await host_world.dir.target_for(member.me["id"], SPACE)
     assert moved is not None
-    assert moved.gfs_url == normalize_gfs_base(str(other.make_url("")))
+    assert moved.gfs_url == normalize_gfs_base(other.base_url)
     assert moved.mailbox_id != first.mailbox_id
 
     # ── A space post addressed the way the host addresses it now ──
-    async with session.post(
+    resp = await session.post(
         moved.gfs_url + "/gfs/envelope",
         json={"to_instance": moved.mailbox_id, "sealed": SEALED},
-    ) as resp:
-        assert resp.status == 202
+    )
+    assert resp.status_code == 202
     await _until(lambda: bool(received))
     assert received[0]["mailbox_id"] == moved.mailbox_id
     assert received[0]["frame"]["sealed"] == SEALED

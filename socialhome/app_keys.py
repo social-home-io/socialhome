@@ -1,6 +1,6 @@
-"""Typed application keys for the aiohttp app dict.
+"""Typed application keys for the application's state.
 
-Using :class:`aiohttp.web.AppKey` instead of bare string keys eliminates
+Using :class:`wirehawk.web.AppKey` instead of bare string keys eliminates
 ``NotAppKeyWarning`` and gives type checkers visibility into the app dict.
 """
 
@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import aiohttp
-from aiohttp.web import AppKey
+from wirehawk.client import AsyncClient
+from wirehawk.web import AppKey
 
 from .config import Config
 from .db import AsyncDatabase
@@ -26,10 +26,10 @@ db_key: AppKey[AsyncDatabase] = AppKey("db")
 instance_config_repo_key: AppKey[AbstractInstanceConfigRepo] = AppKey(
     "instance_config_repo"
 )
-#: Shared aiohttp.ClientSession used by every HTTP caller in the app
+#: Shared HTTP client (wirehawk ``AsyncClient``) used by every HTTP caller in the app
 #: (HA adapter, Supervisor client, federation, GFS, standalone push).
 #: Created during app startup, closed on cleanup.
-http_session_key: AppKey[aiohttp.ClientSession] = AppKey("http_session")
+http_session_key: AppKey[AsyncClient] = AppKey("http_session")
 
 # ── Federation infrastructure ────────────────────────────────────────────
 key_manager_key: AppKey = AppKey("key_manager")

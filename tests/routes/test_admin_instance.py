@@ -62,7 +62,7 @@ async def test_requires_admin(client):
         headers=_auth(client._tok),
         json={"display_name": "Casa Vizeli"},
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_renames_and_persists(client):
@@ -72,8 +72,8 @@ async def test_renames_and_persists(client):
         headers=_auth(client._tok),
         json={"display_name": "Casa Vizeli"},
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {"display_name": "Casa Vizeli"}
     identity = await client.app[federation_repo_key].get_local_identity()
     assert identity["display_name"] == "Casa Vizeli"
@@ -88,7 +88,7 @@ async def test_triggers_broadcast(make_client):
         headers=_auth(client._tok),
         json={"display_name": "Casa Vizeli"},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert stub.calls == 1
 
 
@@ -101,7 +101,7 @@ async def test_pushes_rename_to_gfs(make_client):
         headers=_auth(client._tok),
         json={"display_name": "Casa Vizeli"},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert stub.names == ["Casa Vizeli"]
 
 
@@ -114,7 +114,7 @@ async def test_rename_succeeds_when_no_gfs_reachable(make_client):
         headers=_auth(client._tok),
         json={"display_name": "Casa Vizeli"},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     identity = await client.app[federation_repo_key].get_local_identity()
     assert identity["display_name"] == "Casa Vizeli"
 
@@ -126,7 +126,7 @@ async def test_rejects_blank(client):
         headers=_auth(client._tok),
         json={"display_name": "   "},
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_rejects_too_long(client):
@@ -136,7 +136,7 @@ async def test_rejects_too_long(client):
         headers=_auth(client._tok),
         json={"display_name": "x" * 81},
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 @pytest.fixture
@@ -170,5 +170,5 @@ async def test_the_startup_announcement_keeps_the_outbound_it_was_wired_with(
         headers=_auth(client._tok),
         json={"display_name": "Casa Vizeli"},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert stub.calls == 1

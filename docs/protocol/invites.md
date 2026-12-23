@@ -384,8 +384,8 @@ feature rests on.
 statement above is about what the *application* persists; it is not a
 statement about the socket. `GET /join/{token}` is an ordinary HTTP
 request, and the access log records it next to the visitor's IP and the
-timestamp. The GFS's own aiohttp access log writes the token segment as
-`/join/***` (`RedactingAccessLogger`, `socialhome/access_log.py` — the
+timestamp. The GFS's own access log writes the token segment as
+`/join/***` (`redacting_access_log_formatter`, `socialhome/access_log.py` — the
 same for the owner's `DELETE /gfs/spaces/{space_id}/invite/{gfs_token}`),
 so it keeps *visitor IP → time* for "someone opened an invite link", not
 which link. That residual is the same shape of concession

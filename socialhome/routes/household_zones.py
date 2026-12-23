@@ -4,7 +4,7 @@ Thin handlers over :class:`HouseholdZoneService`. Any household member
 lists; household admins create / edit / delete. Every method needs the
 household's presence feature on (``FEATURE_DISABLED`` otherwise), like
 the presence routes. Domain errors map centrally in
-:meth:`BaseView._iter`:
+:meth:`BaseView.dispatch`:
 
 * :class:`PermissionError` (not an admin)          → 403 ``FORBIDDEN``
 * ``HouseholdZoneNotFoundError``                   → 404 ``NOT_FOUND``
@@ -23,10 +23,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import household_zone_service_key, household_zone_sync_key
-from ..domain.errors import WrongTypeError
 from ..domain.household_zone import HouseholdZone, HouseholdZoneSyncStatus
 from ..services.household_zone_service import HouseholdZoneService
 from ..services.household_zone_sync import HouseholdZoneSync
@@ -92,12 +91,6 @@ class _HouseholdZoneView(BaseView):
         # The auth middleware already answered 401 for an anonymous call.
         await self.require_household_feature("presence")
 
-    async def _object_body(self) -> dict[str, Any]:
-        body = await self.body()
-        if not isinstance(body, dict):
-            raise WrongTypeError("body must be a JSON object")
-        return body
-
 
 class HouseholdZonesCollectionView(_HouseholdZoneView):
     """``GET`` / ``POST /api/household/zones``."""
@@ -109,7 +102,7 @@ class HouseholdZonesCollectionView(_HouseholdZoneView):
 
     async def post(self) -> web.Response:
         await self._gate()
-        body = await self._object_body()
+        body = await self.body()
         # Raw values: the domain validators coerce and refuse (bools,
         # NaN / inf, out of range) — a 422, never a 500.
         zone = await self.zones.create_zone(
@@ -134,7 +127,7 @@ class HouseholdZoneDetailView(_HouseholdZoneView):
 
     async def patch(self) -> web.Response:
         await self._gate()
-        body = await self._object_body()
+        body = await self.body()
         changes = {k: body[k] for k in _PATCH_FIELDS if k in body}
         zone = await self.zones.update_zone(
             self.match("zone_id"), actor_is_admin=self.is_admin, **changes
@@ -175,6 +168,6 @@ class HouseholdZoneSyncView(_HouseholdZoneView):
     async def patch(self) -> web.Response:
         await self._gate()
         self._require_admin()
-        body = await self._object_body()
+        body = await self.body()
         status = await self.sync.set_enabled(body.get("enabled"))
         return self._json(household_zone_sync_to_dict(status))

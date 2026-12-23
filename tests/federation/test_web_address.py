@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import asyncio
-import socket
+import ipaddress
 
 import pytest
+from wirehawk import AddressBlockedError, ConnectError, web
 
 from socialhome.federation import web_address as mod
 from socialhome.federation.web_address import (
@@ -22,6 +23,7 @@ from socialhome.federation.web_address import (
     web_receipt,
 )
 from socialhome.peer_url import InvalidPeerUrlError
+from tests.http_harness import AsyncTestServer
 
 pytestmark = pytest.mark.security
 
@@ -55,6 +57,9 @@ def test_the_https_port_or_an_unprivileged_one_is_taken(port):
         "https://[::1]/federation/inbox/x",
         "https://[fe80::1]/federation/inbox/x",
         "https://[::ffff:127.0.0.1]/federation/inbox/x",  # v4-mapped loopback
+        # A public address in the IPv4-mapped form, however it is spelled.
+        "https://[::ffff:5db8:d822]/federation/inbox/x",
+        "https://[::ffff:93.184.216.34]/federation/inbox/x",
         "https://224.0.0.1/federation/inbox/x",  # multicast
         "https://240.0.0.1/federation/inbox/x",  # reserved
         "https://0.0.0.0/federation/inbox/x",  # unspecified
@@ -78,6 +83,22 @@ def test_the_https_port_or_an_unprivileged_one_is_taken(port):
         # Round-5 re-review M5: dot segments in the form the client sends.
         "https://home.example.org/x/%2e%2e/%2E%2e/admin",
         "https://home.example.org/a/%2e/b/inbox",
+        "https://home.example.org/x%2F..%2Fadmin",  # encoded slashes too
+        # Percent-encoding that is no UTF-8: two parsers may read it apart.
+        "https://home.example.org/x%ff",
+        "https://home.example.org/x/%c0%ae%c0%ae/admin",
+        # A percent-encoded host, credentials (an empty ``@`` too), a
+        # backslash the client reads as a slash, no ``//``.
+        "https://home%2eexample.org/federation/inbox/x",
+        "https://127%2e0%2e0%2e1/federation/inbox/x",
+        "https://home.example.org@127.0.0.1/federation/inbox/x",
+        "https://@home.example.org/federation/inbox/x",
+        "https://127.0.0.1\\.example.org/federation/inbox/x",
+        "https:/home.example.org/federation/inbox/x",
+        "https:///home.example.org/federation/inbox/x",
+        # A zone id, and a non-canonical spelling of a public IPv6 address.
+        "https://[2606:2800::1%25eth0]/federation/inbox/x",
+        "https://[2606:2800:0220::1]/federation/inbox/x",
         # Round-5 M-d: deprecated IPv6 site-local.
         "https://[fec0::1]/federation/inbox/x",
         "",
@@ -120,29 +141,16 @@ def test_is_public_ip(ip, public):
 class _Inner:
     def __init__(self, hosts):
         self.hosts = hosts
-        self.closed = False
+        self.calls: list[str] = []
 
-    async def resolve(self, host, port=0, family=socket.AF_INET):
-        return [
-            {
-                "hostname": host,
-                "host": h,
-                "port": port,
-                "family": socket.AF_INET,
-                "proto": 0,
-                "flags": 0,
-            }
-            for h in self.hosts
-        ]
-
-    async def close(self):
-        self.closed = True
+    async def __call__(self, host, port):
+        self.calls.append(host)
+        return list(self.hosts)
 
 
 async def test_the_resolver_hands_out_public_addresses_only():
     resolver = PublicOnlyResolver(_Inner(["93.184.216.34"]))
-    got = await resolver.resolve("home.example.org", 443)
-    assert [r["host"] for r in got] == ["93.184.216.34"]
+    assert await resolver("home.example.org", 443) == ["93.184.216.34"]
 
 
 @pytest.mark.parametrize(
@@ -154,13 +162,7 @@ async def test_the_resolver_refuses_a_name_with_any_private_answer(hosts):
     link-local, multicast or reserved address is refused whole — at every
     connection (redirects included), not only when it was announced."""
     with pytest.raises(OSError):
-        await PublicOnlyResolver(_Inner(hosts)).resolve("evil.example", 443)
-
-
-async def test_the_resolver_closes_its_inner_resolver():
-    inner = _Inner(["93.184.216.34"])
-    await PublicOnlyResolver(inner).close()
-    assert inner.closed
+        await PublicOnlyResolver(_Inner(hosts))("evil.example", 443)
 
 
 # ── The store: only what that household announced, bounded, rate-limited ──
@@ -215,7 +217,7 @@ def test_the_store_is_bounded(monkeypatch):
 @pytest.mark.parametrize(
     "url",
     [
-        # Unicode that yarl / IDNA normalise into an IP literal: aiohttp then
+        # Unicode that IDNA normalises into an IP literal: the client then
         # skips the resolver, so the check must see the normalised host.
         "https://１２７.0.0.1/federation/inbox/x",  # full-width digits
         "https://①②⑦.0.0.1/federation/inbox/x",  # circled digits
@@ -240,75 +242,133 @@ def test_a_host_that_normalises_to_an_address_is_refused(url):
         check_web_address(url)
 
 
+def test_our_own_address_is_announced_in_its_ascii_form():
+    canonical = mod.canonical_web_address
+    url = "https://bücher.example/federation/inbox/x"
+    assert canonical(url) == "https://xn--bcher-kva.example/federation/inbox/x"
+    assert canonical(GOOD) == GOOD
+    # Unicode digits never turn into an address, and a shorthand is not
+    # written out for the check.
+    for bad in ("https://９３.184.216.34/x", "https://１２７.1/x", "https://ü\\x/y"):
+        with pytest.raises(ValueError):
+            canonical(bad)
+    assert canonical("https://2130706433/x") == "https://2130706433/x"
+
+
 def test_an_idna_name_is_taken():
     url = "https://xn--bcher-kva.example/federation/inbox/x"
     assert check_web_address(url) == url
 
 
 @pytest.mark.parametrize(
-    "sockaddr",
-    [
-        ("127.0.0.1", 443),
-        ("10.0.0.1", 443),
-        ("169.254.169.254", 443),
-        ("::1", 443, 0, 0),
-        ("::ffff:127.0.0.1", 443, 0, 0),
-    ],
+    "addr",
+    ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "::ffff:127.0.0.1"],
 )
-def test_the_socket_factory_refuses_a_non_public_address(sockaddr):
+def test_the_address_filter_refuses_a_non_public_address(addr):
     """The last line: whatever the URL parser or the resolver did, the
-    socket is never opened towards a non-public address."""
-    family = socket.AF_INET6 if len(sockaddr) == 4 else socket.AF_INET
-    with pytest.raises(OSError):
-        mod.public_socket((family, socket.SOCK_STREAM, 6, "", sockaddr))
+    client never dials a non-public address."""
+    ip = ipaddress.ip_address(addr)
+    assert mod.public_address_filter("h.example", ip, 443) is False
 
 
-def test_the_socket_factory_opens_a_public_one():
-    sock = mod.public_socket(
-        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
-    )
-    try:
-        assert sock.family == socket.AF_INET
-    finally:
-        sock.close()
+def test_the_address_filter_admits_a_public_one():
+    ip = ipaddress.ip_address("93.184.216.34")
+    assert mod.public_address_filter("h.example", ip, 443) is True
 
 
 async def test_the_session_never_skips_the_guards():
-    """An IP literal skips aiohttp's resolver; the connector's socket
-    factory still refuses it."""
+    """An IP literal skips the resolver; the client's address filter still
+    judges it. No proxy, no cookie jar."""
     holder = mod.WebAddressSession()
     try:
-        session = await holder.get()
-        connector = session.connector
-        assert isinstance(connector._resolver, PublicOnlyResolver)
-        assert connector._socket_factory is mod.public_socket
-        assert session.trust_env is False  # no proxy from the environment
+        client = await holder.get()
+        assert isinstance(client.config.resolver, PublicOnlyResolver)
+        assert client.config.address_filter is mod.public_address_filter
+        assert client.config.trust_env is False  # no proxy from the environment
+        assert client.config.cookie_jar is False
+        assert await holder.get() is client
     finally:
         await holder.close()
+    assert client.is_closed
 
 
-async def test_a_post_to_loopback_through_the_session_never_connects():
-    """A listener on loopback sees no connection at all."""
+async def _listener(host: str) -> tuple[asyncio.Server, int, list[int]]:
     seen: list[int] = []
 
     async def _accept(reader, writer):
         seen.append(1)
         writer.close()
 
-    server = await asyncio.start_server(_accept, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
+    server = await asyncio.start_server(_accept, host, 0)
+    return server, server.sockets[0].getsockname()[1], seen
+
+
+async def test_a_post_to_loopback_through_the_session_never_connects():
+    """A listener on loopback sees no connection at all."""
+    server, port, seen = await _listener("127.0.0.1")
     holder = mod.WebAddressSession()
     try:
-        session = await holder.get()
-        with pytest.raises(OSError):
-            async with session.post(f"https://127.0.0.1:{port}/x", data=b"x"):
-                pass
+        client = await holder.get()
+        with pytest.raises(AddressBlockedError):
+            await client.post(f"https://127.0.0.1:{port}/x", content=b"x")
+        with pytest.raises(AddressBlockedError):
+            await client.post("https://10.1.2.3/x", content=b"x")
         await asyncio.sleep(0.05)
         assert seen == []
     finally:
         await holder.close()
         server.close()
         await server.wait_closed()
+
+
+async def test_a_name_resolving_to_loopback_never_connects():
+    """``localhost`` resolves to a loopback address: the whole name is
+    refused before any socket opens."""
+    server, port, seen = await _listener("127.0.0.1")
+    holder = mod.WebAddressSession()
+    try:
+        client = await holder.get()
+        with pytest.raises(ConnectError):
+            await client.post(f"http://localhost:{port}/x", content=b"x")
+        await asyncio.sleep(0.05)
+        assert seen == []
+    finally:
+        await holder.close()
+        server.close()
+        await server.wait_closed()
+
+
+async def test_a_redirect_to_a_private_address_never_connects(monkeypatch):
+    """Every hop is filtered: with 127.0.0.1 treated as public, a redirect
+    from it onto 127.0.0.2 (private) is refused and never dialled."""
+    monkeypatch.setattr(mod, "is_public_ip", lambda value: value == "127.0.0.1")
+    private, port2, seen = await _listener("127.0.0.2")
+
+    async def hop(request: web.Request) -> web.Response:
+        return web.Response(
+            status=307, headers={"Location": f"http://127.0.0.2:{port2}/x"}
+        )
+
+    app = web.Application()
+    app.add_route("POST", "/x", hop)
+    origin = AsyncTestServer(app, host="127.0.0.1")
+    await origin.start()
+    holder = mod.WebAddressSession()
+    try:
+        client = await holder.get()
+        with pytest.raises(AddressBlockedError):
+            await client.post(
+                f"http://127.0.0.1:{origin.port}/x",
+                content=b"x",
+                follow_redirects=True,
+            )
+        await asyncio.sleep(0.05)
+        assert seen == []
+    finally:
+        await holder.close()
+        await origin.close()
+        private.close()
+        await private.wait_closed()
 
 
 def test_forget_drops_an_address():

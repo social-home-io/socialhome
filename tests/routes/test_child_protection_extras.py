@@ -11,27 +11,27 @@ from .conftest import _auth
 
 async def test_list_guardians_unauth_401(client):
     r = await client.get("/api/cp/users/some/guardians")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_add_guardian_unauth_401(client):
     r = await client.post("/api/cp/users/some/guardians/other")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_remove_guardian_unauth_401(client):
     r = await client.delete("/api/cp/users/some/guardians/other")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_block_for_minor_unauth_401(client):
     r = await client.post("/api/cp/minors/some/blocks/other")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_unblock_for_minor_unauth_401(client):
     r = await client.delete("/api/cp/minors/some/blocks/other")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ─── Branches ────────────────────────────────────────────────────────────
@@ -43,8 +43,8 @@ async def test_list_guardians_subject_can_read_self(client):
         f"/api/cp/users/{client._uid}/guardians",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["guardians"] == []
+    assert r.status_code == 200
+    assert r.json()["guardians"] == []
 
 
 async def test_list_guardians_random_user_403(client):
@@ -64,7 +64,7 @@ async def test_list_guardians_random_user_403(client):
         "/api/cp/users/lila-id/guardians",
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_add_guardian_self_422(client):
@@ -76,7 +76,7 @@ async def test_add_guardian_self_422(client):
         "/api/cp/users/lila-id/guardians/lila-id",
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_remove_unknown_guardian_204(client):
@@ -85,4 +85,4 @@ async def test_remove_unknown_guardian_204(client):
         "/api/cp/users/missing/guardians/also-missing",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204

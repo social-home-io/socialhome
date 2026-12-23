@@ -80,13 +80,13 @@ async def _seat(db, conv_id: str, *, locals_: tuple[str, ...], rex: bool) -> Non
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir):
+async def env(app_client, tmp_dir):
     """admin (guardian) · kid (protected) · bob, carol (adults) · rex on a
     directly paired household. bob and rex are blocked for kid. Seeded
     before the block: a 1:1 kid↔bob, a 1:1 kid↔rex and a group
     kid+carol+rex hosted elsewhere."""
     app = create_app(_config(tmp_dir))
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[db_key]
     ids = {name: f"u-{name}" for name in LOCALS}
     for name, uid in ids.items():
@@ -208,8 +208,8 @@ async def _reseat(db, conv_id: str, username: str) -> None:
 
 
 async def _assert_blocked(resp) -> None:
-    assert resp.status == 403, await resp.text()
-    text = (await resp.text()).lower()
+    assert resp.status_code == 403, resp.text
+    text = (resp.text).lower()
     # Same words for both sides; never why.
     assert "protect" not in text and "minor" not in text and "guardian" not in text
 
@@ -254,8 +254,8 @@ async def test_an_earlier_dm_cannot_be_continued_from_either_side(env):
 async def test_an_earlier_dm_drops_out_of_both_lists(env):
     for actor, gone in (("kid", {"c-kb", "c-kr"}), ("bob", {"c-kb"})):
         r = await env.get("/api/conversations", headers=_h(actor))
-        assert r.status == 200
-        listed = {c["id"] for c in await r.json()}
+        assert r.status_code == 200
+        listed = {c["id"] for c in r.json()}
         assert not listed & gone, (actor, listed)
 
 
@@ -263,11 +263,11 @@ async def test_other_people_are_unaffected(env):
     r = await env.post(
         "/api/conversations/dm", json={"username": "carol"}, headers=_h("bob")
     )
-    assert r.status in (200, 201), await r.text()
+    assert r.status_code in (200, 201), r.text
     r = await env.post(
         "/api/conversations/dm", json={"username": "carol"}, headers=_h("kid")
     )
-    assert r.status in (200, 201), await r.text()
+    assert r.status_code in (200, 201), r.text
 
 
 # ── Groups ───────────────────────────────────────────────────────────────
@@ -286,8 +286,8 @@ async def test_no_group_holds_both(env):
         json={"members": ["kid", "carol"]},
         headers=_h("admin"),
     )
-    assert r.status == 201, await r.text()
-    gid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    gid = r.json()["id"]
     await _assert_blocked(
         await env.post(
             f"/api/conversations/{gid}/members",
@@ -303,7 +303,7 @@ async def test_block_steps_the_account_out_of_a_shared_group(env):
         json={"members": ["kid", "carol"]},
         headers=_h("admin"),
     )
-    gid = (await r.json())["id"]
+    gid = r.json()["id"]
     await env._db.enqueue(
         "INSERT INTO conversation_members(conversation_id, username, joined_at)"
         " VALUES(?, 'bob', datetime('now'))",
@@ -345,7 +345,7 @@ async def test_account_cannot_post_into_a_group_seating_a_blocked_person(env):
         json={"content": "hi all"},
         headers=_h("carol"),
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 # ── Inbound federation ───────────────────────────────────────────────────
@@ -400,10 +400,10 @@ async def test_group_message_reaches_the_others_but_not_the_account(env):
     await _dispatch(env._app, FET.DM_MESSAGE, _dm("g-krc", "m-g"))
     assert await _messages(env._db, "g-krc") == ["m-g"]
     r = await env.get("/api/conversations/g-krc/messages", headers=_h("carol"))
-    assert [m["id"] for m in await r.json()] == ["m-g"]
+    assert [m["id"] for m in r.json()] == ["m-g"]
     r = await env.get("/api/conversations/g-krc/messages", headers=_h("kid"))
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
     # Rows are written by the delivery worker, after the request returns:
     # wait for it, or a "never notified" check passes on an empty table.
     await env._app[notification_delivery_key].drain()
@@ -460,8 +460,8 @@ async def test_group_call_never_rings_across_a_guardian_block(env):
         json={"conversation_id": "g-bkc", "sdp_offer": "v=0", "call_type": "audio"},
         headers=_h("bob"),
     )
-    assert r.status in (200, 201), await r.text()
-    call_id = (await r.json())["call_id"]
+    assert r.status_code in (200, 201), r.text
+    call_id = r.json()["call_id"]
     row = await db.fetchone(
         "SELECT participant_user_ids FROM call_sessions WHERE id=?", (call_id,)
     )
@@ -508,8 +508,8 @@ async def test_inbound_call_offer_from_a_blocked_caller_never_rings(env):
 
 async def test_space_post_from_a_blocked_author_never_notifies(env):
     r = await env.post("/api/spaces", json={"name": "Club"}, headers=_h("bob"))
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     # Joined after the block (the block itself drops shared spaces).
     for name in ("kid", "carol"):
         await env._db.enqueue(
@@ -521,8 +521,8 @@ async def test_space_post_from_a_blocked_author_never_notifies(env):
         json={"type": "text", "content": "hello @kid and @carol"},
         headers=_h("bob"),
     )
-    assert r.status == 201, await r.text()
-    pid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
     # Rows are written by the delivery worker, after the request returns:
     # wait for it, or a "never notified" check passes on an empty table.
     await env._app[notification_delivery_key].drain()
@@ -546,13 +546,13 @@ async def test_the_blocked_person_sees_a_personal_blocks_words(env):
     r = await env.post(
         "/api/conversations/dm", json={"username": "kid"}, headers=_h("bob")
     )
-    assert r.status == 403
-    assert (await r.json())["error"]["detail"] == "Recipient has you blocked."
+    assert r.status_code == 403
+    assert r.json()["error"]["detail"] == "Recipient has you blocked."
     r = await env.post(
         "/api/conversations/dm", json={"username": "bob"}, headers=_h("kid")
     )
-    assert r.status == 403
-    assert (await r.json())["error"]["detail"] == "You can't message this person."
+    assert r.status_code == 403
+    assert r.json()["error"]["detail"] == "You can't message this person."
 
 
 async def test_inbound_reaction_from_a_blocked_sender_is_not_stored(env):
@@ -591,10 +591,10 @@ async def test_withheld_group_message_is_not_counted_unread(env):
     await _dispatch(env._app, FET.DM_MESSAGE, _dm("g-krc", "m-unread"))
     for actor, expected in (("kid", 0), ("carol", 1)):
         r = await env.get("/api/conversations/g-krc/unread", headers=_h(actor))
-        assert r.status == 200, await r.text()
-        assert (await r.json())["unread"] == expected, actor
+        assert r.status_code == 200, r.text
+        assert r.json()["unread"] == expected, actor
     r = await env.get("/api/conversations", headers=_h("kid"))
-    rows = {c["id"]: c for c in await r.json()}
+    rows = {c["id"]: c for c in r.json()}
     assert rows["g-krc"]["unread"] == 0
 
 
@@ -674,13 +674,13 @@ async def test_rest_reactions_hide_a_guardian_blocked_reactor(env, viewer, expec
     both endpoints agree on the count."""
     await _shared_group_with_reactions(env)
     r = await env.get("/api/conversations/g-kbc/messages", headers=_h(viewer))
-    assert r.status == 200, await r.text()
-    rows = {m["id"]: m for m in await r.json()}
+    assert r.status_code == 200, r.text
+    rows = {m["id"]: m for m in r.json()}
     listed = [rx["user_id"] for rx in rows["m-carol"]["reactions"]]
     r = await env.get(
         "/api/conversations/g-kbc/messages/m-carol/reactions", headers=_h(viewer)
     )
-    assert r.status == 200, await r.text()
-    roster = [rx["user_id"] for rx in (await r.json())["reactions"]]
+    assert r.status_code == 200, r.text
+    roster = [rx["user_id"] for rx in r.json()["reactions"]]
     assert set(listed) == set(roster) == expected
     assert len(listed) == len(roster) == len(expected)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..repositories.search_repo import ALLOWED_SCOPES, SCOPE_TYPE_GROUPS

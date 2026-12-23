@@ -9,10 +9,8 @@ import contextlib
 import logging
 import os
 
-import aiohttp
 import nbjson
 import pytest
-from aiohttp.test_utils import TestServer
 
 from socialhome.crypto import derive_instance_id, ed25519_public_key
 from socialhome.domain.federation import GfsConnection
@@ -21,6 +19,7 @@ from socialhome.global_server.app_keys import gfs_fed_repo_key, gfs_mailbox_repo
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.services import gfs_mailbox_service as gms
 from socialhome.services.gfs_envelope_sender import normalize_gfs_base
@@ -30,6 +29,7 @@ from socialhome.services.gfs_mailbox_service import (
     PENDING_TTL_S,
     GfsMailboxService,
 )
+from tests.http_harness import AsyncTestServer
 
 GFS_ID = "gfs-node-a"
 HOME_SEED = bytes([5]) * 32
@@ -96,8 +96,8 @@ async def gfs(tmp_dir):
         cluster_node_id=GFS_ID,
         cluster_peers=(),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
+    server = AsyncTestServer(create_gfs_app(cfg))
+    await server.start()
     await server.app[gfs_fed_repo_key].upsert_instance(
         ClientInstance(
             instance_id=HOME_ID,
@@ -106,10 +106,10 @@ async def gfs(tmp_dir):
             status="active",
         )
     )
-    async with aiohttp.ClientSession() as session:
-        url = str(server.make_url("")).rstrip("/")
-        async with session.get(url + "/gfs/info") as resp:
-            pk = (await resp.json())["public_key"]
+    async with new_client() as session:
+        url = server.base_url
+        resp = await session.get(url + "/gfs/info")
+        pk = resp.json()["public_key"]
         conn = GfsConnection(
             id="conn-1",
             gfs_instance_id=GFS_ID,
@@ -377,6 +377,9 @@ async def test_a_plain_rotation_keeps_the_old_mailbox_delivering_until_released(
     assert await svc.rotate(GFS_ID) is True
     assert released == [old_claim] and old_claim.released is False
     await svc.stop()
+    # The release was stubbed out, so nothing closes the old claim's socket;
+    # a wirehawk client's close() leaves an open WebSocket running.
+    await svc._close_claim(old_claim)
 
 
 async def test_the_card_rev_moves_when_the_stored_proto_is_older(gfs):

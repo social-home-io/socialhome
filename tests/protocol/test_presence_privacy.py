@@ -27,7 +27,7 @@ from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.services.presence_service import PresenceService
 from tests.routes import conftest as routes_conftest
 
-#: Real app + SQLite + aiohttp TestClient (the routes fixture).
+#: Real app + SQLite + the server test client (the routes fixture).
 make_client = routes_conftest.make_client
 client = routes_conftest.client
 _auth = routes_conftest._auth
@@ -174,8 +174,8 @@ async def test_household_zone_name_never_reaches_a_space(client, monkeypatch, mo
         json={"name": "Family", "space_type": "household", "join_mode": "open"},
         headers=auth,
     )
-    assert r.status == 201, await r.text()
-    space_id = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    space_id = r.json()["id"]
     await client._db.enqueue(
         "UPDATE spaces SET feature_location=1, location_mode=? WHERE id=?",
         (mode, space_id),
@@ -197,7 +197,7 @@ async def test_household_zone_name_never_reaches_a_space(client, monkeypatch, mo
         },
         headers=auth,
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     r = await client.post(
         "/api/household/zones",
         json={
@@ -208,7 +208,7 @@ async def test_household_zone_name_never_reaches_a_space(client, monkeypatch, mo
         },
         headers=auth,
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
     r = await client.post(
         "/api/presence/location",
@@ -220,11 +220,11 @@ async def test_household_zone_name_never_reaches_a_space(client, monkeypatch, mo
         },
         headers=auth,
     )
-    assert r.status == 204, await r.text()
+    assert r.status_code == 204, r.text
 
     # Sanity: the household itself did match the zone …
     r = await client.get("/api/presence", headers=auth)
-    [me] = [p for p in await r.json() if p["username"] == "admin"]
+    [me] = [p for p in r.json() if p["username"] == "admin"]
     assert me["zone_name"] == _SECRET
     # … and the space fan-out really ran (so the checks below mean something).
     assert federated and space_frames
@@ -232,7 +232,7 @@ async def test_household_zone_name_never_reaches_a_space(client, monkeypatch, mo
     for item in (*federated, *space_frames):
         assert _SECRET not in json.dumps(item, ensure_ascii=False)
     r = await client.get(f"/api/spaces/{space_id}/presence", headers=auth)
-    assert r.status == 200
-    body = await r.text()
+    assert r.status_code == 200
+    body = r.text
     assert client._uid in body  # a real answer that lists the member
     assert _SECRET not in body

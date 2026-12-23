@@ -9,7 +9,7 @@ rules live there); this view only signs the avatar URLs.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import friends_service_key, media_signer_key
 from ..media_signer import sign_media_urls_in
@@ -28,7 +28,7 @@ class FriendsView(BaseView):
         payload = await self.svc(friends_service_key).overview(ctx.user_id)
         # Sign nested ``picture_url`` so the Friends grid avatars load
         # in plain ``<img src>`` without a Bearer token attached.
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer)
         return self._json(payload)
@@ -48,7 +48,7 @@ class FriendView(BaseView):
         person = await self.svc(friends_service_key).person(
             ctx.user_id, self.match("user_id")
         )
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(person, signer)
         return self._json(person)

@@ -67,7 +67,7 @@ import logging
 import tarfile
 import uuid
 
-from aiohttp import WSMsgType, web
+from wirehawk import WSMsgType, web
 
 log = logging.getLogger("fake_supervisor")
 
@@ -170,7 +170,7 @@ def _record(kind: str, what: str, **extra: object) -> None:
     CALLS.append({"kind": kind, "what": what, **extra})
 
 
-def _auth_status(request: web.Request) -> int:
+def _auth_status(request: web.AsyncRequest) -> int:
     """200 when the Supervisor token matches, else the status the real
     Supervisor answers with (401 missing, 403 unknown)."""
     bearer = request.headers.get("Authorization", "")
@@ -188,7 +188,7 @@ def _ok(data: object) -> web.Response:
     return web.json_response({"result": "ok", "data": data})
 
 
-async def addon_info(request: web.Request) -> web.Response:
+async def addon_info(request: web.AsyncRequest) -> web.Response:
     if (status := _auth_status(request)) != 200:
         raise _deny("supervisor", "GET /addons/self/info", status)
     _record("supervisor", "GET /addons/self/info", status=200)
@@ -206,7 +206,7 @@ async def addon_info(request: web.Request) -> web.Response:
     )
 
 
-async def discovery(request: web.Request) -> web.Response:
+async def discovery(request: web.AsyncRequest) -> web.Response:
     if (status := _auth_status(request)) != 200:
         raise _deny("supervisor", "POST /discovery", status)
     body = await request.json()
@@ -219,7 +219,7 @@ async def discovery(request: web.Request) -> web.Response:
     return _ok({"uuid": uuid.uuid4().hex})
 
 
-async def core_rest(request: web.Request) -> web.Response:
+async def core_rest(request: web.AsyncRequest) -> web.Response:
     tail = request.match_info["tail"]
     what = f"{request.method} /api/{tail}"
     if (status := _auth_status(request)) != 200:
@@ -262,20 +262,19 @@ async def core_rest(request: web.Request) -> web.Response:
     return web.json_response({"message": "Not found"}, status=404)
 
 
-async def core_ws(request: web.Request) -> web.WebSocketResponse:
-    ws = web.WebSocketResponse()
-    await ws.prepare(request)
+async def core_ws(request: web.AsyncRequest) -> None:
+    ws = await request.websocket()
     await ws.send_json({"type": "auth_required", "ha_version": HA_VERSION})
     try:
         hello = await ws.receive_json(timeout=10)
     except TimeoutError, TypeError, ValueError:
         await ws.close()
-        return ws
+        return
     if hello.get("access_token") != request.app[TOKEN_KEY]:
         _record("ws", "auth", status="auth_invalid")
         await ws.send_json({"type": "auth_invalid", "message": "Invalid access"})
         await ws.close()
-        return ws
+        return
     await ws.send_json({"type": "auth_ok", "ha_version": HA_VERSION})
     async for msg in ws:
         if msg.type != WSMsgType.TEXT:
@@ -302,18 +301,17 @@ async def core_ws(request: web.Request) -> web.WebSocketResponse:
                     "error": {"code": "unknown_command", "message": "Unknown command."},
                 }
             )
-    return ws
 
 
-async def calls_view(request: web.Request) -> web.Response:
+async def calls_view(request: web.AsyncRequest) -> web.Response:
     return web.json_response(CALLS)
 
 
-async def users_view(request: web.Request) -> web.Response:
+async def users_view(request: web.AsyncRequest) -> web.Response:
     return web.json_response(USERS)
 
 
-async def fallback(request: web.Request) -> web.Response:
+async def fallback(request: web.AsyncRequest) -> web.Response:
     _record("supervisor", f"{request.method} {request.path}", status=404, unmocked=True)
     return web.json_response({"result": "error", "message": "not mocked"}, status=404)
 
@@ -407,7 +405,7 @@ _TABLE_MANIFEST = {
 TABLE_BUNDLE = _probe_bundle(_TABLE_MANIFEST)
 
 
-async def apps_catalog(request: web.Request) -> web.Response:
+async def apps_catalog(request: web.AsyncRequest) -> web.Response:
     base = f"{request.scheme}://{request.host}"
     entry = {
         "app_id": PROBE_APP_ID,
@@ -435,27 +433,27 @@ async def apps_catalog(request: web.Request) -> web.Response:
     return web.json_response({"apps": [entry, table]})
 
 
-async def apps_bundle(request: web.Request) -> web.Response:
+async def apps_bundle(request: web.AsyncRequest) -> web.Response:
     return web.Response(body=PROBE_BUNDLE, content_type="application/gzip")
 
 
-async def table_bundle(request: web.Request) -> web.Response:
+async def table_bundle(request: web.AsyncRequest) -> web.Response:
     return web.Response(body=TABLE_BUNDLE, content_type="application/gzip")
 
 
 def build_app(token: str) -> web.Application:
     app = web.Application()
     app[TOKEN_KEY] = token
-    app.router.add_get("/_apps/catalog.json", apps_catalog)
-    app.router.add_get(f"/_apps/{PROBE_APP_ID}.tgz", apps_bundle)
-    app.router.add_get(f"/_apps/{TABLE_APP_ID}.tgz", table_bundle)
-    app.router.add_get("/addons/self/info", addon_info)
-    app.router.add_post("/discovery", discovery)
-    app.router.add_get("/core/api/websocket", core_ws)
-    app.router.add_route("*", "/core/api/{tail:.*}", core_rest)
-    app.router.add_get("/_log", calls_view)
-    app.router.add_get("/_users", users_view)
-    app.router.add_route("*", "/{tail:.*}", fallback)
+    app.add_route("GET", "/_apps/catalog.json", apps_catalog)
+    app.add_route("GET", f"/_apps/{PROBE_APP_ID}.tgz", apps_bundle)
+    app.add_route("GET", f"/_apps/{TABLE_APP_ID}.tgz", table_bundle)
+    app.add_route("GET", "/addons/self/info", addon_info)
+    app.add_route("POST", "/discovery", discovery)
+    app.add_route("GET", "/core/api/websocket", core_ws)
+    app.add_route("*", "/core/api/{tail:.*}", core_rest)
+    app.add_route("GET", "/_log", calls_view)
+    app.add_route("GET", "/_users", users_view)
+    app.add_route("*", "/{tail:.*}", fallback)
     return app
 
 
@@ -465,12 +463,8 @@ def main() -> None:
     parser.add_argument("--token", required=True)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    web.run_app(
-        build_app(args.token),
-        host="127.0.0.1",
-        port=args.port,
-        print=lambda *_: print(f"fake supervisor on {args.port}", flush=True),
-    )
+    log.info("fake supervisor on %d", args.port)
+    web.run_app(build_app(args.token), host="127.0.0.1", port=args.port)
 
 
 if __name__ == "__main__":

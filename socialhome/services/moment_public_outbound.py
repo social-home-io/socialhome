@@ -64,7 +64,8 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-import aiohttp
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..crypto import ed25519_public_key
 from ..domain.child_protection import ProtectedCapability
@@ -80,6 +81,7 @@ from ..domain.federation import FederationEventType
 from ..domain.moment import Moment
 from ..domain.moment_public import public_author_bio, public_profile_rev
 from ..federation.keywrap_seal import KEM_SUITE_X25519
+from ..http_client import total_timeout
 from ..infrastructure.event_bus import EventBus
 from ..moment_origin import delete_cert_of, sign_moment_origin
 from ..moment_public_seal import (
@@ -154,7 +156,7 @@ class MomentPublicOutbound(ProtectionGateMixin):
         gfs_repo: AbstractGfsConnectionRepo,
         key_outbound: MomentPublicKeyOutbound,
         gfs_service: GfsConnectionService,
-        http_client: aiohttp.ClientSession | None = None,
+        http_client: AsyncClient | None = None,
     ) -> None:
         self._bus = bus
         self._keys = key_outbound
@@ -204,7 +206,7 @@ class MomentPublicOutbound(ProtectionGateMixin):
     def attach_media(self, media: MomentPublicMediaOutbound) -> None:
         self._media = media
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_session(self, session: AsyncClient) -> None:
         if self._http_client is None:
             self._http_client = session
 
@@ -529,25 +531,25 @@ class MomentPublicOutbound(ProtectionGateMixin):
         if conn is None or conn.status != "active":
             return PublishOutcome.permanent()
         try:
-            async with self._http_client.post(
+            resp = await self._http_client.post(
                 f"{conn.inbox_url}{_PATHS['delete_cert']}",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=body,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                outcome = classify_cert_status(
-                    resp.status, resp.headers.get("Retry-After")
+                timeout=total_timeout(10),
+            )
+            outcome = classify_cert_status(
+                resp.status_code, resp.headers.get("Retry-After")
+            )
+            if outcome.kind != "delivered":
+                log.warning(
+                    "moment_public.outbound: GFS %s refused a delete"
+                    " certificate — HTTP %d (%s)",
+                    gfs_id,
+                    resp.status_code,
+                    "will retry" if outcome.kind == "transient" else "final",
                 )
-                if outcome.kind != "delivered":
-                    log.warning(
-                        "moment_public.outbound: GFS %s refused a delete"
-                        " certificate — HTTP %d (%s)",
-                        gfs_id,
-                        resp.status,
-                        "will retry" if outcome.kind == "transient" else "final",
-                    )
-                return outcome
-        except (aiohttp.ClientError, TimeoutError) as exc:
+            return outcome
+        except (WirehawkError, TimeoutError) as exc:
             log.warning(
                 "moment_public.outbound: GFS %s delete certificate failed: %s",
                 gfs_id,
@@ -655,22 +657,22 @@ class MomentPublicOutbound(ProtectionGateMixin):
             return False
         path = _PATHS[kind]
         try:
-            async with self._http_client.post(
+            resp = await self._http_client.post(
                 f"{conn.inbox_url}{path}",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 300:
-                    log.warning(
-                        "moment_public.outbound: GFS %s rejected %s — HTTP %d",
-                        gfs_id,
-                        kind,
-                        resp.status,
-                    )
-                    return False
-                return True
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(10),
+            )
+            if resp.status_code >= 300:
+                log.warning(
+                    "moment_public.outbound: GFS %s rejected %s — HTTP %d",
+                    gfs_id,
+                    kind,
+                    resp.status_code,
+                )
+                return False
+            return True
+        except WirehawkError as exc:
             log.warning(
                 "moment_public.outbound: GFS %s %s failed: %s",
                 gfs_id,

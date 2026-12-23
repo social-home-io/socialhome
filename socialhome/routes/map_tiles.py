@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import map_tile_service_key, media_signer_key
 from ..security import error_response
@@ -73,7 +73,7 @@ class MapTileView(BaseView):
             x = int(self.request.query.get("x", ""))
             y = int(self.request.query.get("y", ""))
         except ValueError:
-            # Parsing, not a domain error: ``BaseView._iter`` maps a
+            # Parsing, not a domain error: ``BaseView.dispatch`` maps a
             # bubbled ValueError to 422, and a malformed query is a 400.
             return error_response(
                 400,
@@ -93,7 +93,7 @@ class MapConfigView(BaseView):
     """``GET /api/map/config`` — signed tile template + attribution."""
 
     async def get(self) -> web.StreamResponse:
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is None:
             # Fail closed: an unsigned template would 401 on every tile,
             # so say so instead of shipping a URL that cannot work.

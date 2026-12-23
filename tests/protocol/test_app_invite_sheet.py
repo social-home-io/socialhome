@@ -103,9 +103,9 @@ async def _peer(db, instance_id: str, source: str, uid: str, username: str) -> N
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     app = create_app(_config(tmp_dir))
-    client = await aiohttp_client(app)
+    client = await app_client(app)
     db = app[db_key]
     for name in ("bob", "carl"):
         await db.enqueue(
@@ -158,14 +158,14 @@ async def env(aiohttp_client, tmp_dir, monkeypatch):
 
 async def _contacts(client, who: str = "bob") -> set[str]:
     r = await client.get(f"{BASE}/contacts", headers=_auth(who))
-    assert r.status == 200
-    return {c["user_ref"] for c in (await r.json())["contacts"]}
+    assert r.status_code == 200
+    return {c["user_ref"] for c in r.json()["contacts"]}
 
 
 async def _invitable(client, who: str = "bob") -> set[str]:
     r = await client.get(f"{BASE}/invitable", headers=_auth(who))
-    assert r.status == 200
-    return {c["user_ref"] for c in (await r.json())["people"]}
+    assert r.status_code == 200
+    return {c["user_ref"] for c in r.json()["people"]}
 
 
 async def _invite(client, target: dict, who: str = "bob"):
@@ -191,7 +191,7 @@ async def test_an_app_sees_only_who_was_picked_never_the_roster(env):
     # …but the app's own read of people starts empty.
     assert await _contacts(client) == set()
     r = await _invite(client, ALICE)
-    assert r.status == 201
+    assert r.status_code == 201
     assert await _contacts(client) == {"alice"}
     assert sent == [(PEER, "app_session")]
 
@@ -200,19 +200,19 @@ async def test_an_app_cannot_message_a_session_nobody_opened(env):
     """Real hole 2: a made-up session id to an old opponent is refused
     before anything leaves — and the person doesn't become a contact."""
     _, client, _ = env
-    sid = (await (await _invite(client, ALICE)).json())["session_id"]
-    assert (await _send(client, sid, ALICE)).status == 200  # the real game
+    sid = ((await _invite(client, ALICE)).json())["session_id"]
+    assert (await _send(client, sid, ALICE)).status_code == 200  # the real game
     sent.clear()
     r = await _send(client, "brand-new-session", ALICE)
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "APP_SESSION_UNKNOWN"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_SESSION_UNKNOWN"
     r = await _send(client, "another", {**ALICE, "user_ref": "u-carl"})
-    assert r.status == 403
+    assert r.status_code == 403
     # Carl is in the household but never picked: no session, no frame.
     r = await _send(
         client, "x", {"instance_id": "", "user_ref": "u-carl", "is_local": True}
     )
-    assert r.status in (400, 403)
+    assert r.status_code in (400, 403)
     assert sent == [] and frames == []
 
 
@@ -220,12 +220,12 @@ async def test_an_app_cannot_turn_a_game_to_someone_else(env):
     app, client, _ = env
     own = app[federation_service_key].own_instance_id
     carl = {"instance_id": own, "user_ref": "u-carl", "is_local": True}
-    sid = (await (await _invite(client, ALICE)).json())["session_id"]
+    sid = ((await _invite(client, ALICE)).json())["session_id"]
     sent.clear()
     frames.clear()
     r = await _send(client, sid, carl)
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "APP_SESSION_UNKNOWN"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_SESSION_UNKNOWN"
     assert sent == [] and frames == []
 
 
@@ -256,25 +256,25 @@ async def test_an_invite_received_is_not_the_apps_until_play(env):
         )
     assert await _contacts(client) == set()
     r = await client.post(f"{BASE}/sessions/from-alice/accept", headers=_auth("bob"))
-    assert r.status == 200
+    assert r.status_code == 200
     assert await _contacts(client) == {"alice"}
-    assert (await _send(client, "from-alice", ALICE)).status == 200
+    assert (await _send(client, "from-alice", ALICE)).status_code == 200
 
 
 async def test_at_most_ten_open_invites_then_a_coded_refusal(env):
     _, client, _ = env
     for _ in range(10):
-        assert (await _invite(client, ALICE)).status == 201
+        assert (await _invite(client, ALICE)).status_code == 201
     r = await _invite(client, ALICE)
-    assert r.status == 429
-    err = (await r.json())["error"]
+    assert r.status_code == 429
+    err = r.json()["error"]
     assert err["code"] == "APP_INVITES_OPEN_LIMIT"
     assert err["params"] == {"limit": 10}
     assert len(sent) == 10
     r = await client.get(f"{BASE}/invitable", headers=_auth("bob"))
-    assert (await r.json())["invites"]["open"] == 10
+    assert r.json()["invites"]["open"] == 10
     # Per person: Carl still can.
-    assert (await _invite(client, ALICE, who="carl")).status == 201
+    assert (await _invite(client, ALICE, who="carl")).status_code == 201
 
 
 async def test_a_household_addressed_body_names_nobody(env):
@@ -284,13 +284,13 @@ async def test_a_household_addressed_body_names_nobody(env):
         json={"peer_instance_id": PEER},
         headers=_auth("bob"),
     )
-    assert r.status == 400
+    assert r.status_code == 400
     r = await client.post(
         f"{BASE}/messages",
         json={"session_id": "s", "peer_instance_id": PEER, "payload": {}},
         headers=_auth("bob"),
     )
-    assert r.status == 400
+    assert r.status_code == 400
     assert sent == []
 
 
@@ -315,7 +315,7 @@ async def test_a_protected_childs_picker_lists_only_people_it_can_message(env):
     assert {"u-carl", "alice"} <= await _invitable(client)
     assert "eve" in await _invitable(client, who="carl")
     r = await _invite(client, EVE)
-    assert r.status == 403
+    assert r.status_code == 403
     assert sent == []
     handlers = app[federation_service_key]._event_registry.handlers_for(
         FederationEventType.APP_SESSION
@@ -382,24 +382,24 @@ async def _row(db, sid: str):
 async def test_continue_picks_an_unknown_game_up_through_the_sheet_only(env):
     _, client, db = env
     # The app alone can't: the game is unknown.
-    assert (await _send(client, "old-game", ALICE)).status == 403
+    assert (await _send(client, "old-game", ALICE)).status_code == 403
     r = await _continue(client, "old-game", ALICE)
-    assert r.status == 200 and (await r.json()) == {"session_id": "old-game"}
+    assert r.status_code == 200 and r.json() == {"session_id": "old-game"}
     assert sent == [(PEER, "app_session")]
     assert tuple(await _row(db, "old-game")) == ("active", PEER, "alice")
-    assert (await _send(client, "old-game", ALICE)).status == 200
+    assert (await _send(client, "old-game", ALICE)).status_code == 200
     # A bad id never reaches the service.
-    assert (await _continue(client, "bad.id", ALICE)).status == 400
+    assert (await _continue(client, "bad.id", ALICE)).status_code == 400
 
 
 async def test_continue_never_moves_a_known_session_to_someone_else(env):
     app, client, db = env
     own = app[federation_service_key].own_instance_id
     carl = {"instance_id": own, "user_ref": "u-carl", "is_local": True}
-    sid = (await (await _invite(client, ALICE)).json())["session_id"]
+    sid = ((await _invite(client, ALICE)).json())["session_id"]
     r = await _continue(client, sid, carl)
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "APP_SESSION_TAKEN"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_SESSION_TAKEN"
     assert tuple(await _row(db, sid)) == ("active", PEER, "alice")
 
 
@@ -408,7 +408,7 @@ async def test_a_third_party_cannot_hijack_a_game_with_a_continue(env):
     Bob plays with Alice, and for one where Alice's invite waits: both are
     dropped — the rows still name Alice, nothing reaches Bob, no bell."""
     app, client, db = env
-    sid = (await (await _invite(client, ALICE)).json())["session_id"]
+    sid = ((await _invite(client, ALICE)).json())["session_id"]
     await _inbound(
         app, SPACE_ONLY, {"session_id": sid, "verb": "continue", "from_user": "eve"}
     )
@@ -447,9 +447,9 @@ async def test_an_inbound_continue_takes_only_the_continuers_moves(env):
     rows = await db.fetchall("SELECT type FROM notifications WHERE user_id='u-bob'", ())
     assert "app_challenge_continue" in {r["type"] for r in rows}
     r = await client.post(f"{BASE}/sessions/g/accept", headers=_auth("bob"))
-    assert r.status == 200
-    held = (await (await client.post(f"{BASE}/held", headers=_auth("bob"))).json())[
+    assert r.status_code == 200
+    held = ((await client.post(f"{BASE}/held", headers=_auth("bob"))).json())[
         "messages"
     ]
     assert [m["payload"] for m in held] == [{"by": "alice"}]
-    assert (await _send(client, "g", ALICE)).status == 200
+    assert (await _send(client, "g", ALICE)).status_code == 200

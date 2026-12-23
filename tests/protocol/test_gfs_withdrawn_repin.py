@@ -13,9 +13,7 @@ Marked ``@pytest.mark.security``.
 
 from __future__ import annotations
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
 from socialhome.db.database import AsyncDatabase
@@ -24,10 +22,13 @@ from socialhome.domain.space import JoinMode, Space, SpaceFeatures, SpaceType
 from socialhome.global_server import create_gfs_app
 from socialhome.global_server.app_keys import gfs_fed_repo_key
 from socialhome.global_server.domain import ClientInstance
+from socialhome.http_client import new_client
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.services.gfs_connection_service import GfsConnectionService
+from tests.http_fakes import StreamFromVerbs
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -37,13 +38,13 @@ _GFS = "gfs-e2e"
 
 async def _served_key(gfs) -> str:
     """The identity key a GFS serves — what a household pins at pairing."""
-    return (await (await gfs.get("/gfs/info")).json())["public_key"]
+    return ((await gfs.get("/gfs/info")).json())["public_key"]
 
 
 @pytest.fixture
 async def world(tmp_path):
     app = create_gfs_app(db_path=tmp_path / "gfs.db")
-    async with TestClient(TestServer(app)) as gfs:
+    async with AsyncTestClient(app) as gfs:
         owner = generate_identity_keypair()
         owner_id = derive_instance_id(owner.public_key)
         await gfs.server.app[gfs_fed_repo_key].upsert_instance(
@@ -64,7 +65,7 @@ async def world(tmp_path):
                 gfs_instance_id="gfs-inst",
                 display_name="E2E GFS",
                 public_key=await _served_key(gfs),
-                inbox_url=str(gfs.make_url("")).rstrip("/"),
+                inbox_url=gfs.server.base_url,
                 status="active",
                 paired_at="2026-01-01T00:00:00+00:00",
             )
@@ -85,7 +86,7 @@ async def world(tmp_path):
             )
         )
         await space_repo.set_space_seed(_SPACE, k1.private_key)
-        async with aiohttp.ClientSession() as session:
+        async with new_client() as session:
             svc = GfsConnectionService(
                 conn_repo, http_client=session, publish_client=session
             )
@@ -165,8 +166,8 @@ async def test_one_gfs_cannot_replay_the_pin_only_publish_to_another(tmp_path):
     app_a = create_gfs_app(db_path=tmp_path / "a" / "gfs.db")
     app_b = create_gfs_app(db_path=tmp_path / "b" / "gfs.db")
     async with (
-        TestClient(TestServer(app_a)) as ga,
-        TestClient(TestServer(app_b)) as gb,
+        AsyncTestClient(app_a) as ga,
+        AsyncTestClient(app_b) as gb,
     ):
         owner = generate_identity_keypair()
         owner_id = derive_instance_id(owner.public_key)
@@ -189,7 +190,7 @@ async def test_one_gfs_cannot_replay_the_pin_only_publish_to_another(tmp_path):
                     gfs_instance_id="gfs-" + cid,
                     display_name=cid,
                     public_key=await _served_key(gfs),
-                    inbox_url=str(gfs.make_url("")).rstrip("/"),
+                    inbox_url=gfs.server.base_url,
                     status="active",
                     paired_at="2026-01-01T00:00:00+00:00",
                 )
@@ -212,7 +213,7 @@ async def test_one_gfs_cannot_replay_the_pin_only_publish_to_another(tmp_path):
         await space_repo.set_space_seed(_SPACE, k1.private_key)
         sent: list[tuple[str, dict]] = []
 
-        class _Recording:
+        class _Recording(StreamFromVerbs):
             def __init__(self, session):
                 self._session = session
 
@@ -223,7 +224,7 @@ async def test_one_gfs_cannot_replay_the_pin_only_publish_to_another(tmp_path):
             def __getattr__(self, name):
                 return getattr(self._session, name)
 
-        async with aiohttp.ClientSession() as session:
+        async with new_client() as session:
             rec = _Recording(session)
             svc = GfsConnectionService(conn_repo, http_client=rec, publish_client=rec)
             svc.attach_publish_context(
@@ -256,7 +257,7 @@ async def test_one_gfs_cannot_replay_the_pin_only_publish_to_another(tmp_path):
                 (f"/gfs/spaces/{_SPACE}/unpublish", unpublish),
             ):
                 replayed = await gb.post(path, json=body)
-                assert replayed.status == 403
+                assert replayed.status_code == 403
                 assert (await b_repo.get_space(_SPACE)).withdrawn is False
             # And A, the server it was for, did take it.
             a_row = await ga.server.app[gfs_fed_repo_key].get_space(_SPACE)
@@ -276,8 +277,8 @@ async def test_one_gfs_cannot_replay_a_listing_publish_to_another(tmp_path):
     app_a = create_gfs_app(db_path=tmp_path / "a" / "gfs.db")
     app_b = create_gfs_app(db_path=tmp_path / "b" / "gfs.db")
     async with (
-        TestClient(TestServer(app_a)) as ga,
-        TestClient(TestServer(app_b)) as gb,
+        AsyncTestClient(app_a) as ga,
+        AsyncTestClient(app_b) as gb,
     ):
         owner = generate_identity_keypair()
         owner_id = derive_instance_id(owner.public_key)
@@ -300,7 +301,7 @@ async def test_one_gfs_cannot_replay_a_listing_publish_to_another(tmp_path):
                     gfs_instance_id="gfs-" + cid,
                     display_name=cid,
                     public_key=await _served_key(gfs),
-                    inbox_url=str(gfs.make_url("")).rstrip("/"),
+                    inbox_url=gfs.server.base_url,
                     status="active",
                     paired_at="2026-01-01T00:00:00+00:00",
                 )
@@ -323,7 +324,7 @@ async def test_one_gfs_cannot_replay_a_listing_publish_to_another(tmp_path):
         await space_repo.set_space_seed(_SPACE, k1.private_key)
         sent: list[tuple[str, dict]] = []
 
-        class _Recording:
+        class _Recording(StreamFromVerbs):
             def __init__(self, session):
                 self._session = session
 
@@ -334,7 +335,7 @@ async def test_one_gfs_cannot_replay_a_listing_publish_to_another(tmp_path):
             def __getattr__(self, name):
                 return getattr(self._session, name)
 
-        async with aiohttp.ClientSession() as session:
+        async with new_client() as session:
             rec = _Recording(session)
             svc = GfsConnectionService(conn_repo, http_client=rec, publish_client=rec)
             svc.attach_publish_context(
@@ -352,9 +353,9 @@ async def test_one_gfs_cannot_replay_a_listing_publish_to_another(tmp_path):
             assert (await a_repo.get_space(_SPACE)).name == "Only on A"
             path = f"/gfs/spaces/{_SPACE}/publish"
             replayed = await gb.post(path, json=listing)
-            assert replayed.status == 403
+            assert replayed.status_code == 403
             assert await b_repo.get_space(_SPACE) is None
             stripped = {k: v for k, v in listing.items() if k != "gfs_key"}
-            assert (await gb.post(path, json=stripped)).status == 403
+            assert (await gb.post(path, json=stripped)).status_code == 403
             assert await b_repo.get_space(_SPACE) is None
         await db.shutdown()

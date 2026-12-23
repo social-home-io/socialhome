@@ -146,7 +146,7 @@ class World:
 
 
 @pytest.fixture
-async def world(aiohttp_client, tmp_dir, monkeypatch):
+async def world(app_client, tmp_dir, monkeypatch):
     w = World()
     w.sent = []
 
@@ -158,8 +158,8 @@ async def world(aiohttp_client, tmp_dir, monkeypatch):
 
     o_app = create_app(_cfg(tmp_dir, "owner"))
     m_app = create_app(_cfg(tmp_dir, "member"))
-    await aiohttp_client(o_app)
-    await aiohttp_client(m_app)
+    await app_client(o_app)
+    await app_client(m_app)
     w.o_app, w.m_app = o_app, m_app
     o_fed = o_app[federation_service_key]
     m_fed = m_app[federation_service_key]

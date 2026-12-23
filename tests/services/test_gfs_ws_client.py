@@ -7,14 +7,19 @@ import json
 import logging
 import os
 import time
-from types import SimpleNamespace
 
-import aiohttp
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from wirehawk import (
+    ConnectError,
+    ConnectionClosedError,
+    TLSError,
+    WebSocketClosed,
+    WebSocketError,
+    WebSocketHandshakeError,
+    web,
+)
 
 from socialhome.crypto import b64url_decode, b64url_encode, verify_ed25519
 from socialhome.domain.ws_binary_frame import encode_binary_frame
@@ -22,12 +27,14 @@ from socialhome.federation.inbound_validator import (
     NoMemberCardError,
     UnpairedPeerRefusedError,
 )
+from socialhome.http_client import new_client
 from socialhome.services.gfs_ws_client import (
     ENVELOPE_MEDIA_FRAME,
     RING_CONNECTED_FRAME,
     GfsWebSocketClient,
     _to_ws_url,
 )
+from tests.http_harness import AsyncTestServer
 
 try:
     import pytest_socket  # noqa: F401
@@ -90,7 +97,7 @@ def _make_idle_client() -> GfsWebSocketClient:
         gfs_url="http://gfs.invalid",
         instance_id="sh-1",
         signing_key=b"\x00" * 32,
-        session_factory=aiohttp.ClientSession,
+        session_factory=new_client,
         on_relay=_noop,
     )
 
@@ -144,28 +151,26 @@ class _FakeGfsServer:
 
     def __init__(self) -> None:
         self.hellos: list[dict] = []
-        self.last_ws: web.WebSocketResponse | None = None
+        self.last_ws: web.AsyncWebSocket | None = None
         self.connect_count: int = 0
         self.outbound: asyncio.Queue[dict] = asyncio.Queue()
         self.close_first_connect: bool = False
         self.close_code: int = 4401
-        self.close_message: bytes = b"reject"
+        self.close_reason: str = "reject"
         # When True, EVERY connect's hello is closed (not just the first).
         self.always_close: bool = False
 
-    async def handler(self, request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse()
-        await ws.prepare(request)
+    async def handler(self, request: web.Request) -> None:
+        ws = await request.websocket()
         self.connect_count += 1
         msg = await ws.receive(timeout=5)
         self.hellos.append(json.loads(msg.data))
         if self.always_close or (self.close_first_connect and self.connect_count == 1):
-            await ws.close(code=self.close_code, message=self.close_message)
-            return ws
+            await ws.close(code=self.close_code, reason=self.close_reason)
+            return
         self.last_ws = ws
         # Read the client's side too, like the real GFS route does: that is
-        # what answers the client's CLOSE frame. Without a reader the client's
-        # ``close()`` waits out aiohttp's 10 s close-handshake timeout.
+        # what answers the client's CLOSE frame.
         reader = asyncio.create_task(self._read_until_closed(ws))
         # Drain queued outbound frames for the duration of the connection.
         try:
@@ -180,17 +185,15 @@ class _FakeGfsServer:
                         break
                     continue
                 await ws.send_json(frame)
-        except ConnectionResetError:
+        except WebSocketClosed:
             # The client went away mid-send.
             pass
         finally:
             reader.cancel()
-        return ws
 
     @staticmethod
-    async def _read_until_closed(ws: web.WebSocketResponse) -> None:
-        # ``async for`` ends on the client's CLOSE, which aiohttp answers
-        # (``autoclose``) before the iterator stops.
+    async def _read_until_closed(ws: web.AsyncWebSocket) -> None:
+        # Ends on the client's CLOSE, which was answered by then.
         async for _msg in ws:
             pass
 
@@ -199,17 +202,17 @@ class _FakeGfsServer:
 async def fake_gfs():
     server_obj = _FakeGfsServer()
     app = web.Application()
-    app.router.add_get("/gfs/ws", server_obj.handler)
-    server = TestServer(app)
-    await server.start_server()
-    server_obj.url = str(server.make_url("/")).rstrip("/")
+    app.add_route("GET", "/gfs/ws", server_obj.handler)
+    server = AsyncTestServer(app)
+    await server.start()
+    server_obj.url = server.base_url
     yield server_obj
     await server.close()
 
 
 @pytest.fixture
 async def http_session():
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session
 
 
@@ -904,7 +907,7 @@ async def test_client_sets_last_auth_error_on_4401(fake_gfs, http_session):
     seed, _pub = _gen_keypair()
     fake_gfs.always_close = True
     fake_gfs.close_code = 4401
-    fake_gfs.close_message = b"unknown-instance"
+    fake_gfs.close_reason = "unknown-instance"
 
     async def on_relay(frame: dict) -> None:
         pass
@@ -938,7 +941,7 @@ async def test_client_sanitizes_malicious_close_reason(fake_gfs, http_session):
     fake_gfs.close_code = 4401
     # Newline + control chars + overlong. The WS close reason is ≤123 bytes;
     # stay under that so the close frame itself is valid.
-    fake_gfs.close_message = ("evil\nINFO:forged log line" + "x" * 90).encode()
+    fake_gfs.close_reason = "evil\nINFO:forged log line" + "x" * 90
 
     async def on_relay(frame: dict) -> None:
         pass
@@ -977,7 +980,7 @@ async def test_client_backs_off_on_repeated_auth_rejection(fake_gfs, http_sessio
     seed, _pub = _gen_keypair()
     fake_gfs.always_close = True
     fake_gfs.close_code = 4401
-    fake_gfs.close_message = b"unknown-instance"
+    fake_gfs.close_reason = "unknown-instance"
 
     async def on_relay(frame: dict) -> None:
         pass
@@ -1018,7 +1021,7 @@ async def test_client_clean_close_reconnects_promptly(fake_gfs, http_session):
     seed, _pub = _gen_keypair()
     fake_gfs.close_first_connect = True
     fake_gfs.close_code = 1000
-    fake_gfs.close_message = b"bye"
+    fake_gfs.close_reason = "bye"
 
     async def on_relay(frame: dict) -> None:
         pass
@@ -1053,7 +1056,7 @@ async def test_client_last_auth_error_clears_on_successful_connect(
     seed, _pub = _gen_keypair()
     fake_gfs.always_close = True
     fake_gfs.close_code = 4401
-    fake_gfs.close_message = b"unknown-instance"
+    fake_gfs.close_reason = "unknown-instance"
 
     async def on_relay(frame: dict) -> None:
         pass
@@ -1499,7 +1502,8 @@ async def _loop_once_with(
 @pytest.mark.parametrize(
     "exc",
     [
-        aiohttp.ClientConnectionError("cannot connect"),
+        ConnectError("cannot connect"),
+        ConnectionClosedError("server closed"),
         ConnectionRefusedError("refused"),
         TimeoutError(),
     ],
@@ -1555,13 +1559,113 @@ async def test_a_down_gfs_names_the_error_type(caplog, monkeypatch):
 
 
 async def test_a_rejected_handshake_keeps_its_traceback(caplog, monkeypatch):
-    """A 4xx/5xx on the WebSocket upgrade is not a transport error: it keeps
-    its traceback (pins aiohttp's hierarchy against an upgrade)."""
-    exc = aiohttp.WSServerHandshakeError(
-        request_info=SimpleNamespace(real_url="https://gfs.test/gfs/ws"),
-        history=(),
-        status=403,
-        message="forbidden",
-    )
+    """A 4xx/5xx on the WebSocket upgrade is not a transport error: it names
+    the status and keeps its traceback."""
+    exc = WebSocketHandshakeError("rejected", status_code=403)
     (record,) = await _loop_once_with(exc, caplog, monkeypatch)
+    assert "HTTP 403" in record.getMessage()
+    assert record.exc_info is not None
+
+
+# ── Socket options and expected disconnects ───────────────────────────────
+
+
+class _RefusingSession:
+    """``websocket()`` records its config, then fails with *error*."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+        self.configs: list = []
+
+    async def websocket(self, url, *, config=None, **_kw):
+        self.configs.append(config)
+        raise self.error
+
+
+def _client_on(session, **kw) -> GfsWebSocketClient:
+    async def _noop(_frame: dict) -> None:
+        return None
+
+    return GfsWebSocketClient(
+        gfs_url="http://gfs.invalid",
+        instance_id="sh-1",
+        signing_key=b"\x00" * 32,
+        session_factory=lambda: session,
+        on_relay=_noop,
+        **kw,
+    )
+
+
+async def test_the_socket_keeps_the_old_heartbeat_and_pong_deadline():
+    """A ping every 30 s; a peer whose pong does not come within 15 s is
+    given up."""
+    session = _RefusingSession(ConnectError("down"))
+    with pytest.raises(ConnectError):
+        await _client_on(session)._run_once("ws://gfs.invalid/gfs/ws")
+    (config,) = session.configs
+    assert config.ping_interval == 30.0
+    assert config.ping_timeout == 15.0
+    assert config.max_message_size == 4 * 1024 * 1024
+
+
+async def _one_failed_attempt(error: BaseException, caplog) -> list:
+    session = _RefusingSession(error)
+    client = _client_on(session, reconnect_delays=(30.0,))
+    with caplog.at_level(logging.INFO, logger="socialhome.services.gfs_ws_client"):
+        await client.start()
+        for _ in range(200):
+            if session.configs:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)
+        await client.stop()
+    return [r for r in caplog.records if "connection to" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectError("refused"),
+        TLSError("certificate verify failed"),
+        ConnectionClosedError("reset"),
+        TimeoutError(),
+        OSError("unreachable"),
+        WebSocketClosed(1009, "message too big"),
+        WebSocketError("frame over max_message_size"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+async def test_an_expected_disconnect_is_one_line_without_traceback(error, caplog):
+    """A GFS that is down, a broken TLS link or a socket the peer (or an
+    oversize frame) closed is an expected state of a reconnect loop: one
+    line, never a traceback on every retry."""
+    (record,) = await _one_failed_attempt(error, caplog)
+    assert record.exc_info is None
+    assert type(error).__name__ in record.getMessage()
+
+
+async def test_a_refused_upgrade_keeps_its_traceback(caplog, wirehawk_async_server):
+    """The same with a server that answers the upgrade with a 403."""
+
+    async def refuse(request: web.Request) -> web.Response:
+        return web.Response(status=403)
+
+    app = web.Application()
+    app.add_route("GET", "/gfs/ws", refuse)
+    server = await wirehawk_async_server(app)
+
+    def _refusals() -> list:
+        return [r for r in caplog.records if "HTTP 403" in r.getMessage()]
+
+    async with new_client() as session:
+        client = _client_on(session, reconnect_delays=(30.0,))
+        client._gfs_url = server.base_url
+        with caplog.at_level(logging.INFO, logger="socialhome.services.gfs_ws_client"):
+            await client.start()
+            for _ in range(200):
+                if _refusals():
+                    break
+                await asyncio.sleep(0.01)
+            await client.stop()
+    (record,) = _refusals()
     assert record.exc_info is not None

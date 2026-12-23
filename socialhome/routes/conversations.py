@@ -6,7 +6,7 @@ import logging
 from datetime import UTC, datetime
 from urllib.parse import unquote
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     bazaar_thread_service_key,
@@ -211,7 +211,7 @@ class ConversationCollectionView(BaseView):
                 user_repo=user_repo,
                 now=now,
                 withheld=withheld,
-                threads=self.request.app.get(bazaar_thread_service_key),
+                threads=self.request.app.state.get(bazaar_thread_service_key),
                 viewer_user_id=ctx.user_id,
                 viewer_protected=protected,
             )
@@ -223,7 +223,7 @@ class ConversationCollectionView(BaseView):
     def _sign(self, rows: list[dict]) -> None:
         """Sign a listing thread's photo (only that — the rest of the row
         keeps its historic shape)."""
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             for row in rows:
                 if row.get("bazaar_listing"):
@@ -323,13 +323,13 @@ class ConversationItemView(BaseView):
             user_repo=self.svc(user_repo_key),
             now=datetime.now(UTC),
             withheld=await self.guardian_block_counterparts(),
-            threads=self.request.app.get(bazaar_thread_service_key),
+            threads=self.request.app.state.get(bazaar_thread_service_key),
             viewer_user_id=ctx.user_id,
             viewer_protected=await svc.reader_protected(ctx.user_id),
         )
         if row is None:
             raise PermissionError("not a member of this conversation")
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None and row.get("bazaar_listing"):
             sign_media_urls_in(row["bazaar_listing"], signer)
         return web.json_response(row)
@@ -455,7 +455,7 @@ class ConversationMessageView(BaseView):
             limit=limit,
         )
         msgs = [m for m, _ in rows]
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         # Video messages transcode in the background — surface a live
         # ``media_status`` so the SPA shows a "Processing…" placeholder
         # until the ``.webm`` exists. One batched repo read per request.
@@ -613,7 +613,7 @@ class ConversationMembersView(BaseView):
         if conv is not None and conv.type is ConversationType.GROUP_DM:
             # Somebody who left a group is no longer on its roster.
             members = [m for m in members if m.deleted_at is None]
-        fed_repo = self.request.app.get(federation_repo_key)
+        fed_repo = self.request.app.state.get(federation_repo_key)
         household_names: dict[str, str | None] = {}
 
         async def _household(instance_id: str) -> str | None:
@@ -640,7 +640,7 @@ class ConversationMembersView(BaseView):
         # display_name + user_id (and the persisted last_seen_at fallback
         # for offline users).
         user_repo = self.svc(user_repo_key)
-        online_svc = self.request.app.get(online_status_service_key)
+        online_svc = self.request.app.state.get(online_status_service_key)
         # The exact @-token per member (``None`` → can't be mentioned), so
         # the composer inserts what this household resolves back to them.
         tokens = await self.svc(dm_service_key).mention_tokens(conv_id)
@@ -761,12 +761,9 @@ class ConversationReadView(BaseView):
         ctx = self.user
         svc = self.svc(dm_service_key)
         conv_id = self.match("id")
-        data = await self.body() if self.request.can_read_body else {}
-        if data is None:
-            # A JSON ``null`` body (older clients) reads as no body.
-            data = {}
-        if not isinstance(data, dict):
-            return error_response(422, "UNPROCESSABLE", "Body must be an object.")
+        # A JSON ``null`` body (older clients) reads as no body.
+        raw = (await self.read_raw()).strip()
+        data = await self.body() if raw not in (b"", b"null") else {}
         receipt = data.get("receipt", True)
         if not isinstance(receipt, bool):
             return error_response(422, "UNPROCESSABLE", "receipt must be a boolean.")
@@ -774,7 +771,7 @@ class ConversationReadView(BaseView):
         # Clear bell badges for this conversation in lockstep with the
         # read-receipt update — opening a thread is the natural "I've
         # seen these" signal, no separate UI gesture needed.
-        notif_svc = self.request.app.get(notification_service_key)
+        notif_svc = self.request.app.state.get(notification_service_key)
         if notif_svc is not None and ctx is not None:
             try:
                 await notif_svc.mark_read_for_dm(ctx.user_id, conv_id)

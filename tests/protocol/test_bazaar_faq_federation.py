@@ -140,7 +140,7 @@ async def _seed_listing(db) -> None:
 
 
 @pytest.fixture
-async def mesh(aiohttp_client, tmp_dir, monkeypatch):
+async def mesh(app_client, tmp_dir, monkeypatch):
     monkeypatch.setattr(FederationService, "send_with_mesh_fallback", _fake_send)
     monkeypatch.setattr(FederationService, "peer_supports", _fake_supports)
     monkeypatch.setattr(FederationService, "space_member_supports", _fake_supports)
@@ -149,7 +149,7 @@ async def mesh(aiohttp_client, tmp_dir, monkeypatch):
     houses: dict[str, House] = {}
     for name, username in USERS.items():
         app = create_app(_config(tmp_dir, name))
-        tc = await aiohttp_client(app)
+        tc = await app_client(app)
         db = app[db_key]
         row = await db.fetchone("SELECT instance_id FROM instance_identity")
         uid = f"u-{username}"
@@ -317,7 +317,7 @@ def _payload(**over) -> dict:
 async def test_an_faq_entry_reaches_every_member_household_and_nobody_else(mesh):
     s = mesh["S"]
     r = await _add(s)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     sends = _faq_sends()
     targets = {to for frm, to, _p in sends}
     assert {frm for frm, _to, _p in sends} == {s.iid}
@@ -349,27 +349,27 @@ async def test_an_faq_entry_reaches_every_member_household_and_nobody_else(mesh)
         assert row is None, name
     # Every viewer reads it with the listing — the follower included.
     c = mesh["C"]
-    detail = await (await c.tc.get(f"/api/bazaar/{BIKE}", headers=c.headers)).json()
+    detail = (await c.tc.get(f"/api/bazaar/{BIKE}", headers=c.headers)).json()
     assert [(e["question"], e["answer"]) for e in detail["faq"]] == [(QUESTION, ANSWER)]
 
 
 async def test_edits_and_removals_reach_every_member_household(mesh):
     s = mesh["S"]
-    entry = await (await _add(s)).json()
+    entry = (await _add(s)).json()
     await _pump(mesh)
     r = await s.tc.patch(
         f"/api/bazaar/{BIKE}/faq/{entry['entry_id']}",
         json={"question": "Frame size?", "answer": "58 cm."},
         headers=s.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _pump(mesh)
     for name in ("H", "B", "C"):
         assert await _held(mesh[name]) == [("Frame size?", "58 cm.")], name
     r = await s.tc.delete(
         f"/api/bazaar/{BIKE}/faq/{entry['entry_id']}", headers=s.headers
     )
-    assert r.status == 204
+    assert r.status_code == 204
     removal = _faq_sends()[-1][2]
     assert removal["removed"] is True
     assert "question" not in removal and "answer" not in removal
@@ -380,7 +380,7 @@ async def test_edits_and_removals_reach_every_member_household(mesh):
 
 async def test_a_late_edit_never_brings_a_removed_entry_back(mesh):
     s, b = mesh["S"], mesh["B"]
-    entry = await (await _add(s)).json()
+    entry = (await _add(s)).json()
     first = next(p for _f, to, p in _faq_sends() if to == b.iid)
     for sent in OUTBOX.values():
         sent.clear()
@@ -404,14 +404,14 @@ async def _first_removed_then_many_more(mesh) -> dict:
     """The seller rewords an entry, removes it, then adds and removes 24
     more over the next hours. Returns the (stale) edit as B was sent it."""
     s, b = mesh["S"], mesh["B"]
-    first = await (await _add(s, "First?", "Yes.")).json()
+    first = (await _add(s, "First?", "Yes.")).json()
     await _pump(mesh)
     r = await s.tc.patch(
         f"/api/bazaar/{BIKE}/faq/{first['entry_id']}",
         json={"question": "First, reworded?", "answer": "Yes!"},
         headers=s.headers,
     )
-    assert r.status == 200
+    assert r.status_code == 200
     stale = next(p for _f, to, p in _faq_sends() if to == b.iid)
     await _pump(mesh)
     await s.tc.delete(f"/api/bazaar/{BIKE}/faq/{first['entry_id']}", headers=s.headers)
@@ -419,11 +419,11 @@ async def _first_removed_then_many_more(mesh) -> dict:
     for n in range(24):  # well past the 20 markers v_75 first kept
         if n % 10 == 0:
             _an_hour_passes(mesh)
-        entry = await (await _add(s, f"Q{n}?", "A.")).json()
+        entry = (await _add(s, f"Q{n}?", "A.")).json()
         r = await s.tc.delete(
             f"/api/bazaar/{BIKE}/faq/{entry['entry_id']}", headers=s.headers
         )
-        assert r.status == 204, n
+        assert r.status_code == 204, n
         await _pump(mesh)
     return stale
 
@@ -493,8 +493,8 @@ async def test_the_faq_ends_with_the_listing(mesh):
 
 async def test_only_the_seller_writes_and_nothing_is_sent_otherwise(mesh):
     b, d = mesh["B"], mesh["D"]
-    assert (await _add(b)).status == 403
-    assert (await _add(mesh["R"])).status == 404
+    assert (await _add(b)).status_code == 403
+    assert (await _add(mesh["R"])).status_code == 404
     # An older member's household: no new event to a household below v_75.
     assert d.iid not in {to for _f, to, _p in _faq_sends()}
     assert _faq_sends() == []
@@ -506,8 +506,8 @@ async def test_a_protected_seller_sends_nothing(mesh):
         "UPDATE users SET child_protection_enabled=1 WHERE user_id='u-sam'", ()
     )
     r = await _add(s)
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "ACCOUNT_PROTECTED"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "ACCOUNT_PROTECTED"
     assert _faq_sends() == []
 
 
@@ -611,8 +611,8 @@ async def test_a_listing_of_another_space_is_refused(mesh):
 
 async def test_a_late_joiner_gets_the_faq_over_sync(mesh):
     s, b = mesh["S"], mesh["B"]
-    keep = await (await _add(s, "Kept?", "Yes.")).json()
-    gone = await (await _add(s, "Gone?", "Yes.")).json()
+    keep = (await _add(s, "Kept?", "Yes.")).json()
+    gone = (await _add(s, "Gone?", "Yes.")).json()
     await s.tc.delete(f"/api/bazaar/{BIKE}/faq/{gone['entry_id']}", headers=s.headers)
     # B joined late: it holds neither the listing nor its FAQ.
     await b.db.enqueue("DELETE FROM space_posts WHERE id=?", (BIKE,))
@@ -689,7 +689,7 @@ async def test_an_unpaired_member_household_gets_it_sealed_in_space_routed(
 
     monkeypatch.setattr(FederationService, "send_event", _direct)
     r = await _add(s)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     inner = [x for x in routed.sent if x["inner_event_type"] is FAQ]
     assert [x["path"][-1] for x in inner] == [b.iid]
     assert inner[0]["target_eph_pk_b64"] == "eph-pk"

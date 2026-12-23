@@ -1,4 +1,4 @@
-"""An app handed out by ``aiohttp_client`` has finished its startup sends.
+"""An app handed out by ``app_client`` has finished its startup sends.
 
 ``on_startup`` starts the peer-facing startup steps (capabilities
 announcement, the re-sync request after an upgrade) in a background task
@@ -7,7 +7,7 @@ confirmed peers and records ``FederationService.send_*`` raced that task:
 on a loaded runner it listed the freshly seeded peers and its sends landed
 in the test's recording (a stray ``INSTANCE_RESYNC_REQUEST`` ahead of the
 event under test, a ``send_event`` where none was expected). The
-``aiohttp_client`` fixture in ``tests/conftest.py`` waits for the task, so
+``app_client`` fixture in ``tests/conftest.py`` waits for the task, so
 no test has to remember to.
 """
 
@@ -51,7 +51,7 @@ def _late(monkeypatch) -> None:
 
 
 async def test_the_client_fixture_returns_after_the_startup_steps(
-    aiohttp_client, tmp_dir, monkeypatch
+    app_client, tmp_dir, monkeypatch
 ):
     ran: list[str] = []
 
@@ -62,13 +62,13 @@ async def test_the_client_fixture_returns_after_the_startup_steps(
     monkeypatch.setattr(app_module, "request_capability_resync", _resync)
     _late(monkeypatch)
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     assert ran == ["resync"]
     assert app[startup_announcer_key]._task.done()
 
 
 async def test_a_late_startup_step_never_sends_to_peers_seeded_by_the_test(
-    aiohttp_client, tmp_dir, monkeypatch
+    app_client, tmp_dir, monkeypatch
 ):
     """The shape of the flake: peers seeded right after the client is up,
     every send recorded. Startup may send nothing to them."""
@@ -80,7 +80,7 @@ async def test_a_late_startup_step_never_sends_to_peers_seeded_by_the_test(
     monkeypatch.setattr(FederationService, "send_event", _record)
     _late(monkeypatch)
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     await app[db_key].enqueue(
         "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
         " key_self_to_remote, key_remote_to_self, remote_inbox_url,"

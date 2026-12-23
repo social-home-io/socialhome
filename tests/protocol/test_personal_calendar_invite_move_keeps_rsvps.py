@@ -127,18 +127,18 @@ class _Outbound:
         self.sent.append((to_instance_id, event_type, payload))
 
 
-async def _household(aiohttp_client, tmp_dir, name: str) -> Household:
+async def _household(app_client, tmp_dir, name: str) -> Household:
     app = create_app(_config(tmp_dir, name))
-    await aiohttp_client(app)
+    await app_client(app)
     outbound = _Outbound()
     app[calendar_service_key]._federation = outbound
     return Household(app=app, db=app[db_key], sent=outbound.sent)
 
 
 @pytest.fixture
-async def pair(aiohttp_client, tmp_dir):
-    anna = await _household(aiohttp_client, tmp_dir, "org")
-    bob = await _household(aiohttp_client, tmp_dir, "inv")
+async def pair(app_client, tmp_dir):
+    anna = await _household(app_client, tmp_dir, "org")
+    bob = await _household(app_client, tmp_dir, "inv")
     await anna.db.enqueue(
         "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
         ("anna", "u-anna", "Anna"),

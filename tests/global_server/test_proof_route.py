@@ -12,7 +12,6 @@ import time
 from unittest.mock import patch
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.capabilities_sig import verify_capabilities
 from socialhome.crypto import b64url_encode, generate_identity_keypair
@@ -36,6 +35,7 @@ from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.routes import relay as relay_routes
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import AsyncTestClient
 
 BASE_URL = "https://gfs.proof.test"
 
@@ -54,7 +54,7 @@ def _cfg(tmp_path, **kw) -> GfsConfig:
 @pytest.fixture
 async def client(tmp_path):
     app = create_gfs_app(_cfg(tmp_path))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 
@@ -64,7 +64,7 @@ def _ip(n: int) -> dict[str, str]:
 
 
 async def test_info_advertises_proof_of_possession_signed(client):
-    body = await (await client.get("/gfs/info")).json()
+    body = (await client.get("/gfs/info")).json()
     assert body["capabilities"][PROOF_CAPABILITY] is True
     assert verify_capabilities(
         body["public_key"],
@@ -76,11 +76,11 @@ async def test_info_advertises_proof_of_possession_signed(client):
 
 
 async def test_proof_verifies_against_the_info_key(client):
-    info = await (await client.get("/gfs/info")).json()
+    info = (await client.get("/gfs/info")).json()
     nonce = new_proof_nonce()
     resp = await client.post(PROOF_ROUTE, json={"nonce": nonce}, headers=_ip(1))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert set(body) == {
         "gfs_instance_id",
         "gfs_key",
@@ -107,14 +107,14 @@ async def test_proof_binds_the_configured_base_url_not_the_host_header(client):
     """A relay forwarding the challenge cannot make the GFS sign the relay's
     address: the URL in the proof is the GFS's own config, whatever Host the
     request carried."""
-    info = await (await client.get("/gfs/info")).json()
+    info = (await client.get("/gfs/info")).json()
     nonce = new_proof_nonce()
     resp = await client.post(
         PROOF_ROUTE,
         json={"nonce": nonce, "base_url": "https://impostor.example"},
         headers={**_ip(2), "Host": "impostor.example"},
     )
-    body = await resp.json()
+    body = resp.json()
     assert body["base_url"] == BASE_URL
     assert not verify_possession_proof(
         info["public_key"],
@@ -138,21 +138,21 @@ async def test_proof_binds_the_configured_base_url_not_the_host_header(client):
 )
 async def test_bad_nonce_is_400(client, payload):
     resp = await client.post(PROOF_ROUTE, json=payload, headers=_ip(3))
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_non_json_body_is_400(client):
-    resp = await client.post(PROOF_ROUTE, data=b"not json", headers=_ip(4))
-    assert resp.status == 400
+    resp = await client.post(PROOF_ROUTE, content=b"not json", headers=_ip(4))
+    assert resp.status_code == 400
 
 
 async def test_oversized_body_is_413(client):
     resp = await client.post(
         PROOF_ROUTE,
-        data=b'{"nonce":"' + b"A" * 8192 + b'"}',
+        content=b'{"nonce":"' + b"A" * 8192 + b'"}',
         headers={**_ip(5), "Content-Type": "application/json"},
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 async def test_proof_is_rate_limited_per_ip(client):
@@ -160,21 +160,21 @@ async def test_proof_is_rate_limited_per_ip(client):
         resp = await client.post(
             PROOF_ROUTE, json={"nonce": new_proof_nonce()}, headers=_ip(6)
         )
-        assert resp.status == 200
+        assert resp.status_code == 200
     shed = await client.post(
         PROOF_ROUTE, json={"nonce": new_proof_nonce()}, headers=_ip(6)
     )
-    assert shed.status == 429
+    assert shed.status_code == 429
     assert shed.headers["Retry-After"] == "60"
     # Another address still gets through.
     ok = await client.post(
         PROOF_ROUTE, json={"nonce": new_proof_nonce()}, headers=_ip(7)
     )
-    assert ok.status == 200
+    assert ok.status_code == 200
 
 
 async def test_get_is_not_allowed(client):
-    assert (await client.get(PROOF_ROUTE)).status == 405
+    assert (await client.get(PROOF_ROUTE)).status_code == 405
 
 
 async def test_without_a_signing_key_the_capability_is_off_and_proof_503(
@@ -183,14 +183,14 @@ async def test_without_a_signing_key_the_capability_is_off_and_proof_503(
     """A GFS that cannot sign never advertises a proof it cannot give."""
     cluster = client.server.app[gfs_cluster_key]
     monkeypatch.setattr(cluster, "_signing_key", b"")
-    info = await (await client.get("/gfs/info")).json()
+    info = (await client.get("/gfs/info")).json()
     assert "capabilities_sig" not in info
     assert info["capabilities"][PROOF_CAPABILITY] is False
     resp = await client.post(
         PROOF_ROUTE, json={"nonce": new_proof_nonce()}, headers=_ip(8)
     )
-    assert resp.status == 503
-    assert await resp.json() == {"error": "unavailable"}
+    assert resp.status_code == 503
+    assert resp.json() == {"error": "unavailable"}
 
 
 async def test_wildcard_inferred_base_url_does_not_offer_the_proof(tmp_path):
@@ -198,14 +198,14 @@ async def test_wildcard_inferred_base_url_does_not_offer_the_proof(tmp_path):
     nobody's address, so the GFS offers no proof rather than one that fails
     for every household (which then pairs it as an older GFS)."""
     app = create_gfs_app(_cfg(tmp_path, base_url="http://0.0.0.0:8765"))
-    async with TestClient(TestServer(app)) as tc:
-        info = await (await tc.get("/gfs/info")).json()
+    async with AsyncTestClient(app) as tc:
+        info = (await tc.get("/gfs/info")).json()
         assert info["capabilities"][PROOF_CAPABILITY] is False
         assert "capabilities_sig" in info
         resp = await tc.post(
             PROOF_ROUTE, json={"nonce": new_proof_nonce()}, headers=_ip(9)
         )
-        assert resp.status == 503
+        assert resp.status_code == 503
 
 
 async def test_cluster_signs_nothing_without_a_key(client, monkeypatch):
@@ -236,16 +236,16 @@ async def test_nodes_with_a_shared_seed_and_different_ids_prove_the_same_key(
                 signing_seed_hex=seed,
             )
         )
-        tc = TestClient(TestServer(app))
-        await tc.start_server()
+        tc = AsyncTestClient(app)
+        await tc.start()
         clients.append(tc)
     try:
-        info_a = await (await clients[0].get("/gfs/info")).json()
+        info_a = (await clients[0].get("/gfs/info")).json()
         nonce = new_proof_nonce()
         resp = await clients[1].post(
             PROOF_ROUTE, json={"nonce": nonce}, headers=_ip(10)
         )
-        body = await resp.json()
+        body = resp.json()
         assert body["gfs_instance_id"] == "gfs-node-b"
         assert verify_possession_proof(
             info_a["public_key"],
@@ -274,7 +274,7 @@ async def _register(client, kp, instance_id: str, status: str) -> None:
 
 
 async def _gfs_key(client) -> str:
-    return (await (await client.get("/gfs/info")).json())["public_key"]
+    return ((await client.get("/gfs/info")).json())["public_key"]
 
 
 async def _ask(
@@ -314,8 +314,8 @@ async def test_a_registered_household_learns_its_status_signed(client, status):
     await _register(client, home, "home-a", status)
     gfs_key = await _gfs_key(client)
     nonce, question, resp = await _ask(client, home, "home-a")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["client_status"] == status
     assert verify_client_status(
         gfs_key,
@@ -339,8 +339,8 @@ async def test_an_unknown_instance_and_a_bad_signature_answer_the_same(client):
     gfs_key = await _gfs_key(client)
     for n, (kp, iid) in enumerate(((impostor, "home-a"), (home, "home-gone"))):
         nonce, question, resp = await _ask(client, kp, iid, n=60 + n)
-        assert resp.status == 200
-        body = await resp.json()
+        assert resp.status_code == 200
+        body = resp.json()
         assert body["client_status"] == "unknown"
         assert verify_client_status(
             gfs_key,
@@ -358,7 +358,7 @@ async def test_a_rejected_household_reads_unknown(client):
     await _register(client, home, "home-a", "pending")
     await client.server.app[gfs_fed_repo_key].delete_instance("home-a")
     _, _, resp = await _ask(client, home, "home-a")
-    assert (await resp.json())["client_status"] == "unknown"
+    assert resp.json()["client_status"] == "unknown"
 
 
 async def test_a_question_meant_for_another_gfs_reads_unknown(client):
@@ -368,7 +368,7 @@ async def test_a_question_meant_for_another_gfs_reads_unknown(client):
     await _register(client, home, "home-a", "banned")
     other_gfs = generate_identity_keypair().public_key.hex()
     _, _, resp = await _ask(client, home, "home-a", n=73, gfs_key=other_gfs)
-    assert (await resp.json())["client_status"] == "unknown"
+    assert resp.json()["client_status"] == "unknown"
 
 
 @pytest.mark.parametrize("suite", ["ed448", "ED25519", ""])
@@ -382,8 +382,8 @@ async def test_a_tampered_question_suite_gets_no_signed_status(client, suite):
     _, _, resp = await _ask(
         client, home, "home-a", n=70, edit=lambda b: {**b, "sig_suite": suite}
     )
-    assert resp.status == 400
-    assert "client_status_sig" not in await resp.text()
+    assert resp.status_code == 400
+    assert "client_status_sig" not in resp.text
 
 
 async def test_a_replayed_question_past_its_window_gets_no_signed_status(client):
@@ -400,12 +400,12 @@ async def test_a_replayed_question_past_its_window_gets_no_signed_status(client)
     )
     body = {"nonce": nonce, "client": question.to_wire()}
     fresh = await client.post(PROOF_ROUTE, json=body, headers=_ip(74))
-    assert (await fresh.json())["client_status"] == "pending"
+    assert fresh.json()["client_status"] == "pending"
     later = time.time() + CLIENT_STATUS_REQUEST_MAX_AGE_S + 120
     with patch.object(relay_routes.time, "time", return_value=later):
         replay = await client.post(PROOF_ROUTE, json=body, headers=_ip(75))
-    assert replay.status == 400
-    assert "client_status" not in await replay.text()
+    assert replay.status_code == 400
+    assert "client_status" not in replay.text
 
 
 async def test_a_question_from_the_future_gets_no_signed_status(client):
@@ -413,7 +413,7 @@ async def test_a_question_from_the_future_gets_no_signed_status(client):
     await _register(client, home, "home-a", "active")
     ahead = status_request_ts(time.time()) + CLIENT_STATUS_REQUEST_MAX_FUTURE_S + 120
     _, _, resp = await _ask(client, home, "home-a", n=76, ts=ahead)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 @pytest.mark.parametrize("size", [0, 32, 63, 65])
@@ -429,8 +429,8 @@ async def test_a_question_sig_of_the_wrong_length_gets_no_signed_status(client, 
         n=77,
         edit=lambda b: {**b, "sig": b64url_encode(b"x" * size)},
     )
-    assert resp.status == 400
-    assert "client_status" not in await resp.text()
+    assert resp.status_code == 400
+    assert "client_status" not in resp.text
 
 
 @pytest.mark.parametrize(
@@ -448,11 +448,11 @@ async def test_a_malformed_client_block_is_400(client, block):
         json={"nonce": new_proof_nonce(), "client": block},
         headers=_ip(71),
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_without_a_client_block_the_answer_carries_no_status(client):
     resp = await client.post(
         PROOF_ROUTE, json={"nonce": new_proof_nonce()}, headers=_ip(72)
     )
-    assert "client_status" not in await resp.json()
+    assert "client_status" not in resp.json()

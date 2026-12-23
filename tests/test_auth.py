@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
-import pytest
+from types import SimpleNamespace
+from urllib.parse import quote
 
+import pytest
+from wirehawk import web
+from wirehawk.testing import make_mocked_async_request
+
+from socialhome.app_keys import media_signer_key
 from socialhome.auth import (
     BearerTokenStrategy,
     ChainedStrategy,
     HaIngressStrategy,
+    SignedMediaStrategy,
+    require_auth,
     sha256_token_hash,
 )
+from socialhome.media_signer import MediaUrlSigner
 
 
 class _FakeRequest:
-    """Minimal stand-in for aiohttp.web.Request used by auth strategies."""
+    """Minimal stand-in for a request, as used by auth strategies."""
 
     def __init__(self, headers: dict | None = None, query: dict | None = None):
         self.headers = headers or {}
@@ -181,7 +190,7 @@ async def test_require_auth_blocks_unauthenticated():
     middleware = require_auth(NullStrategy())
     # Build a minimal mock request
     req = MagicMock()
-    req.path = "/api/protected"
+    req.path = req.raw_path = "/api/protected"
     handler = AsyncMock()
 
     resp = await middleware(req, handler)
@@ -205,7 +214,7 @@ async def test_require_auth_passes_authenticated():
 
     middleware = require_auth(GoodStrategy())
     req = MagicMock()
-    req.path = "/api/protected"
+    req.path = req.raw_path = "/api/protected"
     req.__setitem__ = MagicMock()
     handler = AsyncMock(return_value=MagicMock(status=200))
 
@@ -226,11 +235,34 @@ async def test_require_auth_skips_public_paths():
 
     middleware = require_auth(NullStrategy())
     req = MagicMock()
-    req.path = "/healthz"
+    req.path = req.raw_path = "/healthz"
     handler = AsyncMock(return_value=MagicMock(status=200))
 
     _resp = await middleware(req, handler)
     handler.assert_called_once()  # bypassed auth
+
+
+@pytest.mark.parametrize(
+    "raw_path",
+    [
+        "/api/apps/x%2Fbundle%2Fy/store",
+        "/api/spaces/x%2Fcalendar%2Fexport.ics",
+        "/api%2Fme",
+    ],
+)
+async def test_an_encoded_slash_does_not_make_a_path_public(raw_path):
+    """An app named ``x/bundle/y`` is no bundle, ``/api%2Fme`` no SPA page."""
+
+    class NullStrategy:
+        async def authenticate(self, request):
+            return None
+
+    async def handler(request):
+        raise AssertionError("reached without a session")
+
+    request = make_mocked_async_request("GET", raw_path)
+    resp = await require_auth(NullStrategy())(request, handler)
+    assert resp.status == 401
 
 
 def test_current_user_raises_without_context():
@@ -241,8 +273,6 @@ def test_current_user_raises_without_context():
 
     req = MagicMock()
     req.get.return_value = None
-    import pytest
-
     with pytest.raises(RuntimeError, match="auth middleware"):
         current_user(req)
 
@@ -265,7 +295,7 @@ def test_require_admin_non_admin_raises():
     """require_admin raises HTTPForbidden for non-admin user."""
     from unittest.mock import MagicMock
 
-    from aiohttp import web
+    from wirehawk import web
 
     from socialhome.auth import AuthContext, require_admin
     from socialhome.domain.user import User
@@ -308,24 +338,24 @@ def test_auth_context_from_user():
 class _FakeSignedRequest:
     """Minimal request for :class:`SignedMediaStrategy` (path + query + app)."""
 
-    def __init__(self, path: str, query: dict, app: dict):
+    def __init__(self, path: str, query: dict, app: SimpleNamespace):
         self.path = path
         self.query = query
         self.app = app
 
+    @property
+    def raw_path(self) -> str:
+        return quote(self.path)
+
 
 def _signed_env(path: str, *, ttl: int = 3600):
     """Return a (strategy, request) pair for a freshly signed ``path``."""
-    from socialhome.app_keys import media_signer_key
-    from socialhome.auth import SignedMediaStrategy
-    from socialhome.media_signer import MediaUrlSigner
-
     signer = MediaUrlSigner(key=b"k" * 32)
     signed = signer.sign(path, ttl=ttl)
     query = dict(
         pair.split("=", 1) for pair in signed.split("?", 1)[1].split("&") if "=" in pair
     )
-    app = {media_signer_key: signer}
+    app = SimpleNamespace(state={media_signer_key: signer})
     return SignedMediaStrategy(), _FakeSignedRequest(path, query, app)
 
 
@@ -363,6 +393,55 @@ async def test_signed_strategy_declines_unlisted_path():
     """Paths outside the allow-list are never signed-URL authorised."""
     strategy, request = _signed_env("/api/map/config")
     assert await strategy.authenticate(request) is None
+
+
+async def _signed_request_auth(signed_path: str, sent_path: str):
+    """Send *sent_path* with the signature minted for *signed_path*."""
+    signer = MediaUrlSigner(key=b"k" * 32)
+    app = web.Application()
+    app.state[media_signer_key] = signer
+    query = signer.sign(signed_path).partition("?")[2]
+    request = make_mocked_async_request("GET", f"{sent_path}?{query}", app=app)
+    return await SignedMediaStrategy().authenticate(request)
+
+
+@pytest.mark.parametrize(
+    ("signed_path", "sent_path"),
+    [
+        ("/api/spaces/s1/cover", "/api/spaces/s1%2Fcover"),
+        ("/api/spaces/s1/icon", "/api/spaces/s1%2ficon"),
+        ("/api/users/u1/picture", "/api/users%2Fu1/picture"),
+        ("/api/media/a.webp", "/api%2Fmedia%2Fa.webp"),
+        # An encoded slash in a name is no path of its own either.
+        ("/api/media/a/b.webp", "/api/media/a%2Fb.webp"),
+    ],
+)
+async def test_a_signature_does_not_open_a_path_with_an_encoded_slash(
+    signed_path, sent_path
+):
+    """``/api/spaces/s1%2Fcover`` routes to the space named ``s1/cover``: the
+    signature of the cover of ``s1`` opens that picture only."""
+    assert await _signed_request_auth(signed_path, sent_path) is None
+
+
+@pytest.mark.parametrize(
+    ("signed_path", "sent_path"),
+    [
+        ("/api/media/a.webp", "/api/media/a.webp"),
+        ("/api/media/a.webp", "/api/media/%61.webp"),
+        ("/api/users/ann lee/picture", "/api/users/ann%20lee/picture"),
+        ("/api/users/zoë/picture", "/api/users/zo%C3%AB/picture"),
+        ("/api/users/50%/picture", "/api/users/50%25/picture"),
+        (
+            "/api/spaces/s/members/@a:b/picture",
+            "/api/spaces/s/members/%40a%3Ab/picture",
+        ),
+    ],
+)
+async def test_a_signed_url_may_escape_any_other_character(signed_path, sent_path):
+    ctx = await _signed_request_auth(signed_path, sent_path)
+    assert ctx is not None
+    assert ctx.auth_method == "signed_url"
 
 
 async def test_a_deprovisioned_users_token_no_longer_authenticates(env):

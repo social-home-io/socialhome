@@ -30,8 +30,8 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING
 
-import aiohttp
 import nbjson
+from wirehawk.client import AsyncClient
 
 from ..authority_cert import MAX_AUTHORITY_KEY_EPOCH
 from ..canonical_json import canonical_bytes
@@ -48,6 +48,7 @@ from ..domain.space_listing_counts import parse_listing_count
 from ..domain.space_place import PlacePin, parse_place_pin_wire, place_pin_wire
 from ..gfs_client_status import StatusRequest, sign_client_status
 from ..gfs_proof import sign_possession_proof
+from ..http_client import new_client, read_capped, total_timeout
 from ..space_join_contact import parse_join_contact
 from .cluster_relay import (
     RELAY_FORWARD_MAX_FRAME_BYTES,
@@ -2280,7 +2281,7 @@ class ClusterService:
         msg_type: str,
         payload: dict,
         *,
-        session: aiohttp.ClientSession | None = None,
+        session: AsyncClient | None = None,
     ) -> None:
         for r in await self.member_peers():
             if r.status == "offline":
@@ -2375,7 +2376,7 @@ class ClusterService:
         payload: dict,
         *,
         to: str = "",
-        session: aiohttp.ClientSession | None = None,
+        session: AsyncClient | None = None,
         read_reply: bool = False,
     ) -> dict | None:
         """POST one signed frame; raise on a transport error or a status
@@ -2384,28 +2385,29 @@ class ClusterService:
         :data:`DRAIN_HINT_REPLY_MAX_BYTES`)."""
         canonical, sig = self._signed_frame(msg_type, payload, to=to)
         own_session = session is None
-        active = session if session is not None else aiohttp.ClientSession()
+        active = session if session is not None else new_client()
         try:
-            async with active.post(
+            async with active.stream(
+                "POST",
                 f"{peer_url.rstrip('/')}/cluster/sync",
-                allow_redirects=False,
-                data=canonical,
+                follow_redirects=False,
+                content=canonical,
                 headers={
                     "Content-Type": "application/json",
                     "X-Node-Signature": sig,
                 },
-                timeout=aiohttp.ClientTimeout(total=5),
+                timeout=total_timeout(5),
             ) as resp:
                 # >= 300: a redirect is not followed, so it is not a sync.
-                if resp.status >= 300:
-                    raise RuntimeError(f"peer {peer_url} returned {resp.status}")
+                if resp.status_code >= 300:
+                    raise RuntimeError(f"peer {peer_url} returned {resp.status_code}")
                 if not read_reply:
                     return None
-                raw = bytearray()
-                async for chunk in resp.content.iter_chunked(64 * 1024):
-                    raw += chunk
-                    if len(raw) > DRAIN_HINT_REPLY_MAX_BYTES:
-                        return None
+                raw, over = await read_capped(
+                    resp.iter_bytes(), DRAIN_HINT_REPLY_MAX_BYTES
+                )
+                if over:
+                    return None
                 try:
                     reply = nbjson.loads(raw)
                 except ValueError:
@@ -2417,15 +2419,13 @@ class ClusterService:
 
     async def _ping_peer(self, peer_url: str) -> bool:
         try:
-            async with (
-                aiohttp.ClientSession() as sess,
-                sess.get(
+            async with new_client() as sess:
+                resp = await sess.get(
                     f"{peer_url.rstrip('/')}/cluster/health",
-                    allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=5),
-                ) as resp,
-            ):
-                return 200 <= resp.status < 300
+                    follow_redirects=False,
+                    timeout=total_timeout(5),
+                )
+                return 200 <= resp.status_code < 300
         except Exception:
             log.debug(
                 "ClusterService._ping_peer: fail-soft error ignored", exc_info=True

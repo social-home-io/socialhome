@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import calendar_service_key
 from .base import BaseView

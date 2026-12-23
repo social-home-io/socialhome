@@ -48,7 +48,7 @@ import asyncio
 import logging
 
 import nbjson
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..domain.errors import PayloadTooLargeError
@@ -64,7 +64,12 @@ from ..federation.media_framing import (
     MEDIA_BODY_MAGIC,
     is_media_body,
 )
-from ..hardening import DEFAULT_JSON_MAX_BYTES, read_body_capped
+from ..hardening import (
+    DEFAULT_JSON_MAX_BYTES,
+    raise_body_ceiling,
+    read_body_capped,
+    reading_body,
+)
 from ..rate_limiter import client_bucket
 from .base import BaseView
 
@@ -120,6 +125,9 @@ _GENERIC_ERROR_BY_STATUS: dict[int, str] = {
     410: "gone",
     413: "envelope_too_large",
     429: "rate_limited",
+    # The body stopped arriving. Not 408: a sender's outbox drops an envelope
+    # for good on a 4xx, and sends it again on a 5xx.
+    503: "body_timeout",
 }
 
 
@@ -182,18 +190,18 @@ def _classify_pairing(msg: str) -> int:
 
 
 def _throttled(
-    request: web.Request, prefix: str, *, limit: int, window_s: int
+    request: web.AsyncRequest, prefix: str, *, limit: int, window_s: int
 ) -> web.Response | None:
     """The per-IP bucket of an unauthenticated federation route: a 429 with
     ``Retry-After`` when *request*'s address is over *limit* per
     *window_s*, else ``None``. The global rate-limit middleware buckets by
     user_id (empty here), so these routes would otherwise be uncapped."""
-    limiter = request.app.get(K.rate_limiter_key)
+    limiter = request.app.state.get(K.rate_limiter_key)
     if limiter is None:
         return None
     # Fall back to "unknown" so a missing peername still hits *some*
     # shared bucket.
-    bucket = f"{prefix}:{client_bucket(request.remote)}"
+    bucket = f"{prefix}:{client_bucket(request.remote_address.host)}"
     if limiter.is_allowed(bucket, limit=limit, window_s=window_s):
         return None
     return _rate_limited(limiter.retry_after_s(bucket, window_s=window_s))
@@ -210,15 +218,17 @@ def _rate_limited(retry_after_s: int) -> web.Response:
     )
 
 
-async def _read_body_head(request: web.Request) -> bytes:
+async def _read_body_head(request: web.AsyncRequest) -> bytes:
     """The first ``len(MEDIA_BODY_MAGIC)`` bytes of the body (fewer for a
     shorter body) — enough to tell a binary media body from JSON. A
     declared ``Content-Length`` over the JSON cap is refused first."""
     declared = request.content_length
     if declared is not None and declared > INBOX_MAX_BODY_BYTES:
         raise PayloadTooLargeError(INBOX_MAX_BODY_BYTES)
+    raise_body_ceiling(request, INBOX_MAX_BODY_BYTES)
     try:
-        return await request.content.readexactly(len(MEDIA_BODY_MAGIC))
+        with reading_body():
+            return await request.content.readexactly(len(MEDIA_BODY_MAGIC))
     except asyncio.IncompleteReadError as exc:
         return exc.partial
 
@@ -227,14 +237,14 @@ def _bad_body(status: int) -> web.Response:
     return web.json_response({"error": _GENERIC_ERROR_BY_STATUS[status]}, status=status)
 
 
-def _junk_key(request: web.Request) -> str:
-    return f"federation-inbox-junk:{client_bucket(request.remote)}"
+def _junk_key(request: web.AsyncRequest) -> str:
+    return f"federation-inbox-junk:{client_bucket(request.remote_address.host)}"
 
 
-def _junk_throttled(request: web.Request) -> web.Response | None:
+def _junk_throttled(request: web.AsyncRequest) -> web.Response | None:
     """``429`` while *request*'s address has spent its refusal budget
     (:data:`INBOX_JUNK_RATE_LIMIT`); a pure read — refusals charge it."""
-    limiter = request.app.get(K.rate_limiter_key)
+    limiter = request.app.state.get(K.rate_limiter_key)
     if limiter is None:
         return None
     key = _junk_key(request)
@@ -243,10 +253,10 @@ def _junk_throttled(request: web.Request) -> web.Response | None:
     return _rate_limited(limiter.retry_after_s(key, window_s=INBOX_RATE_WINDOW_S))
 
 
-def _refused(request: web.Request, response: web.Response) -> web.Response:
+def _refused(request: web.AsyncRequest, response: web.Response) -> web.Response:
     """Charge one refusal of an unproven body to its address, then answer
     *response*."""
-    limiter = request.app.get(K.rate_limiter_key)
+    limiter = request.app.state.get(K.rate_limiter_key)
     if limiter is not None:
         limiter.is_allowed(
             _junk_key(request),
@@ -289,8 +299,10 @@ class FederationInboxView(BaseView):
             return junk
         try:
             head = await _read_body_head(self.request)
-        except PayloadTooLargeError:
+        except PayloadTooLargeError, web.HTTPRequestEntityTooLarge:
             return _refused(self.request, _bad_body(413))
+        except web.HTTPRequestTimeout:
+            return _refused(self.request, _bad_body(503))
         except Exception as exc:
             log.debug("federation inbox: body read error: %s", exc, exc_info=True)
             return _refused(self.request, _bad_body(400))
@@ -321,13 +333,15 @@ class FederationInboxView(BaseView):
                 HTTPS_MEDIA_MAX_BODY_BYTES if media else INBOX_MAX_BODY_BYTES,
                 prefix=head,
             )
-        except PayloadTooLargeError:
+        except PayloadTooLargeError, web.HTTPRequestEntityTooLarge:
             return _refused(self.request, _bad_body(413))
+        except web.HTTPRequestTimeout:
+            return _refused(self.request, _bad_body(503))
         except Exception as exc:
             log.debug("federation inbox: body read error: %s", exc, exc_info=True)
             return _refused(self.request, _bad_body(400))
 
-        federation_service = self.request.app.get(K.federation_service_key)
+        federation_service = self.request.app.state.get(K.federation_service_key)
         if federation_service is None:
             log.warning(
                 "federation inbox: service not yet wired (inbox_id=%s)",

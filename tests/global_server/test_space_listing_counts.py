@@ -54,7 +54,7 @@ async def _publish(client, seed: bytes, extra: dict | None = None, **kw):
 
 
 async def _listed(client) -> dict:
-    items = (await (await client.get("/gfs/spaces")).json())["spaces"]
+    items = ((await client.get("/gfs/spaces")).json())["spaces"]
     return next(sp for sp in items if sp["space_id"] == _SPACE)
 
 
@@ -72,7 +72,7 @@ async def test_signed_counts_are_stored_and_served(gfs_client):
     resp = await _publish(
         gfs_client, seed, {"member_count": 7, "follower_count": 31}, ts=ts
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     stored = await _stored(gfs_client)
     assert (stored.member_count, stored.follower_count) == (7, 31)
     assert stored.counts_ts == datetime.fromisoformat(ts).astimezone(UTC).isoformat(
@@ -80,7 +80,7 @@ async def test_signed_counts_are_stored_and_served(gfs_client):
     )
     for item in (
         await _listed(gfs_client),
-        await (await gfs_client.get(f"/gfs/spaces/{_SPACE}")).json(),
+        (await gfs_client.get(f"/gfs/spaces/{_SPACE}")).json(),
     ):
         assert item["member_count"] == 7
         assert item["follower_count"] == 31
@@ -97,27 +97,27 @@ async def test_a_tampered_count_breaks_the_signature(gfs_client):
     )
     body["member_count"] = 500
     resp = await gfs_client.post(f"/gfs/spaces/{_SPACE}/publish", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
     # A count bolted onto a body signed without one is refused just the same.
     plain = _sign_publish_body(dict(_BASE), seed=seed, ts=_ts())
     plain["follower_count"] = 3
     resp = await gfs_client.post(f"/gfs/spaces/{_SPACE}/publish", json=plain)
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert await _stored(gfs_client) is None
 
 
 async def test_an_older_household_without_counts_shows_no_number(gfs_client):
     seed, _ = await _register_owner(gfs_client.server.app)
     # No ``ts`` either — the oldest shipped body shape still verifies.
-    assert (await _publish(gfs_client, seed)).status == 200
+    assert (await _publish(gfs_client, seed)).status_code == 200
     listed = await _listed(gfs_client)
     assert listed["member_count"] is None
     assert listed["follower_count"] is None
     stored = await _stored(gfs_client)
     assert stored.counts_ts is None
-    page = await (await gfs_client.get(f"/spaces/{_SPACE}")).text()
+    page = (await gfs_client.get(f"/spaces/{_SPACE}")).text
     assert "member" not in page and "follower" not in page
-    landing = await (await gfs_client.get("/")).text()
+    landing = (await gfs_client.get("/")).text
     assert "Garden Club" in landing
     assert "0 members" not in landing
 
@@ -128,7 +128,7 @@ async def test_an_invalid_count_is_stored_as_no_number(gfs_client, bad, caplog):
     resp = await _publish(
         gfs_client, seed, {"member_count": bad, "follower_count": bad}, ts=_ts()
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     listed = await _listed(gfs_client)
     assert (listed["member_count"], listed["follower_count"]) == (None, None)
     assert "invalid member_count" in caplog.text
@@ -143,7 +143,7 @@ async def test_the_largest_sane_count_is_kept(gfs_client):
         {"member_count": MAX_LISTING_COUNT, "follower_count": 0},
         ts=_ts(),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     listed = await _listed(gfs_client)
     assert (listed["member_count"], listed["follower_count"]) == (
         MAX_LISTING_COUNT,
@@ -159,7 +159,7 @@ async def test_an_older_publish_does_not_overwrite_newer_counts(gfs_client):
     newer = await _publish(
         gfs_client, seed, {"member_count": 9, "follower_count": 4}, ts=_ts()
     )
-    assert newer.status == 200
+    assert newer.status_code == 200
     # A delayed publish signed a minute earlier arrives late.
     older = await _publish(
         gfs_client,
@@ -167,7 +167,7 @@ async def test_an_older_publish_does_not_overwrite_newer_counts(gfs_client):
         {"member_count": 2, "follower_count": 1, "name": "Garden Club 2"},
         ts=_ts(seconds=-60),
     )
-    assert older.status == 200
+    assert older.status_code == 200
     stored = await _stored(gfs_client)
     assert (stored.member_count, stored.follower_count) == (9, 4)
     # The rest of the listing is not part of this rule.
@@ -199,8 +199,8 @@ async def test_a_publish_without_counts_keeps_them(gfs_client):
         ts=_ts(seconds=-60),
     )
     before = await _stored(gfs_client)
-    assert (await _publish(gfs_client, seed, ts=_ts())).status == 200
-    assert (await _publish(gfs_client, seed)).status == 200
+    assert (await _publish(gfs_client, seed, ts=_ts())).status_code == 200
+    assert (await _publish(gfs_client, seed)).status_code == 200
     stored = await _stored(gfs_client)
     assert (stored.member_count, stored.follower_count, stored.counts_ts) == (
         2,
@@ -214,7 +214,7 @@ async def test_counts_in_a_body_without_ts_are_not_taken(gfs_client):
     seed, _ = await _register_owner(gfs_client.server.app)
     assert (
         await _publish(gfs_client, seed, {"member_count": 9, "follower_count": 9})
-    ).status == 200
+    ).status_code == 200
     stored = await _stored(gfs_client)
     assert (stored.member_count, stored.follower_count) == (None, None)
 
@@ -229,7 +229,7 @@ async def test_a_pin_only_withdrawn_publish_keeps_the_counts(gfs_client):
         {"withdrawn": True, "gfs_key": await _gfs_key(gfs_client), "name": ""},
         ts=_ts(),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     after = await _stored(gfs_client)
     assert after.withdrawn is True
     assert (after.member_count, after.follower_count, after.counts_ts) == (
@@ -255,7 +255,7 @@ async def test_a_new_row_still_takes_the_given_subscriber_count(gfs_client):
 
 
 async def test_gfs_info_advertises_listing_counts_in_the_signed_block(gfs_client):
-    body = await (await gfs_client.get("/gfs/info")).json()
+    body = (await gfs_client.get("/gfs/info")).json()
     assert body["capabilities"]["listing_counts"] is True
     assert body["capabilities_sig"]
 
@@ -278,13 +278,11 @@ async def test_turning_followers_off_shows_only_the_member_count(gfs_client):
     stored = await _stored(gfs_client)
     assert (stored.member_count, stored.follower_count) == (3, None)
     assert (await _listed(gfs_client))["follower_count"] is None
-    space = (await (await gfs_client.get(f"/gfs/pages/spaces/{_SPACE}")).json())[
-        "space"
-    ]
+    space = ((await gfs_client.get(f"/gfs/pages/spaces/{_SPACE}")).json())["space"]
     assert (space["member_count"], space["follower_count"]) == (3, None)
-    page = await (await gfs_client.get(f"/spaces/{_SPACE}")).text()
+    page = (await gfs_client.get(f"/spaces/{_SPACE}")).text
     assert "3 members" in page and "follower" not in page
-    landing = await (await gfs_client.get("/")).text()
+    landing = (await gfs_client.get("/")).text
     assert "3 members" in landing and "follower" not in landing
 
 
@@ -296,9 +294,7 @@ async def test_viewer_json_serves_the_declared_counts(gfs_client):
     await _publish(
         gfs_client, seed, {"member_count": 1, "follower_count": 12}, ts=_ts()
     )
-    space = (await (await gfs_client.get(f"/gfs/pages/spaces/{_SPACE}")).json())[
-        "space"
-    ]
+    space = ((await gfs_client.get(f"/gfs/pages/spaces/{_SPACE}")).json())["space"]
     assert (space["member_count"], space["follower_count"]) == (1, 12)
     assert "subscriber_count" not in space
 
@@ -317,9 +313,7 @@ async def test_viewer_json_serves_null_when_nothing_was_declared(gfs_client):
         )
     )
     for sid in (_SPACE, "other"):
-        space = (await (await gfs_client.get(f"/gfs/pages/spaces/{sid}")).json())[
-            "space"
-        ]
+        space = ((await gfs_client.get(f"/gfs/pages/spaces/{sid}")).json())["space"]
         assert (space["member_count"], space["follower_count"]) == (None, None)
 
 
@@ -329,9 +323,9 @@ async def test_viewer_json_serves_null_when_nothing_was_declared(gfs_client):
 async def test_space_page_and_landing_show_members_and_followers(gfs_client):
     seed, _ = await _register_owner(gfs_client.server.app)
     await _publish(gfs_client, seed, {"member_count": 3, "follower_count": 1}, ts=_ts())
-    page = await (await gfs_client.get(f"/spaces/{_SPACE}")).text()
+    page = (await gfs_client.get(f"/spaces/{_SPACE}")).text
     assert "3 members · 1 follower" in page
-    landing = await (await gfs_client.get("/")).text()
+    landing = (await gfs_client.get("/")).text
     assert "3 members · 1 follower" in landing
     assert "posts/week" in landing
 
@@ -574,7 +568,7 @@ async def test_followers_off_without_counts_clears_a_stale_follower_count(gfs_cl
     stored = await _stored(gfs_client)
     assert (stored.member_count, stored.follower_count) == (5, None)
     assert (await _listed(gfs_client))["follower_count"] is None
-    page = await (await gfs_client.get(f"/spaces/{_SPACE}")).text()
+    page = (await gfs_client.get(f"/spaces/{_SPACE}")).text
     assert "5 members" in page and "follower" not in page
 
 

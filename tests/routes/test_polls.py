@@ -34,8 +34,8 @@ async def test_poll_vote_updates_summary(client):
         json={"option_id": "opt-y"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     counts = {o["id"]: o["vote_count"] for o in data["options"]}
     assert counts == {"opt-y": 1, "opt-n": 0}
 
@@ -52,7 +52,7 @@ async def test_poll_vote_replaces_previous_choice(client):
         json={"option_id": "opt-n"},
         headers=_auth(client._tok),
     )
-    data = await r.json()
+    data = r.json()
     counts = {o["id"]: o["vote_count"] for o in data["options"]}
     assert counts == {"opt-y": 0, "opt-n": 1}
 
@@ -64,7 +64,7 @@ async def test_poll_vote_unknown_option_422(client):
         json={"option_id": "ghost"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_poll_vote_unknown_poll_404(client):
@@ -73,7 +73,7 @@ async def test_poll_vote_unknown_poll_404(client):
         json={"option_id": "opt-y"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_poll_vote_closed_returns_409(client):
@@ -83,7 +83,7 @@ async def test_poll_vote_closed_returns_409(client):
         json={"option_id": "opt-y"},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
+    assert r.status_code == 409
 
 
 async def test_poll_retract_vote(client):
@@ -97,8 +97,8 @@ async def test_poll_retract_vote(client):
         "/api/posts/p-1/poll/vote",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     counts = {o["id"]: o["vote_count"] for o in data["options"]}
     assert counts == {"opt-y": 0, "opt-n": 0}
 
@@ -109,8 +109,8 @@ async def test_poll_close_by_author(client):
         "/api/posts/p-1/poll/close",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["closed"] is True
+    assert r.status_code == 200
+    assert r.json()["closed"] is True
 
 
 async def test_poll_close_by_non_author_forbidden(client):
@@ -127,7 +127,7 @@ async def test_poll_close_by_non_author_forbidden(client):
         "/api/posts/p-2/poll/close",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_poll_summary_after_votes(client):
@@ -136,8 +136,8 @@ async def test_poll_summary_after_votes(client):
         "/api/posts/p-1/poll",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     assert data["question"] == "Pizza?"
     assert [o["id"] for o in data["options"]] == ["opt-y", "opt-n"]
     # New shape fields — surface allow_multiple + user_vote + total.
@@ -162,8 +162,8 @@ async def test_poll_create_via_post(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["question"] == "What's for dinner?"
     assert [o["text"] for o in body["options"]] == ["Pizza", "Tacos", "Sushi"]
     assert body["allow_multiple"] is False
@@ -181,7 +181,7 @@ async def test_poll_create_too_few_options_422(client):
         json={"question": "Q", "options": ["Only one"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_poll_allow_multiple_toggle(client):
@@ -214,7 +214,7 @@ async def test_poll_allow_multiple_toggle(client):
         json={"option_id": "mo-b"},
         headers=_auth(client._tok),
     )
-    data = await r.json()
+    data = r.json()
     counts = {o["id"]: o["vote_count"] for o in data["options"]}
     assert counts == {"mo-a": 1, "mo-b": 1}
     assert set(data["user_vote"]) == {"mo-a", "mo-b"}
@@ -224,7 +224,7 @@ async def test_poll_allow_multiple_toggle(client):
         json={"option_id": "mo-a"},
         headers=_auth(client._tok),
     )
-    data2 = await r2.json()
+    data2 = r2.json()
     counts2 = {o["id"]: o["vote_count"] for o in data2["options"]}
     assert counts2 == {"mo-a": 0, "mo-b": 1}
     assert data2["user_vote"] == ["mo-b"]
@@ -234,10 +234,10 @@ async def test_poll_bad_json_400(client):
     await _seed_poll(client)
     r = await client.post(
         "/api/posts/p-1/poll/vote",
-        data="oops",
+        content="oops",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_poll_missing_option_id_422(client):
@@ -247,7 +247,7 @@ async def test_poll_missing_option_id_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── Schedule polls ────────────────────────────────────────────────────────
@@ -293,8 +293,8 @@ async def _pin_slot_ids(client, post_id: str, table: str) -> None:
 async def test_schedule_create_returns_shape(client):
     await _seed_schedule_post(client)
     r = await _create_poll(client)
-    assert r.status == 201
-    data = await r.json()
+    assert r.status_code == 201
+    data = r.json()
     assert data["title"] == "Pizza night"
     # Minted here — never the ids the caller sent.
     ids = [s["id"] for s in data["slots"]]
@@ -312,8 +312,8 @@ async def test_schedule_respond_and_summary(client):
         json={"slot_id": "slot-A", "response": "yes"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     # Per-user response rows, not aggregate counts.
     yes_rows = [
         x
@@ -343,7 +343,7 @@ async def test_schedule_respond_updates_existing(client):
         json={"slot_id": "slot-A", "response": "no"},
         headers=_auth(client._tok),
     )
-    data = await r.json()
+    data = r.json()
     responses = [x for x in data["responses"] if x["slot_id"] == "slot-A"]
     assert len(responses) == 1
     assert responses[0]["availability"] == "no"
@@ -357,8 +357,8 @@ async def test_schedule_finalize_sets_winner_and_closes(client):
         json={"slot_id": "slot-B"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     assert data["finalized_slot_id"] == "slot-B"
     assert data["closed"] is True
 
@@ -383,7 +383,7 @@ async def test_schedule_finalize_non_author_403(client):
         json={"slot_id": "slot-A"},
         headers={"Authorization": "Bearer out-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_schedule_respond_invalid_response_422(client):
@@ -394,7 +394,7 @@ async def test_schedule_respond_invalid_response_422(client):
         json={"slot_id": "slot-A", "response": "unsure"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_schedule_respond_missing_fields_422(client):
@@ -405,7 +405,7 @@ async def test_schedule_respond_missing_fields_422(client):
         json={"slot_id": "slot-A"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_schedule_retract_deletes_response(client):
@@ -420,8 +420,8 @@ async def test_schedule_retract_deletes_response(client):
         "/api/schedule-polls/sp-7/slots/slot-A/response",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     yes_for_slot = [
         x
         for x in data["responses"]

@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.global_server.app_keys import (
     gfs_admin_repo_key,
@@ -22,6 +21,7 @@ from socialhome.global_server.page_models import (
     server_name,
 )
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import AsyncTestClient
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ async def app(tmp_dir):
     app = create_gfs_app(
         GfsConfig(base_url="http://gfs.test", data_dir=str(tmp_dir), port=0)
     )
-    async with TestClient(TestServer(app)):
+    async with AsyncTestClient(app):
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(
                 instance_id="o.home",

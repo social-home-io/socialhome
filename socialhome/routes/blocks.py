@@ -16,7 +16,7 @@ or modify another user's block list.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..media_signer import sign_media_urls_in
@@ -34,7 +34,7 @@ class BlockCollectionView(BaseView):
         rows = await svc.list_blocked(self.user.username)
         people = self.svc(K.person_summary_service_key)
         payload = {"blocks": await people.enrich(self.user.user_id, rows)}
-        signer = self.request.app.get(K.media_signer_key)
+        signer = self.request.app.state.get(K.media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer)
         return self._json(payload)

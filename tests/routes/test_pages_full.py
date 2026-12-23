@@ -9,24 +9,24 @@ async def test_page_full_lifecycle(client):
     r = await client.post(
         "/api/pages", json={"title": "Wiki", "content": "Hello"}, headers=h
     )
-    assert r.status == 201
-    pid = (await r.json())["id"]
+    assert r.status_code == 201
+    pid = r.json()["id"]
 
     r = await client.get(f"/api/pages/{pid}", headers=h)
-    assert r.status == 200
-    assert (await r.json())["title"] == "Wiki"
+    assert r.status_code == 200
+    assert r.json()["title"] == "Wiki"
 
     r = await client.patch(f"/api/pages/{pid}", json={"content": "Updated"}, headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
 
     r = await client.post(f"/api/pages/{pid}/lock", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
 
     r = await client.delete(f"/api/pages/{pid}/lock", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
 
     r = await client.delete(f"/api/pages/{pid}", headers=h)
-    assert r.status in (200, 204)
+    assert r.status_code in (200, 204)
 
 
 async def test_page_list(client):
@@ -34,5 +34,5 @@ async def test_page_list(client):
     h = _auth(client._tok)
     await client.post("/api/pages", json={"title": "T", "content": "C"}, headers=h)
     r = await client.get("/api/pages", headers=h)
-    assert r.status == 200
-    assert len(await r.json()) >= 1
+    assert r.status_code == 200
+    assert len(r.json()) >= 1

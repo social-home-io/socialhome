@@ -15,7 +15,7 @@
 
 [server]
 # mode = "standalone"                   # "ha" | "standalone"
-# listen_host = "0.0.0.0"
+# listen_host = "0.0.0.0"               # every IPv4 address; "::" = IPv6 and IPv4
 # listen_port = 8099
 # log_level = "INFO"
 

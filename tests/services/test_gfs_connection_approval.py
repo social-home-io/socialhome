@@ -16,9 +16,8 @@ import logging
 import time
 from dataclasses import replace
 
-import aiohttp
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.crypto import b64url_encode, generate_identity_keypair
 from socialhome.db.database import AsyncDatabase
@@ -31,6 +30,7 @@ from socialhome.gfs_client_status import (
     verify_status_request,
 )
 from socialhome.gfs_proof import PROOF_ROUTE
+from socialhome.http_client import new_client
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.services import gfs_connection_service as svc_mod
 from socialhome.services.gfs_connection_service import GfsConnectionService
@@ -50,7 +50,7 @@ async def repo(tmp_dir):
 
 @pytest.fixture
 async def session():
-    async with aiohttp.ClientSession() as s:
+    async with new_client() as s:
         yield s
 
 
@@ -110,12 +110,12 @@ class _Gfs:
 
 
 @pytest.fixture
-async def gfs(aiohttp_server):
+async def gfs(wirehawk_async_server):
     stub = _Gfs()
     app = web.Application()
-    app.router.add_route("*", "/{tail:.*}", stub.handler)
-    server = await aiohttp_server(app)
-    stub.url = str(server.make_url("")).rstrip("/")
+    app.add_route("*", "/{tail:.*}", stub.handler)
+    server = await wirehawk_async_server(app)
+    stub.url = server.base_url
     return stub
 
 

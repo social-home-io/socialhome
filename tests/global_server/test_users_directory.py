@@ -8,7 +8,6 @@ import hashlib
 import json
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import b64url_encode, generate_identity_keypair, sign_ed25519
 from socialhome.csp import MEDIA_CSP
@@ -24,6 +23,7 @@ from socialhome.global_server.domain import (
     GfsUserRegistration,
 )
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import AsyncTestClient, mime
 
 from .conftest import assert_strict_public_page
 
@@ -41,7 +41,7 @@ def _config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 
@@ -80,7 +80,7 @@ async def _register(client, author, *, bio: str | None = None):
         },
     )
     resp = await client.post("/gfs/moments/users/register", json=body)
-    assert resp.status == 201, await resp.text()
+    assert resp.status_code == 201, resp.text
 
 
 # ── bio + directory enrichment ────────────────────────────────────────
@@ -88,7 +88,7 @@ async def _register(client, author, *, bio: str | None = None):
 
 async def test_register_persists_bio(client, author):
     await _register(client, author, bio="Mountain biker")
-    listing = await (await client.get("/gfs/moments/users")).json()
+    listing = (await client.get("/gfs/moments/users")).json()
     me = next(u for u in listing["users"] if u["user_id"] == "u-author")
     assert me["bio"] == "Mountain biker"
     assert me["display_name"] == "Alice In Bern"
@@ -107,7 +107,7 @@ async def test_register_rejects_oversize_bio(client, author):
         },
     )
     resp = await client.post("/gfs/moments/users/register", json=body)
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_directory_supports_search_query(client, author):
@@ -135,7 +135,7 @@ async def test_directory_supports_search_query(client, author):
     await client.post("/gfs/moments/users/register", json=body)
 
     resp = await client.get("/gfs/moments/users?q=bern")
-    listing = await resp.json()
+    listing = resp.json()
     assert {u["user_id"] for u in listing["users"]} == {"u-author"}
 
 
@@ -145,23 +145,23 @@ async def test_directory_supports_search_query(client, author):
 async def test_user_detail_returns_follower_count(client, author):
     await _register(client, author)
     resp = await client.get("/gfs/moments/users/u-author")
-    out = await resp.json()
-    assert resp.status == 200
+    out = resp.json()
+    assert resp.status_code == 200
     assert out["user_id"] == "u-author"
     assert out["follower_count"] == 0
 
 
 async def test_user_detail_404_for_unknown(client):
     resp = await client.get("/gfs/moments/users/u-nope")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_user_detail_html_renders_with_follow_cta(client, author):
     await _register(client, author, bio="Hello world")
     resp = await client.get("/moments/u-author")
-    text = await resp.text()
-    assert resp.status == 200
-    assert resp.content_type == "text/html"
+    text = resp.text
+    assert resp.status_code == 200
+    assert mime(resp) == "text/html"
     assert "Alice In Bern" in text
     assert "Hello world" in text
     assert "Follow on your Social Home" in text
@@ -194,8 +194,8 @@ async def test_user_detail_html_escapes_boot_payload_xss(client):
         },
     )
     resp = await client.post("/gfs/moments/users/register", json=body)
-    assert resp.status == 201, await resp.text()
-    page = await (await client.get("/moments/u-evil")).text()
+    assert resp.status_code == 201, resp.text
+    page = (await client.get("/moments/u-evil")).text
     assert "</script><script>alert(1)</script>" not in page
     assert "&lt;/script&gt;" in page
     assert "moments-root" not in page and "moment_public_viewer" not in page
@@ -224,24 +224,24 @@ async def test_picture_upload_and_fetch_round_trip(client, author):
         "/gfs/moments/users/u-author/picture",
         json=_signed_picture_body(author, bytes_=raw),
     )
-    out = await resp.json()
-    assert resp.status == 201, out
+    out = resp.json()
+    assert resp.status_code == 201, out
     assert out["digest"] == hashlib.sha256(raw).hexdigest()
 
     # Detail page now reports a digest.
-    detail = await (await client.get("/gfs/moments/users/u-author")).json()
+    detail = (await client.get("/gfs/moments/users/u-author")).json()
     assert detail["picture_digest"] == out["digest"]
 
     # Anon fetch streams bytes with strong-cache headers.
     pic = await client.get("/gfs/moments/users/u-author/picture")
-    assert pic.status == 200
+    assert pic.status_code == 200
     assert pic.headers["Cache-Control"].startswith("public")
     assert pic.headers["ETag"] == f'"{out["digest"]}"'
     assert pic.headers["Content-Type"] == "image/png"
     assert pic.headers["Content-Security-Policy"] == MEDIA_CSP
     # The GFS hardening hook pairs the media CSP with ``nosniff``.
     assert pic.headers["X-Content-Type-Options"] == "nosniff"
-    assert (await pic.read()) == raw
+    assert (pic.content) == raw
 
 
 async def test_picture_upload_rejects_other_instance(client, author):
@@ -266,7 +266,7 @@ async def test_picture_upload_rejects_other_instance(client, author):
         },
     )
     resp = await client.post("/gfs/moments/users/u-author/picture", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_picture_upload_rejects_oversize(client, author):
@@ -276,7 +276,7 @@ async def test_picture_upload_rejects_oversize(client, author):
         "/gfs/moments/users/u-author/picture",
         json=_signed_picture_body(author, bytes_=huge),
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 async def test_picture_upload_rejects_bad_mime(client, author):
@@ -285,13 +285,13 @@ async def test_picture_upload_rejects_bad_mime(client, author):
         "/gfs/moments/users/u-author/picture",
         json=_signed_picture_body(author, bytes_=b"x", mime="application/octet-stream"),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_picture_fetch_404_when_unset(client, author):
     await _register(client, author)
     resp = await client.get("/gfs/moments/users/u-author/picture")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ── Strict CSP on the directory + detail pages ──────────────────────────
@@ -301,8 +301,8 @@ async def test_directory_and_detail_pages_have_strict_csp(client, author):
     await _register(client, author, bio="Hi")
     for path in ("/moments", "/moments/u-author"):
         resp = await client.get(path)
-        assert resp.status == 200
-        assert_strict_public_page(resp, await resp.text())
+        assert resp.status_code == 200
+        assert_strict_public_page(resp, resp.text)
 
 
 # ── ranking: most followed / newest (Momentum discovery) ──────────────
@@ -362,8 +362,8 @@ async def _seed_ranked(client) -> None:
 async def test_directory_most_followed_first_with_counts(client):
     await _seed_ranked(client)
     resp = await client.get("/gfs/moments/users?sort=followers")
-    assert resp.status == 200
-    out = await resp.json()
+    assert resp.status_code == 200
+    out = resp.json()
     assert out["sort"] == "followers"
     assert [(u["user_id"], u["follower_count"]) for u in out["users"]] == [
         ("u-c", 5),
@@ -375,7 +375,7 @@ async def test_directory_most_followed_first_with_counts(client):
 async def test_directory_newest_first_by_default_with_counts(client):
     await _seed_ranked(client)
     for path in ("/gfs/moments/users", "/gfs/moments/users?sort=new"):
-        out = await (await client.get(path)).json()
+        out = (await client.get(path)).json()
         assert out["sort"] == "new"
         assert [(u["user_id"], u["follower_count"]) for u in out["users"]] == [
             ("u-a", 0),
@@ -388,12 +388,12 @@ async def test_directory_does_not_rank_a_search(client):
     """Ranking a search would recount the whole follow graph per request."""
     await _seed_ranked(client)
     resp = await client.get("/gfs/moments/users?sort=followers&q=u-b")
-    assert resp.status == 422
-    assert (await resp.json())["error"] == "search_not_ranked"
+    assert resp.status_code == 422
+    assert resp.json()["error"] == "search_not_ranked"
     # A blank search is no search — the cached ranking answers.
-    out = await (await client.get("/gfs/moments/users?sort=followers&q=%20")).json()
+    out = (await client.get("/gfs/moments/users?sort=followers&q=%20")).json()
     assert [u["user_id"] for u in out["users"]] == ["u-c", "u-b", "u-a"]
-    out = await (await client.get("/gfs/moments/users?q=u-b")).json()
+    out = (await client.get("/gfs/moments/users?q=u-b")).json()
     assert [u["user_id"] for u in out["users"]] == ["u-b"]
 
 
@@ -411,7 +411,7 @@ async def test_directory_ranks_households_not_made_up_follower_ids(client):
                 created_at=1_700_000_000,
             )
         )
-    out = await (await client.get("/gfs/moments/users?sort=followers")).json()
+    out = (await client.get("/gfs/moments/users?sort=followers")).json()
     assert [(u["user_id"], u["follower_count"]) for u in out["users"]] == [
         ("u-c", 5),
         ("u-b", 2),
@@ -431,7 +431,7 @@ async def test_directory_ties_are_newest_first(client):
                 created_at=1_700_000_000,
             )
         )
-    out = await (await client.get("/gfs/moments/users?sort=followers")).json()
+    out = (await client.get("/gfs/moments/users?sort=followers")).json()
     assert [u["user_id"] for u in out["users"]] == ["u-c", "u-a", "u-b"]
 
 
@@ -439,11 +439,11 @@ async def test_directory_ranking_drops_an_author_who_left_at_once(client):
     """The cache keeps only the order; rows are read live, so an author who
     deregisters or is suspended is gone from the next answer."""
     await _seed_ranked(client)
-    first = await (await client.get("/gfs/moments/users?sort=followers")).json()
+    first = (await client.get("/gfs/moments/users?sort=followers")).json()
     assert [u["user_id"] for u in first["users"]] == ["u-c", "u-b", "u-a"]
     registry = client._app[gfs_moment_public_registry_key]
     await registry._users.delete("u-c")
-    out = await (await client.get("/gfs/moments/users?sort=followers")).json()
+    out = (await client.get("/gfs/moments/users?sort=followers")).json()
     assert [u["user_id"] for u in out["users"]] == ["u-b", "u-a"]
 
 
@@ -469,8 +469,8 @@ async def test_directory_ranking_recounts_once_for_many_visitors(client, monkeyp
 
 async def test_directory_refuses_an_unknown_sort(client):
     resp = await client.get("/gfs/moments/users?sort=recent")
-    assert resp.status == 422
-    assert (await resp.json())["error"] == "invalid_sort"
+    assert resp.status_code == 422
+    assert resp.json()["error"] == "invalid_sort"
 
 
 async def test_directory_ranking_is_kept_for_a_while(client, monkeypatch):
@@ -491,12 +491,12 @@ async def test_directory_ranking_is_kept_for_a_while(client, monkeypatch):
                 created_at=1_700_000_000,
             )
         )
-    again = await (await client.get("/gfs/moments/users?sort=followers")).json()
+    again = (await client.get("/gfs/moments/users?sort=followers")).json()
     assert [(u["user_id"], u["follower_count"]) for u in again["users"]] == [
         ("u-c", 5),
         ("u-b", 2),
         ("u-a", 6),
     ]
     now[0] += registry_mod.RANKED_DIRECTORY_TTL_S + 1
-    later = await (await client.get("/gfs/moments/users?sort=followers")).json()
+    later = (await client.get("/gfs/moments/users?sort=followers")).json()
     assert [u["user_id"] for u in later["users"]] == ["u-a", "u-c", "u-b"]

@@ -64,8 +64,8 @@ async def seeded(client):
 
 async def _roster(client, headers) -> list[dict]:
     r = await client.get(f"/api/spaces/{_SID}/members", headers=headers)
-    assert r.status == 200, await r.text()
-    return await r.json()
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 async def test_follower_roster_is_the_members_roster(seeded):
@@ -134,8 +134,8 @@ async def test_a_follower_reads_like_a_member(seeded, path):
     answers = []
     for who in ("owner", "member", "follower"):
         r = await client.get(url, headers=hdr[who])
-        assert r.status == 200, (who, await r.text())
-        answers.append(await r.json())
+        assert r.status_code == 200, (who, r.text)
+        answers.append(r.json())
     assert answers[1] == answers[2]
 
 
@@ -155,8 +155,8 @@ async def test_reads_hide_unknown_ids(seeded, path):
 async def test_detail_carries_my_role(seeded, who, role):
     client, hdr = seeded
     r = await client.get(f"/api/spaces/{_SID}", headers=hdr[who])
-    assert r.status == 200, await r.text()
-    assert (await r.json())["my_role"] == role
+    assert r.status_code == 200, r.text
+    assert r.json()["my_role"] == role
 
 
 async def test_a_followers_own_comment_delete_follows_the_comment_switch(seeded):
@@ -176,28 +176,28 @@ async def test_a_followers_own_comment_delete_follows_the_comment_switch(seeded)
     )
     base = f"/api/spaces/{_SID}/posts/p-f6/comments"
     r = await client.post(base, json={"content": "mine"}, headers=hdr["follower"])
-    assert r.status == 201, await r.text()
-    cid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    cid = r.json()["id"]
     r = await client.post(base, json={"content": "theirs"}, headers=hdr["member"])
-    assert r.status == 201, await r.text()
-    other = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    other = r.json()["id"]
     await client._db.enqueue(
         "UPDATE spaces SET allow_subscriber_comment=0 WHERE id=?", (_SID,)
     )
     r = await client.patch(
         f"{base}/{cid}", json={"content": "edited"}, headers=hdr["follower"]
     )
-    assert r.status == 403, await r.text()
+    assert r.status_code == 403, r.text
     r = await client.delete(f"{base}/{other}", headers=hdr["follower"])
-    assert r.status == 403, await r.text()
+    assert r.status_code == 403, r.text
     r = await client.delete(f"{base}/{cid}", headers=hdr["follower"])
-    assert r.status == 403, await r.text()
-    assert (await r.json())["error"]["code"] == "SUBSCRIBER_READ_ONLY"
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == "SUBSCRIBER_READ_ONLY"
     await client._db.enqueue(
         "UPDATE spaces SET allow_subscriber_comment=1 WHERE id=?", (_SID,)
     )
     r = await client.delete(f"{base}/{cid}", headers=hdr["follower"])
-    assert r.status == 204, await r.text()
+    assert r.status_code == 204, r.text
     rows = await client._db.fetchall(
         "SELECT id, deleted FROM space_post_comments WHERE post_id='p-f6'"
     )

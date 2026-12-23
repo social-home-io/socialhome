@@ -24,7 +24,8 @@ import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-import aiohttp
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..domain.federation import GfsConnection
 from ..domain.space import (
@@ -35,6 +36,7 @@ from ..domain.space import (
 from ..domain.space_listing_counts import parse_listing_count
 from ..domain.space_place import parse_place_pin_wire
 from ..federation.join_contact_pin import candidate_from_listing, merge_pin
+from ..http_client import total_timeout
 from ..repositories.gfs_connection_repo import AbstractGfsConnectionRepo
 from ..repositories.public_space_repo import (
     AbstractPublicSpaceRepo,
@@ -73,7 +75,7 @@ class PublicSpaceDiscoveryService:
     cache_ttl_hours:
         Discard cache entries older than this on each poll.
     http_client:
-        Optional aiohttp.ClientSession-like for tests. In production the
+        Optional AsyncClient-like for tests. In production the
         shared app session is provided after construction via
         :meth:`attach_session`.
     """
@@ -97,13 +99,13 @@ class PublicSpaceDiscoveryService:
         gfs_connection_repo: AbstractGfsConnectionRepo | None = None,
         poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
         cache_ttl_hours: int = DEFAULT_CACHE_TTL_HOURS,
-        http_client: aiohttp.ClientSession | None = None,
+        http_client: AsyncClient | None = None,
     ) -> None:
         self._repo = repo
         self._gfs_connection_repo = gfs_connection_repo
         self._poll_interval = poll_interval_seconds
         self._cache_ttl = cache_ttl_hours
-        self._http_client: aiohttp.ClientSession | None = http_client
+        self._http_client: AsyncClient | None = http_client
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._refresh_event: asyncio.Event | None = None
@@ -112,8 +114,8 @@ class PublicSpaceDiscoveryService:
         #: poll at start fills it again (:meth:`listed_on`).
         self._listed_on: dict[str, frozenset[str]] | None = None
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
-        """Provide the shared aiohttp session after construction."""
+    def attach_session(self, session: AsyncClient) -> None:
+        """Provide the shared HTTP client after construction."""
         if self._http_client is None:
             self._http_client = session
 
@@ -306,23 +308,24 @@ class PublicSpaceDiscoveryService:
         # *this household's own* API route — polling it 404'd forever.
         url = f"{gfs_url.rstrip('/')}/gfs/spaces"
         try:
-            async with client.get(
+            async with client.stream(
+                "GET",
                 url,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=15),
+                follow_redirects=False,
+                timeout=total_timeout(15),
             ) as resp:
-                if resp.status != 200:
+                if resp.status_code != 200:
                     # INFO, not DEBUG: a directory that never answers means
                     # the Global tab stays permanently empty — that must be
                     # diagnosable from default logs.
                     log.info(
                         "public_space_discovery: GFS directory %s returned HTTP %d",
                         url,
-                        resp.status,
+                        resp.status_code,
                     )
                     return None
                 # Bounded read: a paired GFS is still remote input, and
-                # aiohttp caps nothing by default — an unbounded body would
+                # a buffered read holds up to 256 MiB — an unbounded body would
                 # let a hostile directory OOM the household. Over the cap
                 # reads as a failed poll (fail-soft: next tick retries).
                 body = await read_json_capped(
@@ -332,7 +335,7 @@ class PublicSpaceDiscoveryService:
                 )
                 if body is None:
                     return None
-        except (aiohttp.ClientError, TimeoutError) as exc:
+        except (WirehawkError, TimeoutError) as exc:
             # Fail-soft: a down or slow GFS is expected now and then. One
             # line naming the URL, no traceback; the next tick retries.
             log.info(

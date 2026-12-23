@@ -49,7 +49,7 @@ from .providers import (
 from .zones import HaZoneSource
 
 if TYPE_CHECKING:
-    from aiohttp import web
+    from wirehawk import web
 
     from ...repositories.instance_config_repo import AbstractInstanceConfigRepo
 
@@ -62,7 +62,7 @@ class HaAdapter(PlatformAdapter):
 
     Constructed upfront in the app factory with raw connection settings;
     the actual :class:`HaClient` is built in :meth:`on_startup` once the
-    shared ``aiohttp.ClientSession`` is available on the app. Tests can
+    shared HTTP client is available on the app. Tests can
     bypass that by injecting a pre-built ``ha_client`` kwarg.
     """
 
@@ -338,7 +338,7 @@ class HaAdapter(PlatformAdapter):
         # transport holds its first handshake until this pull reports in.
         # Every await it sat behind was pure added latency before TURN
         # credentials could reach a boot-time outbox drain.
-        federation_service = app.get(K.federation_service_key)
+        federation_service = app.state.get(K.federation_service_key)
         if federation_service is not None:
 
             async def _apply(servers: list[dict]) -> None:
@@ -361,8 +361,8 @@ class HaAdapter(PlatformAdapter):
         self._ha_bridge = HaBridgeService(
             app[K.event_bus_key],
             self,
-            users=app.get(K.user_repo_key),
-            child_protection=app.get(K.child_protection_service_key),
+            users=app.state.get(K.user_repo_key),
+            child_protection=app.state.get(K.child_protection_service_key),
         )
         self._ha_bridge.wire()
         # Mirror HA Core's ``time_zone`` into preferences.tz
@@ -372,7 +372,7 @@ class HaAdapter(PlatformAdapter):
         # restart — household timezones change rarely enough that this
         # is the right cadence. A failed read leaves the previous value
         # (initially ``'UTC'``) in place.
-        household_svc = app.get(K.preferences_service_key)
+        household_svc = app.state.get(K.preferences_service_key)
         if household_svc is not None:
             try:
                 cfg = await self._ha_client.get_config()

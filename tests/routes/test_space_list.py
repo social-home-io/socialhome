@@ -44,8 +44,8 @@ _ROW_KEYS = {
 
 async def _rows(client, headers) -> dict[str, dict]:
     r = await client.get("/api/spaces", headers=headers)
-    assert r.status == 200, await r.text()
-    return {row["id"]: row for row in await r.json()}
+    assert r.status_code == 200, r.text
+    return {row["id"]: row for row in r.json()}
 
 
 async def _row(client, headers, sid) -> dict:
@@ -151,14 +151,14 @@ async def test_one_member_count_on_every_surface(seeded):  # noqa: F811
     client, hdr, sid = seeded
     assert (await _row(client, hdr["member"], sid))["member_count"] == 4
     r = await client.get(f"/api/spaces/{sid}", headers=hdr["follower"])
-    assert (await r.json())["member_count"] == 4
+    assert r.json()["member_count"] == 4
     r = await client.get(f"/api/spaces/{sid}", headers=hdr["guest"])
-    assert r.status == 200
-    landing = await r.json()
+    assert r.status_code == 200
+    landing = r.json()
     assert "my_role" not in landing
     assert landing["member_count"] == 4
     r = await client.get("/api/household/spaces", headers=hdr["member"])
-    (listed,) = [x for x in await r.json() if x["space_id"] == sid]
+    (listed,) = [x for x in r.json() if x["space_id"] == sid]
     assert listed["member_count"] == 4
 
 
@@ -168,7 +168,7 @@ async def _takes_followers(client, hdr, sid, on: bool) -> None:
         json={"features": {"allow_subscribers": on}},
         headers=hdr["owner"],
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 async def test_one_follower_count_beside_it(seeded):  # noqa: F811
@@ -177,11 +177,11 @@ async def test_one_follower_count_beside_it(seeded):  # noqa: F811
     client, hdr, sid = seeded
     await _takes_followers(client, hdr, sid, True)
     r = await client.get(f"/api/spaces/{sid}", headers=hdr["follower"])
-    assert (await r.json())["follower_count"] == 1
+    assert r.json()["follower_count"] == 1
     r = await client.get(f"/api/spaces/{sid}", headers=hdr["guest"])
-    assert (await r.json())["follower_count"] == 1
+    assert r.json()["follower_count"] == 1
     r = await client.get("/api/household/spaces", headers=hdr["member"])
-    (listed,) = [x for x in await r.json() if x["space_id"] == sid]
+    (listed,) = [x for x in r.json() if x["space_id"] == sid]
     assert listed["follower_count"] == 1
 
 
@@ -195,12 +195,10 @@ async def test_the_followers_switch_decides_whether_a_follower_count_shows(
     async def shown() -> list[tuple[int | None, int | None]]:
         out = []
         for who in ("member", "guest"):
-            body = await (
-                await client.get(f"/api/spaces/{sid}", headers=hdr[who])
-            ).json()
+            body = (await client.get(f"/api/spaces/{sid}", headers=hdr[who])).json()
             out.append((body["member_count"], body["follower_count"]))
         r = await client.get("/api/household/spaces", headers=hdr["member"])
-        (listed,) = [x for x in await r.json() if x["space_id"] == sid]
+        (listed,) = [x for x in r.json() if x["space_id"] == sid]
         out.append((listed["member_count"], listed["follower_count"]))
         return out
 
@@ -229,8 +227,8 @@ async def test_a_follower_only_household_shows_the_hosts_shared_counts(
         (sid,),
     )
     r = await client.get(f"/api/spaces/{sid}", headers=hdr["follower"])
-    assert r.status == 200, await r.text()
-    body = await r.json()
+    assert r.status_code == 200, r.text
+    body = r.json()
     assert (body["member_count"], body["follower_count"]) == (None, None)
     await client._db.enqueue(
         "INSERT INTO peer_space_directory(instance_id, space_id, name,"
@@ -238,7 +236,7 @@ async def test_a_follower_only_household_shows_the_hosts_shared_counts(
         (sid,),
     )
     r = await client.get(f"/api/spaces/{sid}", headers=hdr["follower"])
-    body = await r.json()
+    body = r.json()
     assert (body["member_count"], body["follower_count"]) == (17, 42)
 
 
@@ -260,7 +258,7 @@ async def test_unread_posts_count_from_the_last_feed_visit(seeded):  # noqa: F81
     await _post_at(client, sid, "p-old", _OWNER[1], "2000-01-01 00:00:00")
     assert (await _row(client, hdr["member"], sid))["unread_posts"] == 0
     r = await client.post(f"/api/spaces/{sid}/feed/read", headers=hdr["member"])
-    assert r.status == 204
+    assert r.status_code == 204
     assert (await _row(client, hdr["member"], sid))["unread_posts"] == 0
     await _post_at(client, sid, "p-new", _OWNER[1], "2999-01-01 00:00:00")
     await _post_at(client, sid, "p-new2", _OWNER[1], "2999-01-02T00:00:00+00:00")
@@ -277,11 +275,11 @@ async def test_unread_posts_count_from_the_last_feed_visit(seeded):  # noqa: F81
 async def test_a_follower_marks_too_and_an_outsider_cannot(seeded):  # noqa: F811
     client, hdr, sid = seeded
     r = await client.post(f"/api/spaces/{sid}/feed/read", headers=hdr["follower"])
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.post(f"/api/spaces/{sid}/feed/read", headers=hdr["guest"])
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.post("/api/spaces/nope/feed/read", headers=hdr["guest"])
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_new_activity_survives_a_reload(seeded):  # noqa: F811

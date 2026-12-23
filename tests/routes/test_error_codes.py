@@ -1,6 +1,6 @@
 """Coded refusals over HTTP — status, ``error.code`` and ``error.params``.
 
-Each test drives the refusal through the real route + ``BaseView._iter``
+Each test drives the refusal through the real route + ``BaseView.dispatch``
 and checks three things: the HTTP status didn't change, the stable code
 the SPA translates is there, and the body carries no raw internals (user
 ids, post ids, Pillow error text).
@@ -9,8 +9,6 @@ ids, post ids, Pillow error text).
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-
-import aiohttp
 
 from socialhome.app_keys import (
     child_protection_service_key,
@@ -38,7 +36,7 @@ async def _add_user(client, username: str) -> tuple[str, str]:
 
 
 async def _error(resp) -> dict:
-    body = await resp.json()
+    body = resp.json()
     return body["error"]
 
 
@@ -56,7 +54,7 @@ async def test_already_member_join_request_is_422_already_member(client):
     r = await client.post(
         f"/api/spaces/{sid}/join-requests", json={}, headers=_auth(client._tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
     err = await _error(r)
     assert err["code"] == "ALREADY_MEMBER"
     assert "params" not in err
@@ -73,9 +71,9 @@ async def test_inviting_an_existing_member_is_403_user_already_member(client):
         json={"user_id": bob_uid},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _error(r))["code"] == "USER_ALREADY_MEMBER"
-    assert bob_uid not in await r.text()
+    assert bob_uid not in r.text
 
 
 async def test_banned_self_join_request_is_403_banned(client):
@@ -87,9 +85,9 @@ async def test_banned_self_join_request_is_403_banned(client):
     r = await client.post(
         f"/api/spaces/{sid}/join-requests", json={}, headers=_auth(bob_tok)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _error(r))["code"] == "BANNED"
-    assert bob_uid not in await r.text()
+    assert bob_uid not in r.text
 
 
 async def test_adding_a_banned_user_is_403_user_banned_without_their_id(client):
@@ -103,10 +101,10 @@ async def test_adding_a_banned_user_is_403_user_banned_without_their_id(client):
         json={"user_id": bob_uid},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     err = await _error(r)
     assert err["code"] == "USER_BANNED"
-    assert bob_uid not in await r.text()
+    assert bob_uid not in r.text
 
 
 async def test_join_request_to_invite_only_space_is_403_invite_only(client):
@@ -117,7 +115,7 @@ async def test_join_request_to_invite_only_space_is_403_invite_only(client):
     r = await client.post(
         f"/api/spaces/{sid}/join-requests", json={}, headers=_auth(bob_tok)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _error(r))["code"] == "INVITE_ONLY"
 
 
@@ -129,7 +127,7 @@ async def test_following_a_private_space_is_403_subscribe_not_allowed(client):
         sid, actor_username="admin", user_id=bob_uid
     )
     r = await client.post(f"/api/spaces/{sid}/subscribe", headers=_auth(bob_tok))
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _error(r))["code"] == "SUBSCRIBE_NOT_ALLOWED"
 
 
@@ -143,7 +141,7 @@ async def test_following_a_space_without_followers_is_403_subscribe_not_allowed(
     )
     _, bob_tok = await _add_user(client, "bob")
     r = await client.post(f"/api/spaces/{sid}/subscribe", headers=_auth(bob_tok))
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _error(r))["code"] == "SUBSCRIBE_NOT_ALLOWED"
 
 
@@ -155,13 +153,13 @@ async def test_follower_posting_is_403_subscriber_read_only(client):
     )
     _, bob_tok = await _add_user(client, "bob")
     r = await client.post(f"/api/spaces/{sid}/subscribe", headers=_auth(bob_tok))
-    assert r.status in (200, 201, 204)
+    assert r.status_code in (200, 201, 204)
     r = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "hi"},
         headers=_auth(bob_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     err = await _error(r)
     assert err["code"] == "SUBSCRIBER_READ_ONLY"
     assert err["params"] == {"action": "post"}
@@ -175,7 +173,7 @@ async def test_posting_in_an_archived_space_is_403_space_archived(client):
         json={"type": "text", "content": "hi"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _error(r))["code"] == "SPACE_ARCHIVED"
 
 
@@ -185,10 +183,10 @@ async def test_join_request_to_an_unpaired_host_is_403_not_paired(client):
         json={"host_instance_id": "inst-stranger"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     err = await _error(r)
     assert err["code"] == "NOT_PAIRED"
-    assert "inst-stranger" not in await r.text()
+    assert "inst-stranger" not in r.text
 
 
 async def test_inviting_a_too_young_member_is_403_age_restricted(client):
@@ -204,18 +202,18 @@ async def test_inviting_a_too_young_member_is_403_age_restricted(client):
         json={"user_id": bob_uid},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     err = await _error(r)
     assert err["code"] == "AGE_RESTRICTED"
     assert err["params"] == {"min_age": 16}
-    assert bob_uid not in await r.text()
+    assert bob_uid not in r.text
 
 
 async def test_accepting_an_unknown_remote_invite_is_404_invite_expired(client):
     r = await client.post(
         "/api/remote_invites/tok-gone/accept", json={}, headers=_auth(client._tok)
     )
-    assert r.status == 404
+    assert r.status_code == 404
     assert (await _error(r))["code"] == "INVITE_EXPIRED"
 
 
@@ -223,7 +221,7 @@ async def test_redeeming_an_unknown_invite_code_is_404_invite_expired(client):
     r = await client.post(
         "/api/spaces/join", json={"token": "tok-gone"}, headers=_auth(client._tok)
     )
-    assert r.status == 404
+    assert r.status_code == 404
     assert (await _error(r))["code"] == "INVITE_EXPIRED"
 
 
@@ -236,7 +234,7 @@ async def test_dm_to_yourself_is_422_dm_self(client):
         json={"username": "admin"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     assert (await _error(r))["code"] == "DM_SELF"
 
 
@@ -247,7 +245,7 @@ async def test_group_of_two_is_422_group_too_small(client):
         json={"members": ["bob"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     err = await _error(r)
     assert err["code"] == "GROUP_TOO_SMALL"
     assert err["params"] == {"min": 3}
@@ -260,14 +258,14 @@ async def test_overlong_message_is_422_dm_too_long(client):
         json={"username": "bob"},
         headers=_auth(client._tok),
     )
-    assert r.status in (200, 201)
-    conv_id = (await r.json())["id"]
+    assert r.status_code in (200, 201)
+    conv_id = r.json()["id"]
     r = await client.post(
         f"/api/conversations/{conv_id}/messages",
         json={"content": "x" * 1001},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     err = await _error(r)
     assert err["code"] == "DM_TOO_LONG"
     assert err["params"] == {"max": 1000}
@@ -278,13 +276,13 @@ async def test_dm_to_someone_who_blocked_you_is_403_dm_blocked(client):
     r = await client.post(
         "/api/blocks", json={"user_id": client._uid}, headers=_auth(bob_tok)
     )
-    assert r.status in (200, 201)
+    assert r.status_code in (200, 201)
     r = await client.post(
         "/api/conversations/dm",
         json={"username": "bob"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _error(r))["code"] == "DM_BLOCKED"
 
 
@@ -293,15 +291,15 @@ async def test_dm_to_someone_you_blocked_is_403_dm_you_blocked(client):
     r = await client.post(
         "/api/blocks", json={"user_id": bob_uid}, headers=_auth(client._tok)
     )
-    assert r.status in (200, 201)
+    assert r.status_code in (200, 201)
     r = await client.post(
         "/api/conversations/dm",
         json={"username": "bob"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _error(r))["code"] == "DM_YOU_BLOCKED"
-    assert bob_uid not in await r.text()
+    assert bob_uid not in r.text
 
 
 # ─── Calendar ────────────────────────────────────────────────────────────
@@ -330,14 +328,14 @@ async def test_rsvp_to_an_ended_event_is_422_rsvp_past(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    eid = (await r.json())["id"]
+    assert r.status_code == 201
+    eid = r.json()["id"]
     r = await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "going"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     assert (await _error(r))["code"] == "RSVP_PAST"
 
 
@@ -391,7 +389,7 @@ async def test_bid_below_the_floor_is_422_bid_too_low_with_the_floor(client):
     r = await client.post(
         "/api/bazaar/lst-low/bids", json={"amount": 900}, headers=_auth(client._tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
     err = await _error(r)
     assert err["code"] == "BID_TOO_LOW"
     assert err["params"] == {"floor_amount": 1500, "currency": "EUR"}
@@ -402,7 +400,7 @@ async def test_bidding_on_your_own_listing_is_422_own_listing(client):
     r = await client.post(
         "/api/bazaar/lst-own/bids", json={"amount": 900}, headers=_auth(client._tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
     assert (await _error(r))["code"] == "OWN_LISTING"
 
 
@@ -413,7 +411,7 @@ async def test_offering_on_your_own_listing_is_403_own_listing(client):
         json={"amount": 900},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _error(r))["code"] == "OWN_LISTING"
 
 
@@ -428,9 +426,9 @@ async def test_bidding_on_a_sold_listing_is_422_listing_not_active(client):
     r = await client.post(
         "/api/bazaar/lst-sold/bids", json={"amount": 900}, headers=_auth(client._tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
     assert (await _error(r))["code"] == "LISTING_NOT_ACTIVE"
-    assert "lst-sold" not in await r.text()
+    assert "lst-sold" not in r.text
 
 
 async def test_offering_on_a_sold_listing_is_409_listing_not_active(client):
@@ -440,9 +438,9 @@ async def test_offering_on_a_sold_listing_is_409_listing_not_active(client):
         json={"amount": 900},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
+    assert r.status_code == 409
     assert (await _error(r))["code"] == "LISTING_NOT_ACTIVE"
-    assert "lst-sold-o" not in await r.text()
+    assert "lst-sold-o" not in r.text
 
 
 # ─── Polls ───────────────────────────────────────────────────────────────
@@ -478,7 +476,7 @@ async def test_voting_on_a_closed_poll_is_409_without_the_post_id(client):
         json={"option_id": "opt-y"},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
+    assert r.status_code == 409
     err = await _error(r)
     assert err["code"] == "POLL_CLOSED"
     assert "post-poll-7" not in err["detail"]
@@ -487,19 +485,18 @@ async def test_voting_on_a_closed_poll_is_409_without_the_post_id(client):
 # ─── Pictures ────────────────────────────────────────────────────────────
 
 
-def _picture_form(data: bytes) -> aiohttp.FormData:
-    form = aiohttp.FormData()
-    form.add_field("file", data, filename="me.png", content_type="image/png")
+def _picture_form(data: bytes) -> dict:
+    form = {"file": ("me.png", data, "image/png")}
     return form
 
 
 async def test_oversized_avatar_is_422_image_too_large(client):
     r = await client.post(
         "/api/me/picture",
-        data=_picture_form(b"\0" * (10 * 1024 * 1024 + 1)),
+        files=_picture_form(b"\0" * (10 * 1024 * 1024 + 1)),
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     err = await _error(r)
     assert err["code"] == "IMAGE_TOO_LARGE"
     assert err["params"] == {"max_mb": 10}
@@ -510,13 +507,13 @@ async def test_unreadable_avatar_is_422_image_unreadable_without_pillow_text(
 ):
     r = await client.post(
         "/api/me/picture",
-        data=_picture_form(b"definitely not an image" * 20),
+        files=_picture_form(b"definitely not an image" * 20),
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     err = await _error(r)
     assert err["code"] == "IMAGE_UNREADABLE"
-    text = (await r.text()).lower()
+    text = (r.text).lower()
     assert "cannot identify" not in text
     assert "cannot open image" not in text
     assert "bytesio" not in text

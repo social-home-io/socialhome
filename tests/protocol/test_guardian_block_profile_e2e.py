@@ -64,13 +64,13 @@ async def _token(app, username: str, user_id: str) -> None:
 
 
 @pytest.fixture
-async def world(aiohttp_client, tmp_path, monkeypatch):
+async def world(app_client, tmp_path, monkeypatch):
     """A (child + guardian) and B (Rex) paired; B holds the child's full
     profile before any block."""
     a = create_app(_config(tmp_path, "a"))
     b = create_app(_config(tmp_path, "b"))
-    await aiohttp_client(a)
-    client_b = await aiohttp_client(b)
+    await app_client(a)
+    client_b = await app_client(b)
     a_id, a_pk = await _identity(a)
     b_id, b_pk = await _identity(b)
     await _pin(a, b_id, b_pk)
@@ -139,7 +139,7 @@ async def _b_holds(b, kid: str) -> tuple[str | None, str | None]:
 
 async def _picture_status(client_b, kid: str) -> int:
     resp = await client_b.get(f"/api/users/{kid}/picture", headers=REX_AUTH)
-    return resp.status
+    return resp.status_code
 
 
 async def test_b_holds_the_full_profile_before_the_block(world):
@@ -225,7 +225,7 @@ async def test_an_older_receiver_keeps_only_a_grey_placeholder(world, monkeypatc
     still serve by URL is plain grey — never the child's picture."""
     _a, b, client_b, cp, admin, kid, rex, *_ = world
     before = await client_b.get(f"/api/users/{kid}/picture", headers=REX_AUTH)
-    child_bytes = await before.read()
+    child_bytes = before.content
 
     async def _keep(self, user_id):  # the older receiver: no clear on null
         return None
@@ -236,7 +236,7 @@ async def test_an_older_receiver_keeps_only_a_grey_placeholder(world, monkeypatc
     )
     assert await _b_holds(b, kid) == (None, None)
     resp = await client_b.get(f"/api/users/{kid}/picture", headers=REX_AUTH)
-    assert resp.status == 200
-    grey = Image.open(io.BytesIO(await resp.read())).convert("RGB")
-    assert await resp.read() != child_bytes
+    assert resp.status_code == 200
+    grey = Image.open(io.BytesIO(resp.content)).convert("RGB")
+    assert resp.content != child_bytes
     assert set(grey.get_flattened_data()) == {(204, 204, 204)}
