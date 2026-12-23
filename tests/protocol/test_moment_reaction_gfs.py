@@ -27,9 +27,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from datetime import UTC, datetime, timedelta
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType
 
 import pytest
 
@@ -746,19 +745,20 @@ async def test_an_offline_author_gets_the_reaction_when_it_reconnects(
     ]
 
 
-def _fake_clock(monkeypatch) -> list[float]:
-    """Drive the GFS rate limiters' clock (``public.time.monotonic``)."""
+def _fake_clock(gfs) -> list[float]:
+    """Drive the clock of the GFS's two reaction limits."""
     clock = [1_000_000.0]
-    monkeypatch.setattr(
-        public_mod,
-        "time",
-        SimpleNamespace(monotonic=lambda: clock[0], time=time.time),
-    )
+    registry = gfs._app[gfs_moment_public_registry_key]
+    for name in ("_reactions_author", "_reactions_household"):
+        limit = getattr(registry, name).limit
+        setattr(
+            registry, name, public_mod.minute_limiter(limit, clock=lambda: clock[0])
+        )
     return clock
 
 
 async def test_reactions_never_evict_an_offline_authors_moments_or_space_items(
-    gfs, world, frames, monkeypatch
+    gfs, world, frames
 ):
     """#1179 F1: any household that follows a public author can post
     reactions the GFS can't open. For an author household that is offline
@@ -766,7 +766,7 @@ async def test_reactions_never_evict_an_offline_authors_moments_or_space_items(
     ``RELAY_QUEUE_MAX_REACTIONS_PER_RECIPIENT`` (the newest), and never at
     the cost of its queued public moments or space items — however many
     are sent (here 540, over twice the household's 250-row queue)."""
-    clock = _fake_clock(monkeypatch)
+    clock = _fake_clock(gfs)
     relay = gfs._app[gfs_envelope_relay_key]
     frames.offline.add("inst-author")
     moment = {"type": "incoming_public_moment", "payload": {"sentinel": True}}
@@ -794,12 +794,12 @@ async def test_reactions_never_evict_an_offline_authors_moments_or_space_items(
 
 
 async def test_reactions_delivered_on_another_node_spend_no_queue_room(
-    gfs, world, frames, monkeypatch
+    gfs, world, frames
 ):
     """#1179 F2: a reaction the node holding the author's socket delivered
     queued nothing, so it uses up nothing — after any number of them, a
     reaction for the author once it is offline everywhere is still queued."""
-    clock = _fake_clock(monkeypatch)
+    clock = _fake_clock(gfs)
     registry = gfs._app[gfs_moment_public_registry_key]
     fan_out = _FanOut()  # another node holds the author's socket
     registry._fan_out_fwd = fan_out
