@@ -32,7 +32,7 @@ from ..domain.media_constraints import (
     VIDEO_MAX_UPLOAD_BYTES,
     is_safe_media_name,
 )
-from ..hardening import next_part, open_multipart, read_part_capped
+from ..hardening import open_multipart, read_part_capped
 from ..http_server import keep_while_paused
 from ..media.audio_processor import AudioProcessor
 from ..media.image_processor import ImageProcessor, sniff_image_mime
@@ -222,7 +222,7 @@ class MediaUploadView(BaseView):
             log.warning("media upload: multipart parse error: %s", exc, exc_info=True)
             return error_response(400, "BAD_REQUEST", "Malformed multipart body.")
 
-        field = await next_part(reader)
+        field = await reader.next()
         if field is None:
             return error_response(400, "BAD_REQUEST", "No file field in upload.")
 

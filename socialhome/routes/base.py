@@ -22,7 +22,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from wirehawk import web
-from wirehawk.exceptions import ConnectionClosedError
+from wirehawk.exceptions import ConnectionClosedError, ReadTimeout
 
 from ..app_keys import (
     child_protection_service_key,
@@ -80,7 +80,6 @@ from ..domain.timetable import (
     TimetableValidationError,
 )
 from ..domain.user import PersonSummary
-from ..hardening import reading_body
 from ..http_server import StrictMethodView
 from ..media_signer import sign_media_urls_in
 from ..peer_url import InvalidPeerUrlError
@@ -284,13 +283,7 @@ class BaseView(StrictMethodView):
     async def read_json(self) -> Any:
         """The request body as JSON, whatever its shape
         (:class:`web.HTTPBadRequest` when it does not parse)."""
-        with reading_body():
-            return await self.request.json()
-
-    async def read_raw(self) -> bytes:
-        """The whole request body, within the server's cap."""
-        with reading_body():
-            return await self.request.read()
+        return await self.request.json()
 
     def _json(self, data: Any, *, status: int = 200) -> web.Response:
         """Return a sanitised JSON response.
@@ -708,9 +701,10 @@ class BaseView(StrictMethodView):
                 "UNPROCESSABLE",
                 "Request could not be processed.",
             )
-        except ConnectionClosedError:
-            # Our client hung up: wirehawk drops the exchange quietly. Or the
-            # peer of an outgoing call did: wirehawk logs that and answers 500.
+        except ConnectionClosedError, ReadTimeout:
+            # Our client hung up or stopped sending its body: wirehawk drops
+            # the exchange quietly, or answers 408. Or the peer of an outgoing
+            # call did: wirehawk logs that and answers 500.
             raise
         except Exception:
             log.exception("Unhandled error in %s", type(self).__name__)

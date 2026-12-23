@@ -42,7 +42,7 @@ from ..domain.child_protection import name_only
 from ..domain.errors import ImageTooLargeError, PayloadTooLargeError
 from ..domain.media_constraints import PROFILE_PICTURE_MAX_UPLOAD_BYTES
 from ..domain.user import User, UserStatus, _picture_url
-from ..hardening import next_part, open_multipart, read_part_capped
+from ..hardening import open_multipart, read_part_capped
 from ..http_server import keep_while_paused
 from ..media_signer import sign_media_urls_in
 from ..platform.adapter import Capability
@@ -100,7 +100,7 @@ async def _read_multipart_image(request: web.AsyncRequest) -> bytes:
     if not request.content_type.startswith("multipart/"):
         raise ValueError("Expected multipart/form-data.")
     reader = await open_multipart(request, PROFILE_PICTURE_MAX_UPLOAD_BYTES)
-    field = await next_part(reader)
+    field = await reader.next()
     if field is None:
         raise ValueError("No file part in upload.")
     try:

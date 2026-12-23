@@ -1,4 +1,4 @@
-"""The GFS's outermost middleware, and what the server logs on an error."""
+"""What the GFS's server answers itself, and what it logs on an error."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from wirehawk.exceptions import ConnectionClosedError
 
 from socialhome.global_server import public
 from socialhome.global_server.config import GfsConfig, HttpServerConfig
-from socialhome.global_server.request_guard import has_encoded_separator
 from socialhome.global_server.routes.highlights import (
     HighlightPublicLandingView,
     HighlightTokenRevokeView,
@@ -40,25 +39,6 @@ async def client(tmp_dir):
 
 
 @pytest.mark.parametrize(
-    ("raw_path", "refused"),
-    [
-        ("/admin%2Flogin", True),
-        ("/admin%2flogin", True),
-        ("/cluster%2Fsync", True),
-        ("/join%5CTOKEN", True),
-        ("/join%5ctoken", True),
-        ("/gfs/spaces/sp/invite%2FTOK", True),
-        ("/healthz", False),
-        ("/healthz?next=%2Fadmin", False),
-        ("/%6aoin/TOK", False),
-        ("/spaces/a%20b", False),
-    ],
-)
-def test_has_encoded_separator(raw_path, refused):
-    assert has_encoded_separator(raw_path) is refused
-
-
-@pytest.mark.parametrize(
     ("method", "raw_path"),
     [
         ("POST", "/admin%2Flogin"),
@@ -66,21 +46,34 @@ def test_has_encoded_separator(raw_path, refused):
         ("GET", "/join%2FTOKEN"),
         ("GET", "/gfs%5cinfo"),
         ("POST", "/gfs/highlight_tokens%2FTOK%2Frevoke"),
+        # Other spellings of routes that exist.
+        ("GET", "//healthz"),
+        ("GET", "/%2e/healthz"),
+        ("GET", "/gfs/%2E%2e/healthz"),
     ],
 )
-async def test_an_encoded_separator_is_404_with_security_headers(
-    client, method, raw_path
-):
-    """The guard answers before anything reads the path, with the usual
+async def test_an_ambiguous_path_is_404_with_security_headers(client, method, raw_path):
+    """The server answers before anything reads the path, with the usual
     security headers."""
-    resp = await client.request(method, raw_path, content=b"{}")
-    assert resp.status_code == 404
-    assert resp.headers["X-Content-Type-Options"] == "nosniff"
-    assert resp.headers["X-Frame-Options"]
+    reader, writer = await _connect(client)
+    # By hand: a client may clean up the path.
+    writer.write(
+        f"{method} {raw_path} HTTP/1.1\r\nHost: gfs.test\r\n"
+        "Content-Length: 0\r\nConnection: close\r\n\r\n".encode()
+    )
+    raw = await asyncio.wait_for(reader.read(), 5)
+    writer.close()
+    head = raw.partition(b"\r\n\r\n")[0].decode().lower()
+    assert head.startswith("http/1.1 404 ")
+    assert "x-content-type-options: nosniff" in head
+    assert "x-frame-options: " in head
 
 
-async def test_an_encoded_separator_in_the_query_is_fine(client):
-    resp = await client.get("/healthz?next=%2Fadmin")
+@pytest.mark.parametrize(
+    "raw_path", ["/healthz?next=%2Fadmin", "/healthz?next=//x/../y", "/%68ealthz"]
+)
+async def test_an_unambiguous_path_is_served(client, raw_path):
+    resp = await client.get(raw_path)
     assert resp.status_code == 200
 
 
@@ -112,15 +105,21 @@ async def test_a_peer_gone_from_an_outgoing_call_is_a_logged_500(
     assert [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
-async def _send_half(client, path: str, mime_type: str) -> asyncio.StreamWriter:
+async def _connect(client) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     url = urlsplit(client.url("/"))
-    _reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    return await asyncio.open_connection(url.hostname, url.port)
+
+
+async def _send_half(
+    client, path: str, mime_type: str
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    reader, writer = await _connect(client)
     writer.write(
         f"POST {path} HTTP/1.1\r\nHost: gfs.test\r\n"
         f"Content-Type: {mime_type}\r\nContent-Length: 500\r\n\r\n{{".encode()
     )
     await writer.drain()
-    return writer
+    return reader, writer
 
 
 _HALF_BODIES = [
@@ -135,7 +134,7 @@ async def test_a_client_gone_mid_body_writes_no_error(client, caplog, path, mime
     """A body read the client abandons is dropped quietly (no ERROR, no
     traceback), and the token in its path is in no log line."""
     caplog.set_level(logging.DEBUG)
-    writer = await _send_half(client, path, mime_type)
+    _reader, writer = await _send_half(client, path, mime_type)
     await asyncio.sleep(0.2)
     writer.close()
     await asyncio.sleep(0.3)
@@ -145,7 +144,7 @@ async def test_a_client_gone_mid_body_writes_no_error(client, caplog, path, mime
 
 @pytest.mark.parametrize(("path", "mime_type"), _HALF_BODIES)
 async def test_a_body_that_stops_arriving_is_a_408(tmp_dir, caplog, path, mime_type):
-    """No traceback anyone could fill the log with, and no 400 or 500."""
+    """The client is told, with no traceback anyone could fill the log with."""
     config = GfsConfig(
         host="127.0.0.1",
         port=0,
@@ -157,9 +156,10 @@ async def test_a_body_that_stops_arriving_is_a_408(tmp_dir, caplog, path, mime_t
     )
     async with AsyncTestClient(create_gfs_app(config)) as client:
         caplog.set_level(logging.INFO, logger="wirehawk.access")
-        writer = await _send_half(client, path, mime_type)
-        await asyncio.sleep(1.0)
+        reader, writer = await _send_half(client, path, mime_type)
+        answer = await asyncio.wait_for(reader.read(), 5)
         writer.close()
+    assert answer.startswith(b"HTTP/1.1 408 ")
     (line,) = [r.getMessage() for r in caplog.records if r.name == "wirehawk.access"]
     assert " 408 " in line
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

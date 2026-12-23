@@ -5804,8 +5804,9 @@ class FederationService:
         never as reachability). A fresh body key *K* per attempt seals the
         body once and is wrapped to each target mailbox's ``kem_pk``. A
         throttled upload waits the GFS's ``Retry-After``
-        (:data:`MULTI_THROTTLE_RETRY_S` when it named none); a timeout, a
-        ``5xx`` or a transport error is TRANSIENT — the group is retried as
+        (:data:`MULTI_THROTTLE_RETRY_S` when it named none); a timeout (the
+        GFS's 408 for a stalled upload too), a ``5xx`` or a transport error
+        is TRANSIENT — the group is retried as
         it is. A payload that is gone or does not unwrap is PERMANENT.
         ``None`` (nothing went up; every row is handed back to go on its own,
         under the same ``msg_id``) when fewer than two targets remain, or
@@ -5883,7 +5884,7 @@ class FederationService:
                 if retry_after_s is None
                 else retry_after_s
             ), sent
-        if status is not None and 400 <= status < 500:
+        if status is not None and 400 <= status < 500 and status != 408:
             # Refused for good (a malformed or oversize upload): the same
             # frame would be refused again — each row goes on its own, and
             # the payload is never grouped again.

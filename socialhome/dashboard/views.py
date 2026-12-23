@@ -39,7 +39,6 @@ from ..domain.household_dashboard import (
     PersonSnapshot,
     in_night_window,
 )
-from ..hardening import reading_body
 from ..http_server import StrictMethodView
 from ..rate_limiter import client_bucket
 from ..services.dashboard_settings_service import DashboardSettingsService
@@ -368,11 +367,6 @@ async def render_lock_screen(request: web.AsyncRequest) -> web.Response:
 
 
 class _DashboardView(StrictMethodView):
-    async def form(self) -> web.FormData:
-        """The submitted form."""
-        with reading_body():
-            return await self.request.post()
-
     @property
     def auth(self) -> DashboardAuth:
         return self.request.app[AUTH_KEY]
@@ -469,7 +463,7 @@ class LoginView(_DashboardView):
         )
 
     async def post(self) -> web.Response:
-        form = await self.form()
+        form = await self.request.post()
         next_path = safe_next(form.get("next"))
         keep = form.get("keep") is not None
         key = self.client_key
@@ -529,7 +523,7 @@ class EnterView(_DashboardView):
         return await self.render("enter.html.j2", locale=locale, token=token)
 
     async def post(self) -> web.Response:
-        form = await self.form()
+        form = await self.request.post()
         token = form.get("t")
         if not isinstance(token, str) or not token:
             return redirect("/login")
@@ -1094,7 +1088,7 @@ class UnlockView(_GoHomeOnGet):
         claims = self.request[CLAIMS_KEY]
         if not claims.locked:
             return redirect("/")
-        form = await self.form()
+        form = await self.request.post()
         key = DashboardAuth.pin_throttle_key(claims)
         # Counted before the slow scrypt check — see ``begin_attempt``.
         wait = self.auth.begin_attempt(key, count_global=False)
@@ -1176,7 +1170,7 @@ class AckView(_GoHomeOnGet):
                 text="Too Many Requests",
                 headers={"Retry-After": str(wait)},
             )
-        form = await self.form()
+        form = await self.request.post()
         message_id = ack_id(form.get("message_id"))
         raw_person = form.get("person_id") or None
         person_id = ack_id(raw_person)

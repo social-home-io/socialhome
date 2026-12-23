@@ -452,7 +452,7 @@ class CalendarImportIcsView(BaseView):
                 )
             ics_bytes = ics_text.encode("utf-8")
         else:
-            ics_bytes = await self.read_raw()
+            ics_bytes = await self.request.read()
 
         try:
             events = await import_svc.import_ics(ics_bytes=ics_bytes)
@@ -482,7 +482,7 @@ class CalendarImportImageView(BaseView):
         content_type = self.request.headers.get("Content-Type", "")
         caption: str | None = self.request.query.get("caption")
         if content_type.startswith("image/"):
-            body = await self.read_raw()
+            body = await self.request.read()
             mime = content_type
         else:
             payload = await self.body()

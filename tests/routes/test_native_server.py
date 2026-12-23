@@ -11,9 +11,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
-from wirehawk import WSMsgType
+from wirehawk import Timeout, WSMsgType
 from wirehawk.client import AsyncClient
-from wirehawk.exceptions import ConnectionClosedError
+from wirehawk.exceptions import ConnectionClosedError, ReadTimeout
 
 from socialhome.app_keys import shopping_service_key, ws_manager_key
 from socialhome.hardening import SECURITY_HEADERS
@@ -220,12 +220,16 @@ _HALF_BODIES = [
     ("POST", "/api/me/picture", _FORM, _PART),
     ("POST", "/api/backup/import", "application/gzip", b"abc"),
     ("POST", "/federation/inbox/nobody", "application/json", b"{"),
+    # Past the first bytes, which the inbox reads on their own.
+    ("POST", "/federation/inbox/nobody", "application/json", b'{"a": "b'),
 ]
 
 
-async def _send_half(client, method, path, mime_type, half) -> asyncio.StreamWriter:
+async def _send_half(
+    client, method, path, mime_type, half
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     url = urlsplit(client.url("/"))
-    _reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    reader, writer = await asyncio.open_connection(url.hostname, url.port)
     writer.write(
         f"{method} {path} HTTP/1.1\r\nHost: h\r\n"
         f"Authorization: Bearer {client._tok}\r\n"
@@ -233,7 +237,7 @@ async def _send_half(client, method, path, mime_type, half) -> asyncio.StreamWri
         + half
     )
     await writer.drain()
-    return writer
+    return reader, writer
 
 
 class _Watched:
@@ -284,7 +288,7 @@ async def test_a_client_gone_mid_body_writes_no_error(
 ):
     watched = await _watch(make_client, monkeypatch, caplog, body_read=30)
     path = path.replace("ALBUM", watched.album)
-    writer = await _send_half(watched.client, method, path, mime_type, half)
+    _reader, writer = await _send_half(watched.client, method, path, mime_type, half)
     await asyncio.sleep(0.3)
     assert not watched.statuses, "answered without waiting for the body"
     writer.transport.abort()
@@ -299,35 +303,41 @@ async def test_a_client_gone_mid_body_writes_no_error(
 async def test_a_body_that_stops_arriving_is_no_server_error(
     make_client, monkeypatch, caplog, method, path, mime_type, half
 ):
-    """The server closes the connection; the handler's answer is a 408, no
-    traceback and no 400 or 500. The federation inbox says 503: a sender drops
+    """The client gets a 408, the log no traceback. The federation inbox says 503: a sender drops
     an envelope for good on a 4xx, and sends it again on a 5xx."""
     watched = await _watch(make_client, monkeypatch, caplog, body_read=0.3)
     path = path.replace("ALBUM", watched.album)
-    writer = await _send_half(watched.client, method, path, mime_type, half)
+    reader, writer = await _send_half(watched.client, method, path, mime_type, half)
     try:
         async with asyncio.timeout(5):
+            answer = await reader.read()
             await watched.finished.wait()
     finally:
         writer.close()
-    assert watched.statuses == [503 if path.startswith("/federation") else 408]
+    status = 503 if path.startswith("/federation") else 408
+    assert answer.startswith(f"HTTP/1.1 {status} ".encode())
+    assert watched.statuses == [status]
     assert not _errors(caplog)
 
 
-async def test_a_call_the_handler_makes_that_hangs_up_is_a_logged_500(
-    client, monkeypatch, caplog
+@pytest.mark.parametrize("failure", [ConnectionClosedError, ReadTimeout])
+async def test_a_call_the_handler_makes_that_fails_is_a_logged_500(
+    client, monkeypatch, caplog, failure
 ):
-    """The same exception as a client's hang-up, for a peer's: the client is
-    still there and is told."""
+    """The same exceptions as for a client that hangs up or stops sending, for
+    a peer's: the client is still there and is told."""
 
     async def hang_up(_reader, writer):
+        if failure is ReadTimeout:
+            await asyncio.sleep(1)
         writer.close()
 
     peer = await asyncio.start_server(hang_up, "127.0.0.1", 0)
     port = peer.sockets[0].getsockname()[1]
 
     async def call_out(self):
-        async with AsyncClient(trust_env=False) as outgoing:
+        timeout = Timeout(connect=5, read=0.2, write=5, pool=5)
+        async with AsyncClient(trust_env=False, timeout=timeout) as outgoing:
             await outgoing.get(f"http://127.0.0.1:{port}/")
 
     monkeypatch.setattr(MeView, "get", call_out)
@@ -337,7 +347,7 @@ async def test_a_call_the_handler_makes_that_hangs_up_is_a_logged_500(
         peer.close()
     assert r.status_code == 500
     (record,) = _errors(caplog)
-    assert record.exc_info[0] is ConnectionClosedError
+    assert record.exc_info[0] is failure
 
 
 # ─── The server's own errors ─────────────────────────────────────────────

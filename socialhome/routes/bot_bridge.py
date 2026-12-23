@@ -26,7 +26,6 @@ from ..app_keys import (
 )
 from ..domain.space import AccessAdminOnlyError, SpacePermissionError
 from ..domain.space_bot import BotPostsReviewedError, SpaceBotDisabledError
-from ..hardening import reading_body
 from ..http_server import StrictMethodView
 from ..security import error_response
 from .base import BaseView
@@ -79,8 +78,7 @@ class BotBridgeSpacePostView(StrictMethodView):
         if bot is None or bot.space_id != space_id:
             return error_response(401, "UNAUTHORIZED", "Invalid bot token.")
         try:
-            with reading_body():
-                body = await self.request.json()
+            body = await self.request.json()
         except web.HTTPBadRequest:
             body = None
         if not isinstance(body, dict):

@@ -75,7 +75,7 @@ from ..domain.space_proposal import ProposalAction
 from ..domain.user import SYSTEM_AUTHOR
 from ..domain.zone_geo import match_zone
 from ..federation.invite_bootstrap import InviteBootstrapHint
-from ..hardening import next_part, open_multipart, read_part_capped
+from ..hardening import open_multipart, read_part_capped
 from ..media_signer import sign_media_urls_in, strip_signature_query
 from ..rate_limiter import RateLimiter, client_bucket
 from ..security import error_response, sanitise_for_api
@@ -1197,7 +1197,7 @@ async def _read_multipart_image_bytes(request: web.AsyncRequest) -> bytes:
     if not request.content_type.startswith("multipart/"):
         raise ValueError("Expected multipart/form-data.")
     reader = await open_multipart(request, _PROFILE_PICTURE_MAX_UPLOAD_BYTES)
-    field = await next_part(reader)
+    field = await reader.next()
     if field is None:
         raise ValueError("No file part in upload.")
     try:

@@ -7,12 +7,9 @@ wall dashboard and the GFS.
   answers 405 unless the view defines ``head``.
 * :func:`routed_path` — the matched route of a request, for a check that
   must hold in every spelling of a path.
-* :func:`has_encoded_separator` — a ``/`` inside one path segment
-  (``%2F``). wirehawk routes it as part of its segment, so a parameter may
-  hold one (a store called ``7/11``); the GFS refuses it
-  (:mod:`socialhome.global_server.request_guard`).
 * :func:`segmented_path` — the path as routed, for a check that runs on every
-  request: an encoded slash stays ``%2F`` inside its segment.
+  request: an encoded slash stays ``%2F`` inside its segment. A parameter may
+  hold one (a store called ``7/11``); the GFS refuses it (``strict_paths``).
 * :func:`keep_while_paused` — a response a browser may stop reading for hours.
 """
 
@@ -127,9 +124,6 @@ _ROUTE_PARAM_RE = re.compile(
     r"\{([A-Za-z_][A-Za-z0-9_]*):[^{}]*(?:\{[^{}]*\}[^{}]*)*\}"
 )
 
-#: ``%2F`` (``/``) or ``%5C`` (``\\``), any case.
-_ENCODED_SEPARATOR = re.compile(r"%(?:2f|5c)", re.IGNORECASE)
-
 _ENCODED_SLASH = re.compile("%2f", re.IGNORECASE)
 
 
@@ -144,11 +138,6 @@ def routed_path(request: web.Request) -> str | None:
     if route is None:
         return None
     return _ROUTE_PARAM_RE.sub(r"{\1}", route.path)
-
-
-def has_encoded_separator(raw_path: str) -> bool:
-    """Whether the path part of *raw_path* (before ``?``) encodes ``/`` or ``\\``."""
-    return _ENCODED_SEPARATOR.search(raw_path.partition("?")[0]) is not None
 
 
 def segmented_path(request: web.Request) -> str:
