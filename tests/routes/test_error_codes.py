@@ -1,6 +1,6 @@
 """Coded refusals over HTTP — status, ``error.code`` and ``error.params``.
 
-Each test drives the refusal through the real route + ``BaseView._iter``
+Each test drives the refusal through the real route + ``BaseView.dispatch``
 and checks three things: the HTTP status didn't change, the stable code
 the SPA translates is there, and the body carries no raw internals (user
 ids, post ids, Pillow error text).

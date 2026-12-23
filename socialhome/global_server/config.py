@@ -485,7 +485,8 @@ class HttpServerConfig:
     request_header_timeout: float = 30.0
     body_read_timeout: float = 60.0
     write_timeout: float = 60.0
-    shutdown_grace: float = 10.0
+    #: Below the 10 s Docker gives a container, so the cleanup still runs.
+    shutdown_grace: float = 5.0
     http2: bool = True
     #: Below wirehawk's 128: a stream may hold a body of up to the 1 MiB
     #: server cap before any handler runs, so this bounds what one
@@ -1748,7 +1749,7 @@ server_max_bytes      = 8589934592    # 8 GiB
 # request_header_timeout = 30      # to send the request headers, seconds (1 – 300)
 # body_read_timeout = 60           # no request-body byte for this long, seconds (1 – 3600)
 # write_timeout = 60               # no response byte written for this long, seconds (1 – 3600)
-# shutdown_grace = 10              # for in-flight requests on stop, seconds (0 – 600); below the container stop timeout
+# shutdown_grace = 5               # for in-flight requests on stop, seconds (0 – 600); below the container stop timeout
 # http2 = true                     # HTTP/2 (h2c on a plain listener)
 # http2_max_concurrent_streams = 32  # streams per HTTP/2 connection (1 – 1024)
 # access_log = true                # one redacted line per request

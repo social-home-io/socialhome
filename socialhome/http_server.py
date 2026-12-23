@@ -38,6 +38,13 @@ PAUSED_WRITE_TIMEOUT_S = 24 * 3600.0
 MAX_HEADER_BYTES = 64 * 1024
 
 
+#: What requests in flight get when the server stops. Home Assistant and
+#: Docker kill a container 10 s after asking it to stop, and the wall
+#: dashboard's server stops after the app's: both graces and the closing of
+#: the database have to fit.
+SHUTDOWN_GRACE_S = 4.0
+
+
 def household_server_config(
     *,
     max_body_size: int,
@@ -55,7 +62,8 @@ def household_server_config(
       byte of its body is read.
     * ``host`` is an address, a name (every address it resolves to) or empty
       (every interface, IPv6 and IPv4).
-    * The timeouts are wirehawk's: 60 s without a byte, either way. What may
+    * Stopping waits :data:`SHUTDOWN_GRACE_S` for requests in flight.
+    * The other timeouts are wirehawk's: 60 s without a byte, either way. What may
       stall longer says so itself: a response a browser may pause
       (:func:`keep_while_paused`), an upload
       (:func:`socialhome.hardening.expect_upload`).
@@ -73,6 +81,7 @@ def household_server_config(
             inline_body_limit=0,
             max_header_size=MAX_HEADER_BYTES,
         ),
+        timeouts=web.ServerTimeouts(shutdown_grace=SHUTDOWN_GRACE_S),
         http2=web.HTTP2Config(enabled=False),
         json=JSON_CODEC,
         access_log=web.AccessLogConfig(

@@ -1482,7 +1482,7 @@ async def test_patch_set_min_age_non_admin_403(client):
 
 
 async def test_patch_set_min_age_invalid_value_422(client, monkeypatch):
-    """PATCH {min_age: 15} (invalid) → 422 via ValueError in BaseView._iter."""
+    """PATCH {min_age: 15} (invalid) → 422 via ValueError in BaseView.dispatch."""
     monkeypatch.setattr(
         AppService,
         "set_min_age",

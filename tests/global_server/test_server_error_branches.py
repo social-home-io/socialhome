@@ -474,9 +474,9 @@ async def test_header_image_upload_rejects_oversize(client, size):
 
 async def test_header_image_upload_rejects_oversize_chunked(client):
     """A chunked body declares no length, so nothing is refused up front:
-    the view's part cap answers the JSON ``too_large`` when it trips first,
-    and the server's own body cap a plain 413 when the client outran the
-    reader. Never anything but 413. (Browsers send a length with a form.)"""
+    the view's part cap or the server's own body cap trips while it is read,
+    and both answer the JSON ``too_large``. (Browsers send a length with a
+    form.)"""
     boundary = "b0undary"
     head = (
         f'--{boundary}\r\nContent-Disposition: form-data; name="file";'
@@ -496,6 +496,7 @@ async def test_header_image_upload_rejects_oversize_chunked(client):
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
     assert resp.status_code == 413
+    assert resp.json() == {"error": "too_large", "limit_bytes": 2 * 1024 * 1024}
 
 
 async def test_header_image_between_1mib_and_2mib_passes_the_server_body_cap(

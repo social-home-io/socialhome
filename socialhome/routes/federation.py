@@ -122,10 +122,12 @@ _GENERIC_ERROR_BY_STATUS: dict[int, str] = {
     400: "bad_envelope",
     403: "forbidden",
     404: "unknown_inbox",
-    408: "body_timeout",
     410: "gone",
     413: "envelope_too_large",
     429: "rate_limited",
+    # The body stopped arriving. Not 408: a sender's outbox drops an envelope
+    # for good on a 4xx, and sends it again on a 5xx.
+    503: "body_timeout",
 }
 
 
@@ -300,7 +302,7 @@ class FederationInboxView(BaseView):
         except PayloadTooLargeError, web.HTTPRequestEntityTooLarge:
             return _refused(self.request, _bad_body(413))
         except web.HTTPRequestTimeout:
-            return _refused(self.request, _bad_body(408))
+            return _refused(self.request, _bad_body(503))
         except Exception as exc:
             log.debug("federation inbox: body read error: %s", exc, exc_info=True)
             return _refused(self.request, _bad_body(400))
@@ -334,7 +336,7 @@ class FederationInboxView(BaseView):
         except PayloadTooLargeError, web.HTTPRequestEntityTooLarge:
             return _refused(self.request, _bad_body(413))
         except web.HTTPRequestTimeout:
-            return _refused(self.request, _bad_body(408))
+            return _refused(self.request, _bad_body(503))
         except Exception as exc:
             log.debug("federation inbox: body read error: %s", exc, exc_info=True)
             return _refused(self.request, _bad_body(400))

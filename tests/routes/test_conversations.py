@@ -948,7 +948,7 @@ async def test_gaps_endpoint_non_member_forbidden(client):
         f"/api/conversations/{conv_id}/gaps",
         headers={"Authorization": "Bearer carl-tok"},
     )
-    # PermissionError → base _iter maps to 403.
+    # PermissionError → base dispatch maps to 403.
     assert resp.status_code == 403
 
 

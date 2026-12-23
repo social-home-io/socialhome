@@ -46,7 +46,7 @@ def test_space_bot_is_frozen_dataclass():
 
 
 def test_error_hierarchy():
-    """Typed exceptions map to distinct HTTP statuses via BaseView._iter."""
+    """Typed exceptions map to distinct HTTP statuses via BaseView.dispatch."""
     assert issubclass(SpaceBotNotFoundError, KeyError)
     assert issubclass(SpaceBotSlugTakenError, SpaceBotError)
     assert issubclass(SpaceBotDisabledError, SpaceBotError)

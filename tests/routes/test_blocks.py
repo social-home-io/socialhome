@@ -43,7 +43,7 @@ async def test_post_block_then_get(client):
 
 
 async def test_post_block_self_rejected(client):
-    """Self-block raises ValueError → maps to 422 via BaseView._iter."""
+    """Self-block raises ValueError → maps to 422 via BaseView.dispatch."""
     r = await client.post(
         "/api/blocks",
         json={"user_id": client._uid},

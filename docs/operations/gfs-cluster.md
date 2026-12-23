@@ -396,8 +396,8 @@ upgrade every node before rolling out a household release that uses them.
 ## HTTP server settings (`[http]`)
 
 The optional `[http]` table tunes the GFS's HTTP server (wirehawk). Every
-key is optional; an absent table or key gives wirehawk's own default,
-which is what the values below show. It is file-only: no `GFS_HTTP_*`
+key is optional; an absent table or key gives the default
+shown below. It is file-only: no `GFS_HTTP_*`
 environment variables.
 
 ```toml
@@ -411,7 +411,7 @@ keepalive_timeout = 75          # idle keep-alive connection, seconds
 request_header_timeout = 30     # to send the request headers, seconds
 body_read_timeout = 60          # no request-body byte for this long, seconds
 write_timeout = 60              # no response byte written for this long, seconds
-shutdown_grace = 10             # for in-flight requests on stop, seconds
+shutdown_grace = 5              # for in-flight requests on stop, seconds
 http2 = true                    # HTTP/2 (h2c prior knowledge on a plain listener)
 http2_max_concurrent_streams = 32
 access_log = true               # one redacted line per request
@@ -433,7 +433,7 @@ integer or float.
 | `request_header_timeout` | 1 – 300 s | The slow-headers (slowloris) guard: under a second fails slow mobile links, over five minutes protects nothing. |
 | `body_read_timeout` | 1 – 3600 s | An idle timeout (no byte for that long), not a total, so long uploads that keep moving are never cut. The routes' own progress windows (space media: 64 KiB per 5 s) still apply on top. |
 | `write_timeout` | 1 – 3600 s | Idle, like the body read: a highlight relay stream that keeps moving is never cut. |
-| `shutdown_grace` | 0 – 600 s | 0 stops at once. Keep it **below the container's stop timeout** (Docker's default is 10 s, `docker stop -t` / `stop_grace_period` raise it), or the container is killed before the grace ends. |
+| `shutdown_grace` | 0 – 600 s | 0 stops at once. Keep it **below the container's stop timeout** (Docker's default is 10 s, `docker stop -t` / `stop_grace_period` raise it) with a few seconds to spare: the database is closed after the grace, and a killed container skips that. |
 | `http2_max_concurrent_streams` | 1 – 1024 | At least one stream; past 1024 one connection could hold more requests than a household ever needs. The default is 32, below wirehawk's 128: each stream may hold a body of up to the route's cap before any handler runs, so this bounds what one connection can make the server buffer. |
 
 `max_connections` only helps if the process may open that many files: set

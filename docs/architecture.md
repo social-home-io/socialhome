@@ -823,7 +823,8 @@ earlier POST timed out on our side while the peer was still working on
 it), so the row is marked delivered — see
 [Replay cache](#replay-cache). Every other 4xx (any other 410 — timestamp
 skew, a peer that predates the code — 403 bad signature, 400 malformed) is
-permanent and dropped; 404 is
+permanent and dropped, so the inbox answers a body that stops arriving with
+503, not 408; 404 is
 retried briefly for the pair-window race (`PAIR_WINDOW_404_ATTEMPTS`).
 Treating 429 as permanent once turned a single echo storm into the silent
 loss of unrelated envelopes (an `UNPAIR`, a replayed highlight).

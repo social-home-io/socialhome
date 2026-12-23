@@ -48,6 +48,8 @@ def test_the_config():
     assert config.limits.inline_body_limit == 0
     assert config.limits.max_header_size == MAX_HEADER_BYTES == 65536
     assert (config.timeouts.body_read, config.timeouts.write) == (60, 60)
+    # Twice (app + dashboard) within the 10 s a container gets to stop.
+    assert config.timeouts.shutdown_grace * 2 < 10
     assert not config.http2.enabled
 
 

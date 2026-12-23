@@ -1124,7 +1124,8 @@ def _http_toml(tmp_dir, lines: str) -> Path:
 
 def test_http_defaults():
     """An absent ``[http]`` table: wirehawk's defaults, except 32 HTTP/2
-    streams per connection (each may hold a body up to the 1 MiB cap)."""
+    streams per connection (each may hold a body up to the 1 MiB cap) and a
+    shutdown grace below Docker's 10 s."""
     h = GfsConfig().http
     assert h == HttpServerConfig()
     assert (h.max_connections, h.backlog) == (10_000, 1024)
@@ -1134,7 +1135,7 @@ def test_http_defaults():
     assert (h.body_read_timeout, h.write_timeout, h.shutdown_grace) == (
         60.0,
         60.0,
-        10.0,
+        5.0,
     )
     assert (h.http2, h.http2_max_concurrent_streams) == (True, 32)
     assert h.access_log is True

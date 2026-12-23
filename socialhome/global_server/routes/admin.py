@@ -41,8 +41,7 @@ _BRANDING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 #: Headroom over the header image's own cap for the rest of its multipart
 #: body (boundaries, part headers, a small field or two) and the reader's
-#: look-ahead, so the view's own part cap — which answers the JSON
-#: ``too_large`` — trips before the request's body cap (a plain 413).
+#: look-ahead, so an image at its cap still fits the request's body cap.
 _MULTIPART_FRAMING_BYTES: int = 256 * 1024
 
 

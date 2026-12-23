@@ -77,7 +77,7 @@ async def test_list_links_non_member_not_allowed(client):
         headers={"Authorization": "Bearer out-tok"},
     )
     # Non-member triggers KeyError (SpacePermissionError) in service —
-    # maps to 403 via BaseView._iter.
+    # maps to 403 via BaseView.dispatch.
     assert r.status_code in (403, 404)
 
 

@@ -609,7 +609,7 @@ async def test_runtime_403_for_age_restricted_minor(client, monkeypatch):
 
     The age check in AppRuntimeView.get calls svc.assert_age_allowed(app,
     user.user_id) which raises AppAgeRestrictedError when the minor's
-    declared_age < app.min_age.  BaseView._iter maps it to 403 APP_AGE_RESTRICTED.
+    declared_age < app.min_age.  BaseView.dispatch maps it to 403 APP_AGE_RESTRICTED.
     A blocked minor must never receive the signed entry URL.
     """
 

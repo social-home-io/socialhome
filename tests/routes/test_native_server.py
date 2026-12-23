@@ -300,7 +300,8 @@ async def test_a_body_that_stops_arriving_is_no_server_error(
     make_client, monkeypatch, caplog, method, path, mime_type, half
 ):
     """The server closes the connection; the handler's answer is a 408, no
-    traceback and no 400 or 500."""
+    traceback and no 400 or 500. The federation inbox says 503: a sender drops
+    an envelope for good on a 4xx, and sends it again on a 5xx."""
     watched = await _watch(make_client, monkeypatch, caplog, body_read=0.3)
     path = path.replace("ALBUM", watched.album)
     writer = await _send_half(watched.client, method, path, mime_type, half)
@@ -309,7 +310,7 @@ async def test_a_body_that_stops_arriving_is_no_server_error(
             await watched.finished.wait()
     finally:
         writer.close()
-    assert watched.statuses == [408]
+    assert watched.statuses == [503 if path.startswith("/federation") else 408]
     assert not _errors(caplog)
 
 

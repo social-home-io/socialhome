@@ -761,10 +761,10 @@ async def test_a_request_reaches_the_gfs_before_its_body_does(tmp_path):
 
 def test_http_defaults_give_the_server_wirehawks_own_settings():
     """No ``[http]`` table: wirehawk's own settings, except 32 HTTP/2
-    streams per connection instead of 128."""
+    streams per connection instead of 128 and a shorter shutdown grace."""
     got = server.gfs_server_config(GfsConfig())
     plain = web.ServerConfig()
-    assert got.timeouts == plain.timeouts
+    assert got.timeouts == replace(plain.timeouts, shutdown_grace=5.0)
     assert got.execution == plain.execution
     assert got.http2 == replace(plain.http2, max_concurrent_streams=32)
     assert got.limits.max_connections == plain.limits.max_connections

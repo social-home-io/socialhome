@@ -70,7 +70,7 @@ PR-only and verify-before-claiming gates still hold for anything that lands.
   handlers in `routes/` are thin `BaseView` subclasses — one view class per
   REST resource, dispatched by HTTP method (`get/post/patch/delete`). Use
   `self.svc(key)`, `self.user`, `self._json(data)`. Domain exceptions are
-  mapped centrally by `BaseView._iter()` — handlers need no try/except. See
+  mapped centrally by `BaseView.dispatch()` — handlers need no try/except. See
   `routes/base.py`. No SQL in handlers; no business logic in repos.
 - **Repository pattern:** `repositories/` holds abstract bases + SQLite
   impls. Services depend on `Abstract*Repo` Protocols only, never concrete
@@ -847,7 +847,7 @@ bang.
   a generated password.
 - Write a function-based route handler — use a `BaseView` subclass
   (`routes/base.py`), grouped by URL resource.
-- Add try/except for domain exceptions in a handler — `BaseView._iter` maps
+- Add try/except for domain exceptions in a handler — `BaseView.dispatch` maps
   them. Only catch for a non-standard response code.
 - Write SQL in a route handler.
 - Write SQL in a service — extract into `Abstract*Repo` + `Sqlite*Repo`

@@ -144,6 +144,8 @@ def reading_body() -> Iterator[None]:
     """Around every read of a request body that is not one of the readers
     here: a client that stops sending answers 408 and one that breaks the
     body's framing 400, where wirehawk's exceptions would end as a logged 500.
+    (Over HTTP/1.1 the server has closed a stalled connection by then, so the
+    408 is only in the access log.)
     A read past the cap raises ``HTTPRequestEntityTooLarge`` by itself.
 
     Around the read alone: an outgoing request in it would raise the same
