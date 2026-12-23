@@ -22,7 +22,7 @@
   "dependencies": {
     "@preact/signals": "^2.12.0",
     "@types/leaflet": "^1.9.23",
-    "dompurify": "^3.5.1",
+    "dompurify": "^3.5.2",
     "leaflet": "^1.9.4",
     "marked": "^18.4.2",
     "preact": "^11.3.0",
