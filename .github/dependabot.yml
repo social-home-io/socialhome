@@ -48,6 +48,11 @@ updates:
       day: monday
     cooldown:
       default-days: 3
+    ignore:
+      # Vitest up to 5.1.2 can't read a Blob of jsdom 31.3 (vitest#12288,
+      # fixed after 5.2.0-beta.3). Drop this with the Vitest that can.
+      - dependency-name: jsdom
+        versions: [">=31.3.0"]
     labels:
       - dependencies
     groups:
