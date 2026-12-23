@@ -80,7 +80,7 @@ dependencies = [
     # received messages to the loop in batches (one wake-up per burst,
     # not per message) and vendors libdatachannel v0.25.0
     # (social-home-io/aiolibdatachannel#33, #34, #35, #36).
-    "aiolibdatachannel==2026.12.18",
+    "aiolibdatachannel==2026.12.20",
     # mDNS announcement of the household dashboard to wall panels
     # (``socialhome/dashboard/advertiser.py``). LGPL-2.1-or-later, used as
     # an unmodified, dynamically imported library — compatible with
