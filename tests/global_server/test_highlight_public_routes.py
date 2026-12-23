@@ -377,9 +377,8 @@ async def test_viewer_page_escapes_the_url_segments(client):
 
 
 async def test_an_encoded_slash_never_lands_inside_one_segment(client):
-    """The router decodes ``%2F`` before it matches, so an encoded slash
-    splits the segment and the viewer route does not match: an id with a
-    slash in it never reaches the page."""
+    """The GFS refuses ``%2F`` before it routes, so an id with a slash in it
+    never reaches the page."""
     resp = await client.get(
         "/highlight/%3C%2Fscript%3E%3Cimg%20src%3Dx%3E/hl/no-such-token"
     )

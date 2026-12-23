@@ -39,6 +39,7 @@ from ..domain.household_dashboard import (
     PersonSnapshot,
     in_night_window,
 )
+from ..hardening import reading_body
 from ..http_server import StrictMethodView
 from ..rate_limiter import client_bucket
 from ..services.dashboard_settings_service import DashboardSettingsService
@@ -69,7 +70,6 @@ from .clock import household_clock, resolve_zone
 from .keys import (
     AUTH_KEY,
     CLAIMS_KEY,
-    COOKIE_SET_KEY,
     HOUSEHOLD_NAME_KEY,
     HOUSEHOLD_THEME_KEY,
     HOUSEHOLD_TZ_KEY,
@@ -228,7 +228,6 @@ async def set_session_cookie(
     response: web.StreamResponse, request: web.AsyncRequest, value: str, *, keep: bool
 ) -> None:
     """Attach the session cookie: persistent (one year) only when ``keep``."""
-    request[COOKIE_SET_KEY] = True
     response.set_cookie(
         COOKIE_NAME,
         value,
@@ -243,7 +242,6 @@ async def set_session_cookie(
 async def clear_session_cookie(
     response: web.StreamResponse, request: web.AsyncRequest
 ) -> None:
-    request[COOKIE_SET_KEY] = True
     response.del_cookie(
         COOKIE_NAME,
         path="/",
@@ -370,6 +368,11 @@ async def render_lock_screen(request: web.AsyncRequest) -> web.Response:
 
 
 class _DashboardView(StrictMethodView):
+    async def form(self) -> web.FormData:
+        """The submitted form."""
+        with reading_body():
+            return await self.request.post()
+
     @property
     def auth(self) -> DashboardAuth:
         return self.request.app[AUTH_KEY]
@@ -466,7 +469,7 @@ class LoginView(_DashboardView):
         )
 
     async def post(self) -> web.Response:
-        form = await self.request.post()
+        form = await self.form()
         next_path = safe_next(form.get("next"))
         keep = form.get("keep") is not None
         key = self.client_key
@@ -526,7 +529,7 @@ class EnterView(_DashboardView):
         return await self.render("enter.html.j2", locale=locale, token=token)
 
     async def post(self) -> web.Response:
-        form = await self.request.post()
+        form = await self.form()
         token = form.get("t")
         if not isinstance(token, str) or not token:
             return redirect("/login")
@@ -1091,7 +1094,7 @@ class UnlockView(_GoHomeOnGet):
         claims = self.request[CLAIMS_KEY]
         if not claims.locked:
             return redirect("/")
-        form = await self.request.post()
+        form = await self.form()
         key = DashboardAuth.pin_throttle_key(claims)
         # Counted before the slow scrypt check — see ``begin_attempt``.
         wait = self.auth.begin_attempt(key, count_global=False)
@@ -1173,7 +1176,7 @@ class AckView(_GoHomeOnGet):
                 text="Too Many Requests",
                 headers={"Retry-After": str(wait)},
             )
-        form = await self.request.post()
+        form = await self.form()
         message_id = ack_id(form.get("message_id"))
         raw_person = form.get("person_id") or None
         person_id = ack_id(raw_person)

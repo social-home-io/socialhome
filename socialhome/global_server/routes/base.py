@@ -17,7 +17,7 @@ import nbjson
 from wirehawk import web
 
 from ...domain.errors import PayloadTooLargeError
-from ...hardening import read_body_capped
+from ...hardening import read_body_capped, reading_body
 from ...http_server import StrictMethodView
 from .. import app_keys as K
 
@@ -58,7 +58,8 @@ class GfsBaseView(StrictMethodView):
         Public wire routes should check fields explicitly.
         """
         try:
-            parsed = await self.request.json()
+            with reading_body():
+                parsed = await self.request.json()
         except ValueError, web.HTTPBadRequest:
             # wirehawk answers an unparsable (or empty) body with its own
             # 400; a too-large one (413) still propagates.

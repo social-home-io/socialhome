@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 import bcrypt
 from wirehawk import web
 
+from ..hardening import reading_body
 from . import app_keys as K
 
 if TYPE_CHECKING:
@@ -192,7 +193,8 @@ async def handle_login(request: web.AsyncRequest) -> web.Response:
         return _locked_response()
     request.set_max_body_size(LOGIN_MAX_BODY_BYTES)
     try:
-        body = await request.json()
+        with reading_body():
+            body = await request.json()
         password = str(body.get("password") or "")
     except ValueError, AttributeError, web.HTTPBadRequest:
         raise web.HTTPBadRequest(reason="Invalid JSON body")

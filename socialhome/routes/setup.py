@@ -269,7 +269,7 @@ class HaosCompleteSetupView(BaseView):
         # so parse leniently — an empty body is a valid "no name" call.
         if self.request.content_length:
             try:
-                body = await self.request.json()
+                body = await self.read_json()
                 if not isinstance(body, dict):
                     body = {}
             except web.HTTPBadRequest:

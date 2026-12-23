@@ -38,11 +38,7 @@ from ..hardening import (
     build_body_size_middleware,
     install_security_headers,
 )
-from ..http_server import (
-    drop_closed_exchange,
-    household_server_config,
-    match_encoded_slashes,
-)
+from ..http_server import household_server_config
 from ..services.dashboard_display_service import DashboardDisplayService
 from ..services.dashboard_settings_service import DashboardSettingsService
 from .auth import (
@@ -63,7 +59,6 @@ from .keys import (
     AUTH_KEY,
     AVATARS_KEY,
     CLAIMS_KEY,
-    COOKIE_SET_KEY,
     DISPLAYS_KEY,
     EMOJI_KEY,
     HOUSEHOLD_NAME_KEY,
@@ -364,7 +359,7 @@ def _may_renew(request: web.AsyncRequest, response: web.StreamResponse) -> bool:
         request.method in ("GET", "HEAD")
         and response.status == 200
         and _RENEWING_PATH.fullmatch(request.path) is not None
-        and request.get(COOKIE_SET_KEY) is None
+        and COOKIE_NAME not in response.cookies
     )
 
 
@@ -420,8 +415,6 @@ def build_dashboard_app(
             error_headers=_ERROR_HEADERS,
         ),
         middlewares=[
-            drop_closed_exchange,
-            match_encoded_slashes,
             _build_host_middleware(extra_hosts, local_hostnames),
             build_body_size_middleware(
                 json_max_bytes=MAX_BODY_BYTES, media_max_bytes=MAX_BODY_BYTES

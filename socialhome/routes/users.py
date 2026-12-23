@@ -39,10 +39,11 @@ from ..app_keys import (
 )
 from ..csp import MEDIA_CSP
 from ..domain.child_protection import name_only
-from ..domain.errors import ImageTooLargeError
+from ..domain.errors import ImageTooLargeError, PayloadTooLargeError
 from ..domain.media_constraints import PROFILE_PICTURE_MAX_UPLOAD_BYTES
 from ..domain.user import User, UserStatus, _picture_url
-from ..hardening import open_multipart
+from ..hardening import next_part, open_multipart, read_part_capped
+from ..http_server import keep_while_paused
 from ..media_signer import sign_media_urls_in
 from ..platform.adapter import Capability
 from ..rate_limiter import client_bucket
@@ -99,20 +100,13 @@ async def _read_multipart_image(request: web.AsyncRequest) -> bytes:
     if not request.content_type.startswith("multipart/"):
         raise ValueError("Expected multipart/form-data.")
     reader = await open_multipart(request, PROFILE_PICTURE_MAX_UPLOAD_BYTES)
-    field = await reader.next()
+    field = await next_part(reader)
     if field is None:
         raise ValueError("No file part in upload.")
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await field.read_chunk(64 * 1024)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > PROFILE_PICTURE_MAX_UPLOAD_BYTES:
-            raise ImageTooLargeError(PROFILE_PICTURE_MAX_UPLOAD_BYTES)
-        chunks.append(chunk)
-    return b"".join(chunks)
+    try:
+        return await read_part_capped(field, PROFILE_PICTURE_MAX_UPLOAD_BYTES)
+    except PayloadTooLargeError as exc:
+        raise ImageTooLargeError(PROFILE_PICTURE_MAX_UPLOAD_BYTES) from exc
 
 
 def _too_many_attempts(retry_after: int, detail: str) -> web.Response:
@@ -626,6 +620,19 @@ class AdminTokenDetailView(BaseView):
         return web.Response(status=204)
 
 
+def _export_file(body: bytes, name: str) -> web.Response:
+    """A data export as the download ``socialhome-export-<name>.json``."""
+    response = web.Response(
+        body=body,
+        content_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="socialhome-export-{name}.json"',
+        },
+    )
+    keep_while_paused(response)
+    return response
+
+
 class MeExportView(BaseView):
     """GET /api/me/export — GDPR-style export of the caller's data."""
 
@@ -635,13 +642,7 @@ class MeExportView(BaseView):
             return error_response(401, "UNAUTHENTICATED", "Login required.")
         svc = self.svc(data_export_service_key)
         body = await svc.export_to_bytes(ctx.user_id)
-        return web.Response(
-            body=body,
-            content_type="application/json",
-            headers={
-                "Content-Disposition": f'attachment; filename="socialhome-export-{ctx.username}.json"',
-            },
-        )
+        return _export_file(body, ctx.username)
 
 
 class UserExportView(BaseView):
@@ -655,13 +656,7 @@ class UserExportView(BaseView):
         svc = self.svc(data_export_service_key)
         # Someone else's export: never their private albums (gallery D7).
         body = await svc.export_to_bytes(target, viewer_user_id=ctx.user_id)
-        return web.Response(
-            body=body,
-            content_type="application/json",
-            headers={
-                "Content-Disposition": f'attachment; filename="socialhome-export-{target}.json"',
-            },
-        )
+        return _export_file(body, target)
 
 
 class IssuePasswordResetView(BaseView):

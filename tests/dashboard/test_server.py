@@ -78,6 +78,23 @@ async def test_port_in_use(server):
     assert server.running_port is None
 
 
+async def test_a_host_name_nobody_knows_is_refused_like_a_taken_port():
+    server = DashboardServer(_build, "nowhere.invalid")
+    with pytest.raises(DashboardPortInUseError):
+        await server.start(_free_port())
+    assert server.running_port is None
+
+
+async def test_a_host_may_be_a_name():
+    server = DashboardServer(_build, "localhost")
+    port = _free_port()
+    await server.start(port)
+    try:
+        assert await _get(port)
+    finally:
+        await server.stop()
+
+
 async def test_apply_transitions(server):
     p1, p2 = _free_port(), _free_port()
     await server.apply(DashboardSettings(enabled=False, port=p1))

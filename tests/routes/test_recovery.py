@@ -8,12 +8,13 @@ the request body (never the URL/query) so it can't leak into access logs.
 from __future__ import annotations
 
 from socialhome.auth import sha256_token_hash
+from socialhome.http_server import PAUSED_WRITE_TIMEOUT_S
 from socialhome.services.recovery_crypto import unseal_kit
 
 from .conftest import _auth
 
 
-async def test_admin_builds_and_downloads_kit(client):
+async def test_admin_builds_and_downloads_kit(write_timeouts, client):
     r = await client.post(
         "/api/recovery-kit",
         json={"passphrase": "correct horse staple"},
@@ -27,6 +28,7 @@ async def test_admin_builds_and_downloads_kit(client):
     header, _payload = unseal_kit(body, "correct horse staple")
     assert isinstance(header["instance_id"], str)
     assert header["instance_id"]
+    assert PAUSED_WRITE_TIMEOUT_S in write_timeouts
 
 
 async def test_short_passphrase_rejected(client):

@@ -7,6 +7,7 @@ import logging
 import nbjson
 from wirehawk import web
 
+from ...hardening import reading_body
 from .. import app_keys as K
 from ..admin_service import verify_report_signature
 from ..cluster import (
@@ -119,7 +120,8 @@ class ClusterSyncView(GfsBaseView):
             svc.charge_unverified_sync(source)
             return _rate_limited() if shed else response
 
-        raw = await self.request.read()
+        with reading_body():
+            raw = await self.request.read()
         try:
             body = nbjson.loads(raw)
         except nbjson.JSONDecodeError:

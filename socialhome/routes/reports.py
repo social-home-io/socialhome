@@ -111,14 +111,7 @@ class AdminReportResolveView(BaseView):
         report_id = self.match("id")
         # Body is optional — `{"dismissed": true}` distinguishes dismissal
         # from resolution, but the default is "resolve".
-        dismissed = False
-        try:
-            body = await self.request.json()
-            if isinstance(body, dict):
-                dismissed = bool(body.get("dismissed"))
-        except web.HTTPBadRequest:
-            # No body / not JSON: a plain resolve.
-            pass
+        dismissed = bool((await self.optional_body()).get("dismissed"))
         await svc.resolve(
             report_id,
             actor_username=ctx.username,

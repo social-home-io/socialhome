@@ -762,7 +762,7 @@ class ConversationReadView(BaseView):
         svc = self.svc(dm_service_key)
         conv_id = self.match("id")
         # A JSON ``null`` body (older clients) reads as no body.
-        raw = (await self.request.read()).strip()
+        raw = (await self.read_raw()).strip()
         data = await self.body() if raw not in (b"", b"null") else {}
         receipt = data.get("receipt", True)
         if not isinstance(receipt, bool):

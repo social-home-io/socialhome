@@ -33,6 +33,7 @@ import secrets
 
 from wirehawk import web
 
+from ...hardening import iter_body_chunks
 from ...webrtc_ice import make_turn_credential
 from .. import app_keys as K
 from ..cluster_relay import HIGHLIGHT_SIGNAL_FRAME_TYPE
@@ -333,9 +334,7 @@ class HighlightRelayUploadView(GfsBaseView):
         # the server's 1 MiB body cap, as the stream always was.
         self.request.set_max_body_size(0)
         try:
-            async for chunk in self.request.content.iter_chunked(
-                RELAY_READ_CHUNK_BYTES
-            ):
+            async for chunk in iter_body_chunks(self.request, RELAY_READ_CHUNK_BYTES):
                 if not await bridge.feed(relay_id, chunk):
                     # Guest hung up — stop reading the upload early.
                     break

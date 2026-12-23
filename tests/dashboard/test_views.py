@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,7 @@ from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -44,6 +46,7 @@ from socialhome.dashboard.views import (
 from socialhome.domain.calendar import DaySpan
 from socialhome.domain.household_dashboard import DashboardSticky
 from socialhome.domain.theme import HouseholdTheme
+from socialhome.http_server import household_server_config
 from socialhome.i18n import Catalog
 from socialhome.services.dashboard_display_service import DashboardDisplayService
 from socialhome.services.dashboard_settings_service import DashboardSettingsService
@@ -180,6 +183,54 @@ async def _login(client, password=PASSWORD, *, keep=True, next_path=None):
 
 async def _cookie(auth: DashboardAuth, *, locked: bool = False) -> dict[str, str]:
     return {"Cookie": f"{COOKIE_NAME}={await auth.issue(True, locked=locked)}"}
+
+
+# ─── The form on the wire ────────────────────────────────────────────────
+
+
+@pytest.fixture
+def quick_body_timeout(monkeypatch):
+    def config(**kw):
+        made = household_server_config(**kw)
+        return replace(made, timeouts=replace(made.timeouts, body_read=0.3))
+
+    monkeypatch.setattr("socialhome.dashboard.app.household_server_config", config)
+
+
+async def test_a_form_that_stops_arriving_is_a_408(quick_body_timeout, client, caplog):
+    caplog.set_level(logging.INFO, logger="wirehawk.access")
+    url = urlsplit(client.url("/"))
+    _reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    writer.write(
+        b"POST /login HTTP/1.1\r\nHost: " + url.netloc.encode() + b"\r\n"
+        b"Origin: " + client.server.base_url.encode() + b"\r\n"
+        b"Content-Type: application/x-www-form-urlencoded\r\n"
+        b"Content-Length: 50\r\n\r\npass"
+    )
+    await asyncio.sleep(1.0)
+    writer.close()
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "wirehawk.access"]
+    assert " 408 " in line
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+async def test_a_form_over_the_cap_is_a_413(client):
+    """No length declared, so the server's cap stops it mid-read."""
+
+    async def gen():
+        yield b"password="
+        for _ in range(3):
+            yield b"x" * (1024 * 1024)
+
+    resp = await client.post(
+        "/login",
+        content=gen(),
+        headers={
+            **_origin(client),
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+    )
+    assert resp.status_code == 413
 
 
 # ─── safe_next ───────────────────────────────────────────────────────────

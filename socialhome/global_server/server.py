@@ -43,8 +43,7 @@ from ..hardening import (
     SECURITY_HEADERS,
     install_security_headers,
 )
-from ..http_client import new_client
-from ..http_server import HANG_UP_LOG_FILTER, HTTP1_CONFIG, JSON_CODEC
+from ..http_client import JSON_CODEC, new_client
 from ..pinned_viewer import load_pinned_viewer
 from . import app_keys as K
 from .addressee import GfsAddressee
@@ -286,8 +285,7 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
       HTTP behind a reverse proxy.
 
     Fixed here, never from the config: one worker process (the in-memory
-    registries), the body cap, no pipelining (:data:`~socialhome.http_server.
-    HTTP1_CONFIG`), no compression (BREACH), no debug
+    registries), the body cap, no compression (BREACH), no debug
     tracebacks, the error headers and the JSON codec.
     """
     http = config.http
@@ -314,7 +312,6 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
             write=http.write_timeout,
             shutdown_grace=http.shutdown_grace,
         ),
-        http1=HTTP1_CONFIG,
         http2=web.HTTP2Config(
             enabled=http.http2,
             max_concurrent_streams=http.http2_max_concurrent_streams,
@@ -772,10 +769,8 @@ class GfsApp:
         # public-highlight viewer routes only: the pinned viewer page lives
         # on another origin (``viewer_cors``).
         install_viewer_cors(app)
-        # wirehawk's ``Error handling METHOD <path>`` names the raw path,
-        # outside the redacting access-log formatter: redact it there too.
+        # The traceback of a failed request may hold a token from its path.
         logging.getLogger("wirehawk.web").addFilter(SECRETS_LOG_FILTER)
-        logging.getLogger("wirehawk.web").addFilter(HANG_UP_LOG_FILTER)
         return app
 
     # ─── Wiring ────────────────────────────────────────────────────

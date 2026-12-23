@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from socialhome.auth import sha256_token_hash
+from socialhome.http_server import PAUSED_WRITE_TIMEOUT_S
 
 from .conftest import _auth
 
@@ -16,7 +17,7 @@ async def test_export_self_requires_auth(client):
     assert r.status_code == 401
 
 
-async def test_export_self_returns_json_archive(client):
+async def test_export_self_returns_json_archive(write_timeouts, client):
     r = await client.get("/api/me/export", headers=_auth(client._tok))
     assert r.status_code == 200
     assert "application/json" in r.headers["Content-Type"]
@@ -24,6 +25,7 @@ async def test_export_self_returns_json_archive(client):
     body = json.loads(r.content)
     assert body["user_id"] == client._uid
     assert "users" in body["tables"]
+    assert PAUSED_WRITE_TIMEOUT_S in write_timeouts
 
 
 async def test_export_self_includes_authored_post(client):

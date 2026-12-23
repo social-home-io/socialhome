@@ -92,13 +92,15 @@ from ..domain.gallery import (
 )
 from ..domain.gallery_search import GALLERY_SEARCH_PAGE
 from ..hardening import (
-    STREAM_CHUNK_BYTES,
+    expect_upload,
+    iter_body_chunks,
     iter_part_chunks,
+    next_part,
     open_multipart,
-    raise_body_ceiling,
     read_body_capped,
     read_part_capped,
 )
+from ..http_server import keep_while_paused
 from ..media_signer import sign_media_urls_in
 from ..services.gallery_download import (
     content_disposition,
@@ -640,8 +642,8 @@ class AlbumItemCollectionView(BaseView):
         if content_type.startswith("multipart/"):
             try:
                 reader = await open_multipart(self.request, largest)
-                field = await reader.next()
-            except Exception:
+                field = await next_part(reader)
+            except web.MultipartError:
                 log.debug(
                     "AlbumItemCollectionView.post: fail-soft error ignored",
                     exc_info=True,
@@ -670,9 +672,9 @@ class AlbumItemCollectionView(BaseView):
             if not content_type:
                 content_type = "application/octet-stream"
             if is_video_upload(content_type):
-                raise_body_ceiling(self.request, limits.video_bytes)
+                expect_upload(self.request, limits.video_bytes)
                 stash = await gallery.stash_upload(
-                    self.request.content.iter_chunked(STREAM_CHUNK_BYTES),
+                    iter_body_chunks(self.request),
                     max_bytes=limits.video_bytes,
                 )
                 upload = await gallery.upload_video(
@@ -682,6 +684,7 @@ class AlbumItemCollectionView(BaseView):
                     uploader_user_id=ctx.user_id,
                 )
                 return await self._uploaded(upload)
+            expect_upload(self.request, limits.photo_bytes)
             data = await read_body_capped(self.request, limits.photo_bytes)
 
         upload = await gallery.upload_item(
@@ -1075,6 +1078,7 @@ async def _send_files(
     if len(files) == 1:
         (only,) = files
         single = web.FileResponse(only.path)
+        keep_while_paused(single)
         single.headers["Content-Disposition"] = content_disposition(only.name)
         single.headers["Cache-Control"] = "private, no-store"
         return single
@@ -1086,6 +1090,7 @@ async def _send_files(
             "Cache-Control": "private, no-store",
         }
     )
+    keep_while_paused(resp)
     await resp.prepare(request)
     await stream_zip(files, resp.write)
     await resp.write_eof()

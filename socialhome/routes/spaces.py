@@ -49,7 +49,7 @@ from ..app_keys import (
 )
 from ..csp import MEDIA_CSP
 from ..domain.child_protection import name_only
-from ..domain.errors import CodedError, ImageTooLargeError
+from ..domain.errors import CodedError, ImageTooLargeError, PayloadTooLargeError
 from ..domain.link_preview import link_preview_to_dict
 from ..domain.local_community import local_area_of, local_area_wire
 from ..domain.media_constraints import PROFILE_PICTURE_MAX_UPLOAD_BYTES
@@ -75,7 +75,7 @@ from ..domain.space_proposal import ProposalAction
 from ..domain.user import SYSTEM_AUTHOR
 from ..domain.zone_geo import match_zone
 from ..federation.invite_bootstrap import InviteBootstrapHint
-from ..hardening import open_multipart
+from ..hardening import next_part, open_multipart, read_part_capped
 from ..media_signer import sign_media_urls_in, strip_signature_query
 from ..rate_limiter import RateLimiter, client_bucket
 from ..security import error_response, sanitise_for_api
@@ -1197,20 +1197,13 @@ async def _read_multipart_image_bytes(request: web.AsyncRequest) -> bytes:
     if not request.content_type.startswith("multipart/"):
         raise ValueError("Expected multipart/form-data.")
     reader = await open_multipart(request, _PROFILE_PICTURE_MAX_UPLOAD_BYTES)
-    field = await reader.next()
+    field = await next_part(reader)
     if field is None:
         raise ValueError("No file part in upload.")
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await field.read_chunk(64 * 1024)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > _PROFILE_PICTURE_MAX_UPLOAD_BYTES:
-            raise ImageTooLargeError(_PROFILE_PICTURE_MAX_UPLOAD_BYTES)
-        chunks.append(chunk)
-    return b"".join(chunks)
+    try:
+        return await read_part_capped(field, _PROFILE_PICTURE_MAX_UPLOAD_BYTES)
+    except PayloadTooLargeError as exc:
+        raise ImageTooLargeError(_PROFILE_PICTURE_MAX_UPLOAD_BYTES) from exc
 
 
 class SpaceMemberMeProfileView(BaseView):

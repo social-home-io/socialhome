@@ -4,14 +4,22 @@ handler) decides about a request, on the routes that depend on it."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+from dataclasses import replace
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from wirehawk import WSMsgType
+from wirehawk.client import AsyncClient
+from wirehawk.exceptions import ConnectionClosedError
 
 from socialhome.app_keys import shopping_service_key, ws_manager_key
 from socialhome.hardening import SECURITY_HEADERS
+from socialhome.http_server import household_server_config
 from socialhome.routes import spa as spa_module
+from socialhome.routes.users import MeView
 from tests.http_harness import mime, raw_exchange
 
 from .conftest import _auth
@@ -125,8 +133,30 @@ async def test_a_chunked_oversize_json_body_is_413(client):
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
     assert r.status_code == 413
+    assert r.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
     for name, value in SECURITY_HEADERS.items():
         assert r.headers[name] == value
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/public_spaces/sp-1/join-request"),
+        ("POST", "/api/public_spaces/blocked_instances/peer-1"),
+        ("POST", "/api/conversations/c-1/read"),
+        ("POST", "/api/calendars/c-1/import_ics"),
+    ],
+)
+async def test_an_optional_or_raw_body_is_not_exempt_from_the_cap(client, method, path):
+    """Junk counts as no body there; too much of it does not."""
+
+    async def gen():
+        for _ in range(3):
+            yield b" " * _MIB
+
+    r = await client.request(method, path, content=gen(), headers=_auth(client._tok))
+    assert r.status_code == 413, path
+    assert r.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
 
 
 @pytest.mark.parametrize("chunked", [False, True])
@@ -170,6 +200,145 @@ async def test_a_broken_multipart_body_is_422_json(client):
     assert r.json()["error"]["code"]
 
 
+# ─── A client that hangs up or stops sending ─────────────────────────────
+
+
+def _errors(caplog) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+_FORM = "multipart/form-data; boundary=b"
+_PART = (
+    b'--b\r\nContent-Disposition: form-data; name="file"; filename="x.bin"\r\n'
+    b"Content-Type: application/octet-stream\r\n\r\nabc"
+)
+_HALF_BODIES = [
+    ("POST", "/api/feed/posts", "application/json", b"{"),
+    ("POST", "/api/public_spaces/sp-1/join-request", "application/json", b"{"),
+    ("POST", "/api/media/upload", _FORM, _PART),
+    ("POST", "/api/gallery/albums/ALBUM/items", _FORM, _PART),
+    ("POST", "/api/me/picture", _FORM, _PART),
+    ("POST", "/api/backup/import", "application/gzip", b"abc"),
+    ("POST", "/federation/inbox/nobody", "application/json", b"{"),
+]
+
+
+async def _send_half(client, method, path, mime_type, half) -> asyncio.StreamWriter:
+    url = urlsplit(client.url("/"))
+    _reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    writer.write(
+        f"{method} {path} HTTP/1.1\r\nHost: h\r\n"
+        f"Authorization: Bearer {client._tok}\r\n"
+        f"Content-Type: {mime_type}\r\nContent-Length: 5000\r\n\r\n".encode()
+        + half
+    )
+    await writer.drain()
+    return writer
+
+
+class _Watched:
+    """A client whose access log is watched: ``statuses`` holds one entry per
+    finished request, ``None`` for one its client abandoned."""
+
+    def __init__(self) -> None:
+        self.client: Any = None
+        self.album = ""
+        self.statuses: list[int | None] = []
+        self.finished = asyncio.Event()
+
+    def note(self, _request, response, _duration) -> None:
+        self.statuses.append(response and response.status)
+        self.finished.set()
+
+
+async def _watch(make_client, monkeypatch, caplog, *, body_read: float) -> _Watched:
+    """A household server that waits *body_read* for a body, uploads too."""
+    watched = _Watched()
+
+    def config(**kw):
+        made = household_server_config(**kw)
+        return replace(
+            made,
+            timeouts=replace(made.timeouts, body_read=body_read),
+            access_log=replace(made.access_log, formatter=watched.note),
+        )
+
+    monkeypatch.setattr("socialhome.app.household_server_config", config)
+    monkeypatch.setattr("socialhome.hardening.UPLOAD_READ_TIMEOUT_S", body_read)
+    client = watched.client = await make_client()
+    caplog.set_level(logging.INFO, "wirehawk.access")  # the app mutes it
+    r = await client.post(
+        "/api/gallery/albums", json={"name": "A"}, headers=_auth(client._tok)
+    )
+    watched.album = r.json()["id"]
+    async with asyncio.timeout(5):
+        await watched.finished.wait()
+    watched.statuses.clear()
+    watched.finished.clear()
+    return watched
+
+
+@pytest.mark.parametrize(("method", "path", "mime_type", "half"), _HALF_BODIES)
+async def test_a_client_gone_mid_body_writes_no_error(
+    make_client, monkeypatch, caplog, method, path, mime_type, half
+):
+    watched = await _watch(make_client, monkeypatch, caplog, body_read=30)
+    path = path.replace("ALBUM", watched.album)
+    writer = await _send_half(watched.client, method, path, mime_type, half)
+    await asyncio.sleep(0.3)
+    assert not watched.statuses, "answered without waiting for the body"
+    writer.transport.abort()
+    async with asyncio.timeout(5):
+        await watched.finished.wait()
+    # The inbox charges a body cut off to its sender's budget, as a bad one.
+    assert watched.statuses == [400 if path.startswith("/federation") else None]
+    assert not _errors(caplog)
+
+
+@pytest.mark.parametrize(("method", "path", "mime_type", "half"), _HALF_BODIES)
+async def test_a_body_that_stops_arriving_is_no_server_error(
+    make_client, monkeypatch, caplog, method, path, mime_type, half
+):
+    """The server closes the connection; the handler's answer is a 408, no
+    traceback and no 400 or 500."""
+    watched = await _watch(make_client, monkeypatch, caplog, body_read=0.3)
+    path = path.replace("ALBUM", watched.album)
+    writer = await _send_half(watched.client, method, path, mime_type, half)
+    try:
+        async with asyncio.timeout(5):
+            await watched.finished.wait()
+    finally:
+        writer.close()
+    assert watched.statuses == [408]
+    assert not _errors(caplog)
+
+
+async def test_a_call_the_handler_makes_that_hangs_up_is_a_logged_500(
+    client, monkeypatch, caplog
+):
+    """The same exception as a client's hang-up, for a peer's: the client is
+    still there and is told."""
+
+    async def hang_up(_reader, writer):
+        writer.close()
+
+    peer = await asyncio.start_server(hang_up, "127.0.0.1", 0)
+    port = peer.sockets[0].getsockname()[1]
+
+    async def call_out(self):
+        async with AsyncClient(trust_env=False) as outgoing:
+            await outgoing.get(f"http://127.0.0.1:{port}/")
+
+    monkeypatch.setattr(MeView, "get", call_out)
+    try:
+        r = await client.get("/api/me", headers=_auth(client._tok))
+    finally:
+        peer.close()
+    assert r.status_code == 500
+    (record,) = _errors(caplog)
+    assert record.exc_info[0] is ConnectionClosedError
+
+
 # ─── The server's own errors ─────────────────────────────────────────────
 
 
@@ -191,6 +360,7 @@ async def spa_client(tmp_path, make_client, monkeypatch):
     assets = tmp_path / "spa" / "assets"
     assets.mkdir(parents=True)
     (tmp_path / "spa" / "index.html").write_text('<base href="/" />')
+    (tmp_path / "spa" / "private.txt").write_text("private")
     (assets / "app-1.js").write_text("0123456789")
     monkeypatch.setattr(spa_module, "DEFAULT_STATIC_DIR", tmp_path / "spa")
     return await make_client()
@@ -222,15 +392,18 @@ async def test_head_on_the_spa_shell_is_405(spa_client, path):
 @pytest.mark.parametrize(
     "path",
     [
-        "/assets/..%2Findex.html",
-        "/assets/%2e%2e/index.html",
-        "/assets/..%5Cindex.html",
+        "/assets/..%2Fprivate.txt",
+        "/assets%2F..%2Fprivate.txt",
+        "/assets/%2e%2e/private.txt",
+        "/assets/..%5Cprivate.txt",
         "/assets/",
     ],
 )
 async def test_the_asset_mount_serves_nothing_else(spa_client, path):
+    """At most the SPA shell, as for any path no route knows."""
     r = await spa_client.get(path)
-    assert r.status_code in (401, 403, 404)
+    assert "private" not in r.text
+    assert r.status_code in (401, 403, 404) or mime(r) == "text/html"
 
 
 # ─── Shutdown ────────────────────────────────────────────────────────────

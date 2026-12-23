@@ -255,7 +255,7 @@ class PairingInitiateView(BaseView):
     async def post(self) -> web.Response:
         if not self.user.is_admin:
             return error_response(403, "FORBIDDEN", "Admin only.")
-        body = await self._lenient_body()
+        body = await self.optional_body()
         share_home = await _share_home_choice(self, body)
         if share_home is None:
             return _share_home_invalid()
@@ -283,18 +283,6 @@ class PairingInitiateView(BaseView):
             share_home=share_home,
         )
         return web.json_response(qr, status=201)
-
-    async def _lenient_body(self) -> dict:
-        """The optional reach selection. Absent, unparseable or not an
-        object means "the classic code" — the endpoint took no body before
-        reach existed, and old clients still send garbage or nothing."""
-        if not self.request.body_exists:
-            return {}
-        try:
-            parsed = await self.request.json()
-        except Exception:  # noqa: BLE001 — an old client's junk body
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
 
 
 class PairingAcceptView(BaseView):

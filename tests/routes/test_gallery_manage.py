@@ -13,6 +13,7 @@ from urllib.parse import unquote
 from PIL import Image
 
 from socialhome.auth import sha256_token_hash
+from socialhome.http_server import PAUSED_WRITE_TIMEOUT_S
 
 from .conftest import _auth
 
@@ -175,7 +176,9 @@ async def test_empty_trash_is_for_admins(client):
     assert (await client.get("/api/gallery/trash", headers=h)).json() == []
 
 
-async def test_one_photo_downloads_as_the_stored_webp_with_a_human_name(client):
+async def test_one_photo_downloads_as_the_stored_webp_with_a_human_name(
+    write_timeouts, client
+):
     a = await _album(client, "Sommer 2026")
     item = await _upload(client, a)
     await client.patch(
@@ -198,9 +201,10 @@ async def test_one_photo_downloads_as_the_stored_webp_with_a_human_name(client):
     assert (
         unquote(disposition.split("UTF-8''", 1)[1]) == "Sommer 2026 – 2026-07-12.webp"
     )
+    assert PAUSED_WRITE_TIMEOUT_S in write_timeouts
 
 
-async def test_a_selection_downloads_as_one_zip(client):
+async def test_a_selection_downloads_as_one_zip(write_timeouts, client):
     a = await _album(client, "Lake")
     one = await _upload(client, a, (1, 1, 1))
     two = await _upload(client, a, (2, 2, 2))
@@ -220,6 +224,7 @@ async def test_a_selection_downloads_as_one_zip(client):
         names = zf.namelist()
         assert len(names) == 2 and all(n.startswith("Lake – ") for n in names)
         assert all(zf.read(n)[8:12] == b"WEBP" for n in names)
+    assert PAUSED_WRITE_TIMEOUT_S in write_timeouts
 
 
 async def test_download_refuses_nothing_and_too_much(client):

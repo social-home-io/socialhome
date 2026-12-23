@@ -15,8 +15,8 @@ percent-encoded spelling.
 Every server names :func:`redacting_access_log_formatter` in its
 ``ServerConfig`` (:func:`socialhome.http_server.household_server_config`,
 :func:`socialhome.global_server.server.gfs_server_config`) and puts
-:data:`SECRETS_LOG_FILTER` on the ``wirehawk.web`` logger, whose ``Error
-handling METHOD <path>`` lines and tracebacks may hold the same secrets.
+:data:`SECRETS_LOG_FILTER` on the ``wirehawk.web`` logger: its error lines
+name the route, but the traceback under them may hold the same secrets.
 """
 
 from __future__ import annotations
@@ -172,9 +172,9 @@ def redact_secrets(line: str) -> str:
 class SecretsLogFilter(logging.Filter):
     """Redact bearer tokens from a log record's message and traceback.
 
-    For loggers outside the access log that may print a request path —
-    wirehawk's ``Error handling METHOD <path>`` on ``wirehawk.web``. The
-    message is rendered once and redacted (:func:`redact_secrets`); a
+    For wirehawk's error log (``wirehawk.web``): the message names the route
+    (``Error handling GET /join/{token}``), but an exception's own text may
+    quote a path or a URL with its token. The message is rendered once and redacted (:func:`redact_secrets`); a
     traceback is pre-rendered into ``exc_text``, redacted, so handlers
     print that instead of formatting the exception again. Never drops a
     record.

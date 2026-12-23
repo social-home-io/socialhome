@@ -27,6 +27,7 @@ import pytest
 
 from socialhome.app_keys import config_key, media_signer_key, platform_adapter_key
 from socialhome.domain.apps import AppAgeRestrictedError, AppManifest, InstalledApp
+from socialhome.http_server import PAUSED_WRITE_TIMEOUT_S
 from socialhome.platform.adapter import Capability
 from socialhome.repositories.app_repo import SqliteAppRepo
 from socialhome.routes.app_bundle import (
@@ -282,7 +283,7 @@ async def test_bundle_rejects_without_sig_or_cookie(client):
     assert body["error"]["code"] == "FORBIDDEN"
 
 
-async def test_bundle_subresource_via_cookie(client):
+async def test_bundle_subresource_via_cookie(write_timeouts, client):
     """After the entry load sets a cookie, app.js is served via cookie auth.
 
     The test client keeps a cookie jar, so the
@@ -310,6 +311,7 @@ async def test_bundle_subresource_via_cookie(client):
     assert r_js.status_code == 200
     js_body = r_js.content
     assert js_body == _JS_CONTENT
+    assert PAUSED_WRITE_TIMEOUT_S in write_timeouts
 
 
 async def test_bundle_path_traversal_blocked(client):

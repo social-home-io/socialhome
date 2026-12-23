@@ -6,30 +6,22 @@ import asyncio
 import logging
 import os
 import socket
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 import pytest
 from wirehawk import web
-from wirehawk.client import AsyncClient
-from wirehawk.exceptions import ConnectionClosedError
+from wirehawk.exceptions import ConnectionClosedError, InvalidRequestError
 from wirehawk.testing import make_mocked_async_request
 
-from socialhome.http_client import new_client
 from socialhome.http_server import (
-    BODY_READ_IDLE_TIMEOUT_S,
-    HANG_UP_LOG_FILTER,
-    HTTP1_CONFIG,
     JSON_CODEC,
     MAX_HEADER_BYTES,
-    WRITE_IDLE_TIMEOUT_S,
+    PAUSED_WRITE_TIMEOUT_S,
     StrictMethodView,
-    _can_bind,
-    client_hung_up,
-    drop_closed_exchange,
     has_encoded_separator,
     household_server_config,
-    listen_on,
-    match_encoded_slashes,
+    keep_while_paused,
     routed_path,
     segmented_path,
 )
@@ -50,68 +42,40 @@ def _app(*middlewares, max_body_size: int = 4096) -> web.Application:
 # ─── The config ──────────────────────────────────────────────────────────
 
 
-def test_the_config_suits_slow_phones_and_paused_videos():
+def test_the_config():
     config = household_server_config(max_body_size=1024, error_headers=_ERROR_HEADERS)
     assert config.limits.max_body_size == 1024
     assert config.limits.inline_body_limit == 0
     assert config.limits.max_header_size == MAX_HEADER_BYTES == 65536
-    assert config.timeouts.body_read == BODY_READ_IDLE_TIMEOUT_S == 300
-    assert config.timeouts.write == WRITE_IDLE_TIMEOUT_S == 86400
+    assert (config.timeouts.body_read, config.timeouts.write) == (60, 60)
     assert not config.http2.enabled
 
 
-def test_listen_on_covers_every_address_of_a_name(monkeypatch):
-    """``localhost`` must not lose 127.0.0.1 behind ``::1``."""
-    found = [
-        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 0, 0, 0)),
-        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
-    ]
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: found)
-    monkeypatch.setattr("socialhome.http_server._can_bind", lambda a: True)
-    assert [(c.host, c.port) for c in listen_on("localhost", 8099)] == [
-        ("::1", 8099),
-        ("127.0.0.1", 8099),
-    ]
-    # A machine without IPv6 still starts.
-    monkeypatch.setattr("socialhome.http_server._can_bind", lambda a: ":" not in a)
-    assert [c.host for c in listen_on("localhost", 8099)] == ["127.0.0.1"]
-
-
-def test_listen_on_an_address_keeps_it():
-    for host in ("0.0.0.0", "::", "192.0.2.7"):
-        assert [c.host for c in listen_on(host, 1)] == [host]
-
-
-def test_listen_on_an_empty_host_is_every_interface(monkeypatch):
-    monkeypatch.setattr("socialhome.http_server._can_bind", lambda a: True)
-    assert [c.host for c in listen_on("", 1)] == ["::"]
-    monkeypatch.setattr("socialhome.http_server._can_bind", lambda a: False)
-    assert [c.host for c in listen_on("", 1)] == ["0.0.0.0"]
-
-
-def test_listen_on_an_unknown_name_leaves_the_error_to_the_bind(monkeypatch):
-    def fail(*a, **k):
-        raise socket.gaierror("no such host")
-
-    monkeypatch.setattr(socket, "getaddrinfo", fail)
-    assert [c.host for c in listen_on("nowhere.invalid", 1)] == ["nowhere.invalid"]
-
-
-@pytest.mark.parametrize("host", ["", "::"])
-async def test_every_interface_serves_ipv4(host):
-    """``::`` takes IPv4 connections too."""
-    if host == "::" and not _can_bind("::"):
+@pytest.mark.parametrize("host", ["", "::", "0.0.0.0", "localhost", "127.0.0.1"])
+async def test_a_host_that_covers_ipv4_serves_it(host):
+    """``localhost`` must not lose 127.0.0.1 behind ``::1``, and every
+    interface is IPv4 too. (``::`` needs a machine with IPv6.)"""
+    if host == "::" and not socket.has_dualstack_ipv6():
         pytest.skip("no IPv6 here")
-    with socket.create_server(("127.0.0.1", 0)) as probe:
-        port = probe.getsockname()[1]
-    app = _app()
-    server = web.AsyncServer(app, web.ServerConfig(listen=listen_on(host, port)))
+    config = household_server_config(
+        max_body_size=1024, error_headers=_ERROR_HEADERS, host=host
+    )
+    server = web.AsyncServer(web.Application(), config)
     await server.start()
     try:
+        port = server.addresses[0].port
         _reader, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.close()
     finally:
         await server.stop()
+
+
+async def test_a_host_name_nobody_knows_fails_the_start():
+    config = household_server_config(
+        max_body_size=1024, error_headers=_ERROR_HEADERS, host="nowhere.invalid"
+    )
+    with pytest.raises(InvalidRequestError, match="nowhere.invalid"):
+        await web.AsyncServer(web.Application(), config).start()
 
 
 async def test_unread_pipelined_files_hold_no_descriptors(app_client, tmp_path):
@@ -145,9 +109,8 @@ async def test_unread_pipelined_files_hold_no_descriptors(app_client, tmp_path):
         async with asyncio.timeout(5):
             await served.wait()
         await asyncio.sleep(0.5)
-        assert HTTP1_CONFIG.max_pipelined == 1
-        # The response being sent and the next one ready behind it, each with
-        # up to two descriptors.
+        # The response being sent and at most the next one ready behind it,
+        # each with up to two descriptors.
         assert 1 <= big_open() <= 4
     finally:
         writer.transport.abort()
@@ -188,21 +151,12 @@ async def test_a_middleware_answers_before_the_body_arrives(app_client):
             + b"\r\n\r\n",
             431,
         ),
-        (
-            b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 5000\r\n\r\n" + b"a" * 5000,
-            413,
-        ),
     ],
 )
 async def test_the_servers_own_errors_carry_the_error_headers(
     app_client, request_bytes, status
 ):
-    async def read(request):
-        return web.Response(body=await request.read())
-
-    app = _app()
-    app.router.add_route("POST", "/", read)
-    client = await app_client(app)
+    client = await app_client(_app())
     got = await raw_exchange(client, request_bytes, wait=1.0)
     assert got.startswith(b"HTTP/1.1 %d " % status)
     head = got.partition(b"\r\n\r\n")[0].lower()
@@ -317,7 +271,7 @@ async def slash_client(app_client):
     async def admin(request):
         return web.Response(text="admin")
 
-    app = _app(match_encoded_slashes)
+    app = _app()
     app.router.add_route("GET", "/stores/{name}", one)
     app.router.add_route("GET", "/stores/{a}/{b}", two)
     app.router.add_route("GET", "/admin/login", admin)
@@ -356,34 +310,13 @@ async def test_a_wrong_method_on_an_encoded_slash_is_405(slash_client):
 # ─── A client that went away ─────────────────────────────────────────────
 
 
-async def test_a_client_gone_mid_upload_is_quiet(app_client, caplog):
-    seen: list[BaseException] = []
+def _errors(caplog) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.levelno >= logging.ERROR]
 
-    async def read(request):
-        try:
-            await request.read()
-        except BaseException as exc:
-            seen.append(exc)
-            raise
-        return web.Response()
 
-    app = _app(drop_closed_exchange)
-    app.router.add_route("POST", "/", read)
-    client = await app_client(app)
-    caplog.set_level(logging.DEBUG)
+async def _open(client) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     url = urlsplit(client.url("/"))
-    _reader, writer = await asyncio.open_connection(url.hostname, url.port)
-    writer.write(b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1000\r\n\r\nabc")
-    await writer.drain()
-    await asyncio.sleep(0.1)
-    writer.close()
-    async with asyncio.timeout(5):
-        while not seen:
-            await asyncio.sleep(0.01)
-    await asyncio.sleep(0.05)
-    assert isinstance(seen[0], ConnectionClosedError)
-    assert client_hung_up(seen[0])
-    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    return await asyncio.open_connection(url.hostname, url.port)
 
 
 async def test_a_handler_outlives_its_client(app_client):
@@ -396,11 +329,10 @@ async def test_a_handler_outlives_its_client(app_client):
         finished.set()
         return web.Response()
 
-    app = _app(drop_closed_exchange)
+    app = _app()
     app.router.add_route("POST", "/", slow_write)
     client = await app_client(app)
-    url = urlsplit(client.url("/"))
-    _reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    _reader, writer = await _open(client)
     writer.write(b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n")
     async with asyncio.timeout(5):
         await started.wait()
@@ -408,8 +340,27 @@ async def test_a_handler_outlives_its_client(app_client):
         await finished.wait()
 
 
-async def test_a_client_gone_mid_download_is_quiet(app_client, caplog):
-    done = asyncio.Event()
+async def test_a_cancelled_file_download_is_quiet(app_client, tmp_path, caplog):
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (32 * 1024 * 1024))
+
+    async def send(request):
+        return web.FileResponse(big)
+
+    app = _app()
+    app.router.add_route("GET", "/f", send)
+    client = await app_client(app)
+    for _ in range(3):
+        reader, writer = await _open(client)
+        writer.write(b"GET /f HTTP/1.1\r\nHost: h\r\n\r\n" * 4)
+        await reader.read(1000)
+        writer.transport.abort()
+    await asyncio.sleep(0.5)
+    assert not _errors(caplog)
+
+
+async def test_a_streamed_response_its_client_left_is_quiet(app_client, caplog):
+    left = asyncio.Event()
 
     async def stream(request):
         resp = web.AsyncStreamResponse()
@@ -417,116 +368,71 @@ async def test_a_client_gone_mid_download_is_quiet(app_client, caplog):
         try:
             while True:
                 await resp.write(b"x" * 65536)
-        finally:
-            done.set()
+        except ConnectionClosedError:
+            left.set()
+            raise
 
-    app = _app(drop_closed_exchange)
-    app.router.add_route("GET", "/", stream)
+    app = _app()
+    app.router.add_route("GET", "/s", stream)
     client = await app_client(app)
-    caplog.set_level(logging.DEBUG)
-    url = urlsplit(client.url("/"))
-    reader, writer = await asyncio.open_connection(url.hostname, url.port)
-    writer.write(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n")
+    reader, writer = await _open(client)
+    writer.write(b"GET /s HTTP/1.1\r\nHost: h\r\n\r\n")
     await reader.read(1000)
     writer.transport.abort()
     async with asyncio.timeout(5):
+        await left.wait()
+    await asyncio.sleep(0.2)
+    assert not _errors(caplog)
+
+
+# ─── Timeouts ────────────────────────────────────────────────────────────
+
+
+async def test_only_a_pausable_response_outlasts_the_write_timeout(app_client):
+    """The client reads nothing for longer than the server's write timeout:
+    only the response that expects a pause is still there afterwards."""
+    size = 32 * 1024 * 1024
+    ended: dict[str, bool] = {}
+    done = asyncio.Event()
+
+    async def stream(request):
+        name = request.match_info["name"]
+        resp = web.AsyncStreamResponse(headers={"Content-Length": str(size)})
+        if name == "paused":
+            keep_while_paused(resp)
+            assert resp.write_timeout == PAUSED_WRITE_TIMEOUT_S == 86400
+        await resp.prepare(request)
+        try:
+            for _ in range(size // 65536):
+                await resp.write(b"x" * 65536)
+        except ConnectionClosedError:
+            ended[name] = False
+            raise
+        ended[name] = True
+        done.set()
+        return resp
+
+    app = _app()
+    app.config = replace(app.config, timeouts=web.ServerTimeouts(write=0.3))
+    app.router.add_route("GET", "/{name}", stream)
+    client = await app_client(app)
+    for name in ("plain", "paused"):
+        url = urlsplit(client.url("/"))
+        reader, writer = await asyncio.open_connection(url.hostname, url.port)
+        writer.write(f"GET /{name} HTTP/1.1\r\nHost: h\r\n\r\n".encode())
+        await asyncio.sleep(1.0)
+        got = 0
+        try:
+            async with asyncio.timeout(10):
+                while got < size and (chunk := await reader.read(1 << 20)):
+                    got += len(chunk)
+        except ConnectionError:
+            pass
+        writer.close()
+        assert (got >= size) is (name == "paused")
+    async with asyncio.timeout(5):
         await done.wait()
-    await asyncio.sleep(0.05)
-    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
-
-
-async def test_a_peer_gone_from_an_outgoing_call_is_a_logged_500(app_client, caplog):
-    """The same exception from a call the handler makes itself: the client
-    is still there and gets its 500, the log its traceback."""
-
-    async def hang_up(_reader, writer):
-        writer.close()
-
-    peer = await asyncio.start_server(hang_up, "127.0.0.1", 0, family=socket.AF_INET)
-    port = peer.sockets[0].getsockname()[1]
-    seen: list[BaseException] = []
-
-    async def call_out(request):
-        async with AsyncClient(trust_env=False) as outgoing:
-            try:
-                await outgoing.get(f"http://127.0.0.1:{port}/")
-            except ConnectionClosedError as exc:
-                seen.append(exc)
-                raise
-        return web.Response()
-
-    app = _app(drop_closed_exchange)
-    app.router.add_route("GET", "/", call_out)
-    client = await app_client(app)
-    try:
-        r = await client.get("/")
-    finally:
-        peer.close()
-    assert r.status_code == 500
-    assert seen and not client_hung_up(seen[0])
-    assert [r for r in caplog.records if r.levelno >= logging.ERROR]
-
-
-async def test_a_cancelled_file_download_is_quiet(app_client, tmp_path, caplog):
-    """A file is sent after the middlewares returned, so only the log filter
-    sees that its client hung up."""
-    big = tmp_path / "big.bin"
-    big.write_bytes(b"x" * (32 * 1024 * 1024))
-
-    async def send(request):
-        return web.FileResponse(big)
-
-    app = _app(drop_closed_exchange)
-    app.router.add_route("GET", "/f", send)
-    client = await app_client(app)
-    logger = logging.getLogger("wirehawk.web")
-    logger.addFilter(HANG_UP_LOG_FILTER)
-    url = urlsplit(client.url("/"))
-    try:
-        for _ in range(3):
-            reader, writer = await asyncio.open_connection(url.hostname, url.port)
-            writer.write(b"GET /f HTTP/1.1\r\nHost: h\r\n\r\n" * 4)
-            await reader.read(1000)
-            writer.transport.abort()
-        await asyncio.sleep(0.5)
-    finally:
-        logger.removeFilter(HANG_UP_LOG_FILTER)
-    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
-
-
-async def _outgoing_call_to_a_peer_that_hangs_up() -> ConnectionClosedError:
-    """What the client raises when the server closes without an answer."""
-
-    async def hang_up(reader, writer):
-        await reader.readuntil(b"\r\n\r\n")
-        writer.close()
-
-    server = await asyncio.start_server(hang_up, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    async with server, new_client() as client:
-        with pytest.raises(ConnectionClosedError) as caught:
-            await client.post(f"http://127.0.0.1:{port}/", content=b"x")
-    return caught.value
-
-
-async def test_the_hang_up_filter_keeps_every_other_error():
-    def record(exc):
-        return logging.LogRecord(
-            "wirehawk.web",
-            logging.ERROR,
-            "",
-            0,
-            "x",
-            None,
-            exc and (type(exc), exc, exc.__traceback__),
-        )
-
-    assert HANG_UP_LOG_FILTER.filter(record(None))
-    assert HANG_UP_LOG_FILTER.filter(record(ValueError("bug")))
-    # An outgoing call of a handler's whose peer closed: not our client.
-    peer = await _outgoing_call_to_a_peer_that_hangs_up()
-    assert peer.__traceback__ is not None
-    assert HANG_UP_LOG_FILTER.filter(record(peer))
+    assert ended == {"plain": False, "paused": True}
 
 
 @pytest.mark.parametrize(
@@ -540,7 +446,3 @@ async def test_the_hang_up_filter_keeps_every_other_error():
 )
 def test_segmented_path_keeps_an_encoded_slash_in_its_segment(raw_path, path):
     assert segmented_path(make_mocked_async_request("GET", raw_path)) == path
-
-
-def test_an_error_never_raised_is_no_hang_up():
-    assert not client_hung_up(ConnectionClosedError("made, not raised"))

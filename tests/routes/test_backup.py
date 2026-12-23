@@ -20,6 +20,7 @@ from socialhome.app_keys import db_key as _db_key
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
+from socialhome.http_server import PAUSED_WRITE_TIMEOUT_S
 from tests.http_harness import mime
 
 from .conftest import _auth
@@ -72,10 +73,11 @@ async def ha_client(app_client, tmp_dir):
 # ─── Backup routes are adapter-agnostic (always mounted) ────────────────
 
 
-async def test_backup_export_returns_200_in_standalone(client):
+async def test_backup_export_returns_200_in_standalone(write_timeouts, client):
     """Backup routes are mounted for all adapters — standalone included."""
     r = await client.get("/api/backup/export", headers=_auth(client._tok))
     assert r.status_code == 200
+    assert PAUSED_WRITE_TIMEOUT_S in write_timeouts
 
 
 async def test_pre_backup_returns_200_in_standalone(client):

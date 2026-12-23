@@ -21,6 +21,7 @@ from socialhome.app_keys import (
 )
 from socialhome.csp import MEDIA_CSP, PLAYABLE_MEDIA_CSP
 from socialhome.domain.gfs_space_media import space_media_address
+from socialhome.http_server import PAUSED_WRITE_TIMEOUT_S
 from socialhome.routes.media import MediaServeView
 from socialhome.services.inbound_media_store import gfs_space_media_name
 from socialhome.services.space_media_gfs_fetcher import SpaceMediaGfsFetcher
@@ -52,12 +53,13 @@ async def test_get_nonexistent_media_404(client):
     assert r.status_code == 404
 
 
-async def test_get_with_bearer_token_succeeds(client, media_file):
+async def test_get_with_bearer_token_succeeds(write_timeouts, client, media_file):
     """Bearer auth still works for media — fetch() callers rely on it."""
     r = await client.get(media_file, headers=_auth(client._tok))
     assert r.status_code == 200
     body = r.content
     assert body.startswith(b"\x52\x49\x46\x46")  # "RIFF"
+    assert PAUSED_WRITE_TIMEOUT_S in write_timeouts
 
 
 async def test_get_with_valid_signature_succeeds(client, media_file):

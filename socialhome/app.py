@@ -150,12 +150,7 @@ from .hardening import (
     install_security_headers,
 )
 from .http_client import new_client, read_capped, total_timeout
-from .http_server import (
-    HANG_UP_LOG_FILTER,
-    drop_closed_exchange,
-    household_server_config,
-    match_encoded_slashes,
-)
+from .http_server import household_server_config
 from .i18n import Catalog
 from .identity_bootstrap import IdentityMaterial, ensure_instance_identity
 from .infrastructure import (
@@ -3706,10 +3701,8 @@ def create_app(config: Config | None = None) -> web.Application:
     # Core (``homeassistant/bootstrap.py``) and the Supervisor
     # (``supervisor/bootstrap.py``) set theirs to WARNING too.
     logging.getLogger("wirehawk.access").setLevel(logging.WARNING)
-    # Its error log prints the path of a failed request, which may hold a
-    # bearer token.
+    # The traceback of a failed request may hold a bearer token.
     logging.getLogger("wirehawk.web").addFilter(SECRETS_LOG_FILTER)
-    logging.getLogger("wirehawk.web").addFilter(HANG_UP_LOG_FILTER)
 
     # Route libdatachannel's native ICE/DTLS/SCTP logs through Python's
     # logging module so operators see them in the same stream they
@@ -4682,9 +4675,6 @@ def create_app(config: Config | None = None) -> web.Application:
             error_headers=SECURITY_HEADERS,
         ),
         middlewares=[
-            drop_closed_exchange,
-            # Before anything that reads the matched route (the seat gate).
-            match_encoded_slashes,
             body_size_middleware,
             cors_middleware,
             auth_middleware,

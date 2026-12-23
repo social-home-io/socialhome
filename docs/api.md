@@ -55,8 +55,10 @@ stays readable) — and the bearer token segment of the GFS's
 `/api/spaces/{id}/invite-tokens/{token}` and
 `/api/highlights/{id}/publish/{token}` paths — as `***`, in any
 percent-encoded spelling the router accepts (`/%6aoin/…`) and with a
-trailing slash. The same redaction covers wirehawk's error log (`Error handling METHOD <path>` and
-its traceback, `SECRETS_LOG_FILTER`). A reverse proxy in front keeps its
+trailing slash. wirehawk's error log names the route, never the path
+(`Error handling GET /join/{token}`); the same redaction covers the
+traceback under it, whose exception text may quote a path
+(`SECRETS_LOG_FILTER`). A reverse proxy in front keeps its
 own log and needs the same treatment.
 
 ## Conventions
@@ -190,7 +192,7 @@ Coded refusals (`socialhome/domain/errors.py` `CodedError` subclasses):
 | `REACTION_LIMIT` | 422 | — | A sixth reaction by one person on one space post |
 | `LISTING_THREAD_RATE_LIMITED` | 429 | — | A message in an "Ask the seller" thread over the per-person cap: 30 an hour, 100 a day in one thread |
 | `IMAGE_TOO_LARGE` | 422 | `max_mb` | `POST /api/me/picture`, `/api/spaces/{id}/members/me/picture`, `/cover`, `/icon` over the size limit |
-| `PAYLOAD_TOO_LARGE` | 413 | `max_mb` | `POST /api/gallery/albums/{id}/items`, `POST /api/backup/import` over the size limit — refused while streaming, so a chunked body (no `Content-Length`) is bounded too. `POST /api/media/upload` answers the same code without params |
+| `PAYLOAD_TOO_LARGE` | 413 | `max_mb` | `POST /api/gallery/albums/{id}/items`, `POST /api/backup/import` over the size limit — refused while streaming, so a chunked body (no `Content-Length`) is bounded too. `POST /api/media/upload`, and any other body that runs past its limit while it is read, answer the same code without params |
 | `BACKUP_NOT_EMPTY` | 409 | — | `POST /api/backup/import` into a household that already has users — restore needs an empty one |
 | `BACKUP_INVALID` | 422 | — | `POST /api/backup/import` with an empty body or an archive that is not a Social Home backup (the detail says why) |
 | `SPACE_ITEM_TOO_LARGE` | 413 | `max_kb` | A space item over the limit of its kind, **measured whole** (its record as it travels, every field) — the same in every space: a page with its open conflict sides (`POST` / `PATCH /api/spaces/{id}/pages…`, `…/resolve-conflict`) over 475,038 B, a space calendar event (`POST` / `PATCH /api/spaces/{id}/calendar/events…`) over 383,402 B, or a space's config — name, emoji, description, about text and every setting (`POST /api/spaces`, `PATCH /api/spaces/{id}`) — over 178,807 B. `max_kb` is that limit in kB (1 kB = 1000 B). Checked after authorization (a person without the right gets 403 first); nothing is stored or queued. An item already over its limit can still be saved no larger. A page proposal the host refuses for the same reason settles as `refused` / `too_large`. See [gfs-relay.md](./protocol/gfs-relay.md#large-events-in-a-binary-frame). |

@@ -415,8 +415,9 @@ changes (e.g. a new DHCP lease).
   that address is announced; `127.0.0.1` announces nothing.
 - **IPv6:** the default `listen_host` `0.0.0.0` (`SH_LISTEN_HOST`) takes
   IPv4 only. `::` takes IPv6 **and** IPv4, so a firewall rule or a
-  published port for either protocol reaches Social Home and the dashboard;
-  to serve one address only, name that address.
+  published port for either protocol reaches Social Home and the dashboard.
+  An empty value also takes every interface, IPv4 and IPv6. To serve one
+  address only, name that address, or a host name that resolves to it.
 - **Changed IP address:** the addresses are read when the dashboard
   starts. If the host gets a new address while running, switch the
   dashboard off and on (or restart Social Home).

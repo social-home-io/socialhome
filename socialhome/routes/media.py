@@ -32,7 +32,8 @@ from ..domain.media_constraints import (
     VIDEO_MAX_UPLOAD_BYTES,
     is_safe_media_name,
 )
-from ..hardening import open_multipart
+from ..hardening import next_part, open_multipart, read_part_capped
+from ..http_server import keep_while_paused
 from ..media.audio_processor import AudioProcessor
 from ..media.image_processor import ImageProcessor, sniff_image_mime
 from ..security import error_response
@@ -170,6 +171,7 @@ class MediaServeView(BaseView):
         }
 
         response = web.AsyncStreamResponse(status=200, headers=headers)
+        keep_while_paused(response)  # a paused ``<video>``
         await response.prepare(self.request)
 
         async with aiofiles.open(file_path, "rb") as fh:
@@ -216,30 +218,17 @@ class MediaUploadView(BaseView):
 
         try:
             reader = await open_multipart(self.request, _DEFAULT_MAX_UPLOAD_BYTES)
-        except Exception as exc:
+        except web.MultipartError as exc:
             log.warning("media upload: multipart parse error: %s", exc, exc_info=True)
             return error_response(400, "BAD_REQUEST", "Malformed multipart body.")
 
-        field = await reader.next()
+        field = await next_part(reader)
         if field is None:
             return error_response(400, "BAD_REQUEST", "No file field in upload.")
 
         filename = field.filename or "upload"
-        chunks: list[bytes] = []
-        total = 0
-
-        while True:
-            chunk = await field.read_chunk(64 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > _DEFAULT_MAX_UPLOAD_BYTES:
-                return error_response(
-                    413, "PAYLOAD_TOO_LARGE", "Upload exceeds size limit."
-                )
-            chunks.append(chunk)
-
-        data = b"".join(chunks)
+        data = await read_part_capped(field, _DEFAULT_MAX_UPLOAD_BYTES)
+        total = len(data)
         # Pre-check the household storage quota before disk write (§18 /
         # §5.2). ``check_can_store`` raises ``StorageQuotaExceeded`` which
         # ``BaseView.dispatch`` maps to HTTP 507 STORAGE_FULL.

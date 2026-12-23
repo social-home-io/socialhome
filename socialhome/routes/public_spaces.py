@@ -133,12 +133,7 @@ class PublicSpaceJoinRequestView(BaseView):
         if ctx is None or ctx.user_id is None:
             return web.json_response({"error": "unauthenticated"}, status=401)
         space_id = self.match("space_id")
-        try:
-            body = await self.request.json()
-        except web.HTTPBadRequest:
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
+        body = await self.optional_body()
         host_instance_id = body.get("host_instance_id")
         if not host_instance_id:
             return web.json_response(
@@ -282,12 +277,7 @@ class PublicSpaceBlockInstanceView(BaseView):
         if not ctx.is_admin:
             return web.json_response({"error": "admin_only"}, status=403)
         instance_id = self.match("instance_id")
-        try:
-            data = await self.request.json()
-        except web.HTTPBadRequest:
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
+        data = await self.optional_body()
         discovery = self.svc(K.public_space_discovery_key)
         await discovery._repo.block_instance(
             instance_id,

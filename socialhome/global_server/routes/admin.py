@@ -18,7 +18,7 @@ from wirehawk import web
 
 from ...domain.errors import PayloadTooLargeError
 from ...domain.space import ModerationAlreadyDecidedError
-from ...hardening import read_part_capped
+from ...hardening import next_part, read_part_capped
 from ...media.image_processor import ImageProcessor
 from .. import app_keys as K
 from ..cluster import (
@@ -254,7 +254,7 @@ class AdminBrandingHeaderImageView(GfsBaseView):
         self.request.set_max_body_size(body_cap)
         try:
             reader = await self.request.multipart()
-        except Exception:
+        except web.MultipartError:
             log.debug(
                 "AdminBrandingHeaderImageView.post: fail-soft error ignored",
                 exc_info=True,
@@ -265,13 +265,11 @@ class AdminBrandingHeaderImageView(GfsBaseView):
             )
         file_bytes: bytes | None = None
         filename = "header.webp"
-        # The part is streamed under the picture cap. A chunked form (no
-        # declared length) that outruns the reader past the body cap gets
-        # the server's own plain 413 instead; a read that sees that cap
-        # trip still answers the JSON one.
+        # The part is streamed under the picture cap; a chunked form (no
+        # declared length) may outrun the reader past the body cap instead.
         try:
             while True:
-                part = await reader.next()
+                part = await next_part(reader)
                 if part is None:
                     break
                 if part.name == "file":

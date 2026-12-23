@@ -11,7 +11,7 @@ from wirehawk.client import AsyncClient
 from wirehawk.exceptions import ConnectionClosedError
 
 from socialhome.global_server import public
-from socialhome.global_server.config import GfsConfig
+from socialhome.global_server.config import GfsConfig, HttpServerConfig
 from socialhome.global_server.request_guard import has_encoded_separator
 from socialhome.global_server.routes.highlights import (
     HighlightPublicLandingView,
@@ -71,8 +71,8 @@ def test_has_encoded_separator(raw_path, refused):
 async def test_an_encoded_separator_is_404_with_security_headers(
     client, method, raw_path
 ):
-    """The router would decode ``%2F`` and reach the handler; the guard
-    answers 404 first, with the usual security headers."""
+    """The guard answers before anything reads the path, with the usual
+    security headers."""
     resp = await client.request(method, raw_path, content=b"{}")
     assert resp.status_code == 404
     assert resp.headers["X-Content-Type-Options"] == "nosniff"
@@ -112,17 +112,30 @@ async def test_a_peer_gone_from_an_outgoing_call_is_a_logged_500(
     assert [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
-async def test_a_client_gone_mid_body_writes_no_error(client, caplog):
-    """A body read the client abandons is dropped quietly (no ERROR, no
-    traceback), and the token in its path is in no log line."""
-    caplog.set_level(logging.DEBUG)
+async def _send_half(client, path: str, mime_type: str) -> asyncio.StreamWriter:
     url = urlsplit(client.url("/"))
     _reader, writer = await asyncio.open_connection(url.hostname, url.port)
     writer.write(
-        b"POST /gfs/highlight_tokens/TOKdrop/revoke HTTP/1.1\r\nHost: gfs.test\r\n"
-        b"Content-Type: application/json\r\nContent-Length: 500\r\n\r\n{"
+        f"POST {path} HTTP/1.1\r\nHost: gfs.test\r\n"
+        f"Content-Type: {mime_type}\r\nContent-Length: 500\r\n\r\n{{".encode()
     )
     await writer.drain()
+    return writer
+
+
+_HALF_BODIES = [
+    ("/gfs/highlight_tokens/TOKdrop/revoke", "application/json"),
+    ("/admin/login", "application/json"),
+    ("/cluster/sync", "application/json"),
+]
+
+
+@pytest.mark.parametrize(("path", "mime_type"), _HALF_BODIES)
+async def test_a_client_gone_mid_body_writes_no_error(client, caplog, path, mime_type):
+    """A body read the client abandons is dropped quietly (no ERROR, no
+    traceback), and the token in its path is in no log line."""
+    caplog.set_level(logging.DEBUG)
+    writer = await _send_half(client, path, mime_type)
     await asyncio.sleep(0.2)
     writer.close()
     await asyncio.sleep(0.3)
@@ -130,9 +143,31 @@ async def test_a_client_gone_mid_body_writes_no_error(client, caplog):
     assert "TOKdrop" not in caplog.text
 
 
+@pytest.mark.parametrize(("path", "mime_type"), _HALF_BODIES)
+async def test_a_body_that_stops_arriving_is_a_408(tmp_dir, caplog, path, mime_type):
+    """No traceback anyone could fill the log with, and no 400 or 500."""
+    config = GfsConfig(
+        host="127.0.0.1",
+        port=0,
+        base_url="http://gfs.test",
+        data_dir=str(tmp_dir),
+        instance_id="gfs-test",
+        public_viewer_base_url="",
+        http=HttpServerConfig(body_read_timeout=0.3),
+    )
+    async with AsyncTestClient(create_gfs_app(config)) as client:
+        caplog.set_level(logging.INFO, logger="wirehawk.access")
+        writer = await _send_half(client, path, mime_type)
+        await asyncio.sleep(1.0)
+        writer.close()
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "wirehawk.access"]
+    assert " 408 " in line
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
 async def test_the_error_log_never_names_a_token(client, monkeypatch, caplog):
-    """wirehawk logs ``Error handling METHOD <raw path>`` with a traceback
-    when a handler raises. On every token route family — in any spelling the
+    """wirehawk logs the route and a traceback when a handler raises; the
+    exception's text may quote the path. On every token route family — in any spelling the
     router accepts — neither the line nor the traceback carries the token."""
 
     def boom(token_source):

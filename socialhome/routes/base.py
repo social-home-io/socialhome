@@ -80,7 +80,8 @@ from ..domain.timetable import (
     TimetableValidationError,
 )
 from ..domain.user import PersonSummary
-from ..http_server import StrictMethodView, client_hung_up
+from ..hardening import reading_body
+from ..http_server import StrictMethodView
 from ..media_signer import sign_media_urls_in
 from ..peer_url import InvalidPeerUrlError
 from ..repositories.page_repo import PageLockError, PageNotFoundError
@@ -123,6 +124,13 @@ from ..services.space_zone_service import (
 from ..services.storage_quota_service import StorageQuotaExceeded
 
 log = logging.getLogger(__name__)
+
+
+def _invalid_json() -> web.HTTPBadRequest:
+    return web.HTTPBadRequest(
+        text=error_response(400, "BAD_REQUEST", "Invalid JSON body.").text,
+        content_type="application/json",
+    )
 
 
 class BaseView(StrictMethodView):
@@ -254,19 +262,35 @@ class BaseView(StrictMethodView):
         return payload
 
     async def body(self) -> dict:
-        """The JSON object in the request body; 400 on anything else."""
+        """The JSON object in the request body; 400 on anything else, 413 over
+        the server's cap, 408 when it stops arriving."""
         try:
-            body = await self.request.json()
-            if not isinstance(body, dict):
-                raise TypeError("the body is not a JSON object")
-            return body
-        except web.HTTPRequestEntityTooLarge:
-            raise  # the server already answered 413
-        except Exception as exc:
-            raise web.HTTPBadRequest(
-                text=error_response(400, "BAD_REQUEST", "Invalid JSON body.").text,
-                content_type="application/json",
-            ) from exc
+            body = await self.read_json()
+        except web.HTTPBadRequest as exc:
+            raise _invalid_json() from exc
+        if not isinstance(body, dict):
+            raise _invalid_json()
+        return body
+
+    async def optional_body(self) -> dict:
+        """The JSON object in the request body, ``{}`` for none or junk — for
+        a route whose body is optional. Too big or cut off is still refused."""
+        try:
+            body = await self.read_json()
+        except web.HTTPBadRequest:
+            return {}
+        return body if isinstance(body, dict) else {}
+
+    async def read_json(self) -> Any:
+        """The request body as JSON, whatever its shape
+        (:class:`web.HTTPBadRequest` when it does not parse)."""
+        with reading_body():
+            return await self.request.json()
+
+    async def read_raw(self) -> bytes:
+        """The whole request body, within the server's cap."""
+        with reading_body():
+            return await self.request.read()
 
     def _json(self, data: Any, *, status: int = 200) -> web.Response:
         """Return a sanitised JSON response.
@@ -316,6 +340,11 @@ class BaseView(StrictMethodView):
         except web.MultipartError:
             # A ValueError too, but one that would answer a plain-text 400.
             return error_response(422, "UNPROCESSABLE", "Malformed multipart body.")
+        except web.HTTPRequestEntityTooLarge:
+            # A body read past the server's cap or the route's ceiling.
+            return error_response(
+                413, "PAYLOAD_TOO_LARGE", "The request body is too large."
+            )
         except web.HTTPException:
             raise  # HTTP errors pass through
         except ContentQueuedForReview as queued:
@@ -679,8 +708,10 @@ class BaseView(StrictMethodView):
                 "UNPROCESSABLE",
                 "Request could not be processed.",
             )
-        except Exception as exc:
-            if isinstance(exc, ConnectionClosedError) and client_hung_up(exc):
-                raise  # nobody left to answer (``drop_closed_exchange``)
+        except ConnectionClosedError:
+            # Our client hung up: wirehawk drops the exchange quietly. Or the
+            # peer of an outgoing call did: wirehawk logs that and answers 500.
+            raise
+        except Exception:
             log.exception("Unhandled error in %s", type(self).__name__)
             return error_response(500, "INTERNAL_ERROR")

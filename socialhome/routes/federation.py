@@ -68,6 +68,7 @@ from ..hardening import (
     DEFAULT_JSON_MAX_BYTES,
     raise_body_ceiling,
     read_body_capped,
+    reading_body,
 )
 from ..rate_limiter import client_bucket
 from .base import BaseView
@@ -121,6 +122,7 @@ _GENERIC_ERROR_BY_STATUS: dict[int, str] = {
     400: "bad_envelope",
     403: "forbidden",
     404: "unknown_inbox",
+    408: "body_timeout",
     410: "gone",
     413: "envelope_too_large",
     429: "rate_limited",
@@ -223,7 +225,8 @@ async def _read_body_head(request: web.AsyncRequest) -> bytes:
         raise PayloadTooLargeError(INBOX_MAX_BODY_BYTES)
     raise_body_ceiling(request, INBOX_MAX_BODY_BYTES)
     try:
-        return await request.content.readexactly(len(MEDIA_BODY_MAGIC))
+        with reading_body():
+            return await request.content.readexactly(len(MEDIA_BODY_MAGIC))
     except asyncio.IncompleteReadError as exc:
         return exc.partial
 
@@ -294,8 +297,10 @@ class FederationInboxView(BaseView):
             return junk
         try:
             head = await _read_body_head(self.request)
-        except PayloadTooLargeError:
+        except PayloadTooLargeError, web.HTTPRequestEntityTooLarge:
             return _refused(self.request, _bad_body(413))
+        except web.HTTPRequestTimeout:
+            return _refused(self.request, _bad_body(408))
         except Exception as exc:
             log.debug("federation inbox: body read error: %s", exc, exc_info=True)
             return _refused(self.request, _bad_body(400))
@@ -326,8 +331,10 @@ class FederationInboxView(BaseView):
                 HTTPS_MEDIA_MAX_BODY_BYTES if media else INBOX_MAX_BODY_BYTES,
                 prefix=head,
             )
-        except PayloadTooLargeError:
+        except PayloadTooLargeError, web.HTTPRequestEntityTooLarge:
             return _refused(self.request, _bad_body(413))
+        except web.HTTPRequestTimeout:
+            return _refused(self.request, _bad_body(408))
         except Exception as exc:
             log.debug("federation inbox: body read error: %s", exc, exc_info=True)
             return _refused(self.request, _bad_body(400))

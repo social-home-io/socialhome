@@ -81,6 +81,7 @@ from wirehawk import web
 from ..domain.errors import CodedError
 from ..domain.household_dashboard import DashboardSettings, DisplayPairingStatus
 from ..domain.theme import HouseholdTheme
+from ..hardening import reading_body
 from ..http_server import StrictMethodView
 from ..rate_limiter import client_bucket
 from ..security import error_response
@@ -253,7 +254,8 @@ def _rate_limited(wait: int, detail: str = "Too many requests.") -> web.Response
 
 async def _json_object(request: web.AsyncRequest) -> dict[str, object] | None:
     """The request body as a JSON object (``{}`` when empty), else ``None``."""
-    raw = await request.read()
+    with reading_body():
+        raw = await request.read()
     if not raw.strip():
         return {}
     try:
