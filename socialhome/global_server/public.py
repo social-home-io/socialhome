@@ -172,10 +172,7 @@ PUBLISH_MAX_BODY_BYTES: int = 256 * 1024
 SPACE_PUBLISH_MAX_BODY_BYTES: int = 2 * SPACE_IMAGE_DATA_URI_MAX_CHARS + 1024 * 1024
 
 
-# ─── Client IP resolution ───────────────────────────────────────────────
-
-
-# ─── Sliding-window rate-limit counter ──────────────────────────────────
+# ─── Rate limits ────────────────────────────────────────────────────────
 
 
 def minute_limiter(

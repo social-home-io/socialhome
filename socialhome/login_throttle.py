@@ -70,6 +70,9 @@ LOGIN_IP_MAX_FAILURES = 10
 LOGIN_USER_MAX_FAILURES = 5
 #: Right passwords for one username per window — never handed back.
 LOGIN_USER_MAX_SUCCESSES = 10
+#: Most successes recorded per username: far more than can be under way at
+#: once, so in practice every one counts.
+_SUCCESSES_COUNTED = 100
 #: Wrong password-reset links one client address may send per window.
 RESET_IP_MAX_FAILURES = 10
 FAILURE_WINDOW_S = 15 * 60
@@ -142,7 +145,11 @@ class LoginThrottle:
         name = _name_digest(username)
         self._login_ip.refund(client)
         self._login_user.reset(name)
-        self._login_ok.hit(name)
+        # Past the cap too: logins already under way when it was reached must
+        # count, or each burst of them would cost a single slot. Then hold the
+        # key to the cap again, so a full table doesn't drop it.
+        self._login_ok.hit(name, limit=_SUCCESSES_COUNTED)
+        self._login_ok.retry_after(name)
 
     # ── Password reset ─────────────────────────────────────────────────
 

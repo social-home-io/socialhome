@@ -17,6 +17,7 @@ import pytest
 from wirehawk import web
 from wirehawk.testing import make_mocked_async_request
 
+from socialhome.access_log import redacting_access_log_formatter
 from socialhome.global_server.client_address import client_ip, client_key
 from socialhome.global_server.config import DEFAULT_TRUSTED_PROXIES, GfsConfig
 from socialhome.global_server.routes.base import GfsBaseView
@@ -157,6 +158,18 @@ def test_the_key_collapses_ipv6_to_its_64_and_leaves_ipv4():
     assert client_key(c) == "2001:db8:5:7::/64"
     assert client_ip(a) == "2001:db8:5:6::1"
     assert client_key(_request("203.0.113.9")) == "203.0.113.9"
+
+
+@pytest.mark.security
+def test_the_access_log_names_the_peer_not_the_client():
+    """Behind a proxy the log must not collect who opened which page and when:
+    it names the proxy, as the GFS never needs more."""
+    line = redacting_access_log_formatter(
+        _request("10.0.0.2", "198.51.100.7"), web.Response(status=200), 0.001
+    )
+    assert line is not None
+    assert line.startswith('10.0.0.2 "GET / HTTP/1.1" 200 ')
+    assert "198.51.100.7" not in line
 
 
 def test_the_base_view_uses_them():

@@ -168,9 +168,11 @@ def test_reset_success_is_refunded_and_clears_the_login_lockout(
     assert throttle.begin_reset("10.0.0.1") > 0
 
 
-def test_username_keys_do_not_hold_the_raw_name():
+def test_username_keys_do_not_hold_the_raw_name(throttle: LoginThrottle):
     assert len(_name_digest("x" * 100_000)) == 64
-    assert "anna" not in _name_digest("anna")
+    assert throttle.begin_login("10.0.0.1", "anna") == 0
+    assert throttle._login_user.retry_after("anna", limit=1) == 0
+    assert throttle._login_user.retry_after(_name_digest("anna"), limit=1) > 0
 
 
 def test_successes_per_username_are_capped(throttle: LoginThrottle):
@@ -182,6 +184,27 @@ def test_successes_per_username_are_capped(throttle: LoginThrottle):
     assert throttle.begin_login("10.0.9.9", "anna") > 0
     # Other people at the same address are unaffected.
     assert throttle.begin_login("10.0.0.1", "ben") == 0
+
+
+def test_parallel_successes_all_count_toward_the_cap(
+    throttle: LoginThrottle, clock: _Clock
+):
+    """Logins that were already under way when the cap was reached count too,
+    or bursts of them would each cost one slot."""
+    for _ in range(LOGIN_USER_MAX_SUCCESSES - 1):
+        assert throttle.begin_login("10.0.0.1", "anna") == 0
+        throttle.login_succeeded("10.0.0.1", "anna")
+    clock.now += 100
+    for i in range(LOGIN_USER_MAX_FAILURES):
+        assert throttle.begin_login(f"10.0.1.{i}", "anna") == 0
+    for i in range(LOGIN_USER_MAX_FAILURES):
+        throttle.login_succeeded(f"10.0.1.{i}", "anna")
+    # 14 in the window. When the first nine age out, five still count.
+    clock.now += FAILURE_WINDOW_S - 100
+    for _ in range(LOGIN_USER_MAX_SUCCESSES - LOGIN_USER_MAX_FAILURES):
+        assert throttle.begin_login("10.0.0.1", "anna") == 0
+        throttle.login_succeeded("10.0.0.1", "anna")
+    assert throttle.begin_login("10.0.0.1", "anna") > 0
 
 
 def test_reset_does_not_lift_the_success_cap(throttle: LoginThrottle):

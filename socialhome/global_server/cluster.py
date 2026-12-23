@@ -671,8 +671,8 @@ class ClusterService:
         self._seen_frames = ClusterReplayCache(
             cap=CLUSTER_REPLAY_MAX_ENTRIES, per_node_cap=CLUSTER_REPLAY_MAX_PER_NODE
         )
-        #: Per VERIFIED node id (spec §24.10.4). Capped LRU, like every GFS
-        #: limiter, though only proven peers ever get a bucket here.
+        #: Per VERIFIED node id (spec §24.10.4). Capped, like every
+        #: GFS limiter, though only proven peers ever get a bucket here.
         self._sync_node_limiter = self._window(CLUSTER_RATE_LIMIT_PER_MIN)
         #: Per source address, spent only by requests that proved no known
         #: peer (see :data:`CLUSTER_UNVERIFIED_RATE_LIMIT_PER_MIN`).

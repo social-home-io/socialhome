@@ -202,7 +202,11 @@ def redacting_access_log_formatter(
     The built-in line (``remote "METHOD path HTTP/x" status ms``,
     :func:`wirehawk.web.format_access_log`) logs no query string, no
     ``Referer`` and escapes the path; this only replaces the bearer tokens a
-    path carries (:func:`redact_secrets`). Hand it to
-    ``AccessLogConfig(formatter=...)``.
+    path carries (:func:`redact_secrets`), and names the TCP peer. The
+    built-in one names ``request.client_ip`` once ``trusted_proxies`` is set
+    (the GFS): its log would then collect which address opened what, and
+    when. Hand it to ``AccessLogConfig(formatter=...)``.
     """
-    return redact_secrets(format_access_log(request, response, duration))
+    line = format_access_log(request, response, duration)
+    _client, _, rest = line.partition(" ")
+    return redact_secrets(f"{request.remote_address.host} {rest}")

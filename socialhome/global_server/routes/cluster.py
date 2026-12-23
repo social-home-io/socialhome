@@ -309,7 +309,7 @@ class ClusterSyncView(GfsBaseView):
 _SIGNALING_LIMIT_PER_MIN: int = 60
 #: Per-instance window for ``/cluster/signaling-session*`` calls, keyed by
 #: the paired client instance_id whose signature already verified. The
-#: shared capped-LRU counter, so idle keys don't accumulate.
+#: shared capped limiter, so idle keys don't accumulate.
 _SIGNALING_LIMITER = minute_limiter(_SIGNALING_LIMIT_PER_MIN)
 
 
