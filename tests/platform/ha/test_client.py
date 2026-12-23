@@ -544,6 +544,31 @@ async def test_stream_stt_sends_metadata_header(client, ha_server):
     assert "language=en" in hdr
 
 
+async def test_stream_stt_never_reuses_a_connection(wirehawk_async_server):
+    """HA may have closed a kept-alive one, and the audio can't be resent."""
+    ports: list[int] = []
+
+    async def note(request: web.Request) -> web.Response:
+        await request.read()
+        ports.append(request.remote_address.port)
+        return web.json_response({})
+
+    app = web.Application()
+    app.add_route("GET", "/api/config", note)
+    app.add_route("POST", "/api/stt/{entity_id}", note)
+    server = await wirehawk_async_server(app)
+
+    async with new_client() as s:
+        ha = HaClient(s, server.base_url, "tok")
+        await ha.get_config()
+        await ha.get_config()
+        await ha.stream_stt(
+            "stt.whisper", _two_chunks(), language="en", sample_rate=16000, channels=1
+        )
+    first, again, upload = ports
+    assert first == again != upload
+
+
 # ─── The speech upload on the wire ───────────────────────────────────────
 
 

@@ -29,7 +29,7 @@ from urllib.parse import quote
 from wirehawk import TotalTimeout, WebSocketConfig, WirehawkError
 from wirehawk.client import AsyncClient
 
-from ...http_client import new_client, response_json, total_timeout
+from ...http_client import response_json, total_timeout
 
 log = logging.getLogger(__name__)
 
@@ -455,10 +455,10 @@ class HaClient:
 
         The body is sent with ``Transfer-Encoding: chunked`` so HA starts
         consuming bytes before we finish reading from the browser. The call
-        has its own short-lived client: a streamed body cannot be sent again
-        when a kept-alive connection turns out to be closed. Returns the
-        parsed response body or ``None`` on error; raises ``TimeoutError``
-        when HA did not answer within :data:`_STT_TIMEOUT`.
+        opens its own connection: a streamed body cannot be sent again when
+        a kept-alive one turns out to be closed. Returns the parsed response
+        body or ``None`` on error; raises ``TimeoutError`` when HA did not
+        answer within :data:`_STT_TIMEOUT`.
         """
         url = f"{self._base_url}/api/stt/{entity_id}"
         headers = self._headers(
@@ -471,8 +471,13 @@ class HaClient:
             }
         )
         try:
-            async with new_client(timeout=_STT_TIMEOUT) as client:
-                resp = await client.post(url, headers=headers, content=audio)
+            resp = await self._session.post(
+                url,
+                headers=headers,
+                content=audio,
+                timeout=_STT_TIMEOUT,
+                fresh_connection=True,
+            )
         except TotalTimeout:
             raise
         except WirehawkError as exc:
