@@ -15,7 +15,6 @@ from dataclasses import replace
 from typing import Protocol
 
 from wirehawk import web
-from wirehawk.exceptions import InvalidRequestError
 
 from ..domain.household_dashboard import DashboardPortInUseError, DashboardSettings
 
@@ -122,7 +121,7 @@ class DashboardServer:
             await server.start()
         # A taken port, or a host name nobody knows. A failed start cleaned
         # the app up itself.
-        except (OSError, InvalidRequestError) as exc:
+        except OSError as exc:
             log.warning(
                 "household dashboard could not listen on %s:%d: %s",
                 self._host,

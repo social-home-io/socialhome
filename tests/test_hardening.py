@@ -8,7 +8,6 @@ import re
 
 import pytest
 from wirehawk import web
-from wirehawk.exceptions import ProtocolError, ReadTimeout
 
 from socialhome.domain.errors import PayloadTooLargeError
 from socialhome.hardening import (
@@ -22,7 +21,6 @@ from socialhome.hardening import (
     open_multipart,
     read_body_capped,
     read_part_capped,
-    reading_body,
 )
 from socialhome.http_server import household_server_config
 
@@ -340,16 +338,6 @@ async def test_only_an_upload_may_stall_for_five_minutes(app_client):
     assert (await client.post("/capped", content=b"x")).json() == 60
     assert (await client.post("/upload", content=b"x")).json() == 300
     assert (await client.post("/form", files=_form(b"x"))).json() == 300
-
-
-@pytest.mark.parametrize(
-    ("raised", "answer"),
-    [(ReadTimeout("x"), 408), (ProtocolError("x"), 400)],
-)
-def test_a_broken_body_is_the_clients_error(raised, answer):
-    with pytest.raises(web.HTTPException) as caught, reading_body():
-        raise raised
-    assert caught.value.status == answer
 
 
 # ─── CORS-deny middleware ────────────────────────────────────────────────

@@ -92,10 +92,9 @@ from ..domain.gallery import (
 )
 from ..domain.gallery_search import GALLERY_SEARCH_PAGE
 from ..hardening import (
+    STREAM_CHUNK_BYTES,
     expect_upload,
-    iter_body_chunks,
     iter_part_chunks,
-    next_part,
     open_multipart,
     read_body_capped,
     read_part_capped,
@@ -642,7 +641,7 @@ class AlbumItemCollectionView(BaseView):
         if content_type.startswith("multipart/"):
             try:
                 reader = await open_multipart(self.request, largest)
-                field = await next_part(reader)
+                field = await reader.next()
             except web.MultipartError:
                 log.debug(
                     "AlbumItemCollectionView.post: fail-soft error ignored",
@@ -674,7 +673,7 @@ class AlbumItemCollectionView(BaseView):
             if is_video_upload(content_type):
                 expect_upload(self.request, limits.video_bytes)
                 stash = await gallery.stash_upload(
-                    iter_body_chunks(self.request),
+                    self.request.content.iter_chunked(STREAM_CHUNK_BYTES),
                     max_bytes=limits.video_bytes,
                 )
                 upload = await gallery.upload_video(

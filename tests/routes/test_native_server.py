@@ -223,9 +223,11 @@ _HALF_BODIES = [
 ]
 
 
-async def _send_half(client, method, path, mime_type, half) -> asyncio.StreamWriter:
+async def _send_half(
+    client, method, path, mime_type, half
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     url = urlsplit(client.url("/"))
-    _reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    reader, writer = await asyncio.open_connection(url.hostname, url.port)
     writer.write(
         f"{method} {path} HTTP/1.1\r\nHost: h\r\n"
         f"Authorization: Bearer {client._tok}\r\n"
@@ -233,7 +235,7 @@ async def _send_half(client, method, path, mime_type, half) -> asyncio.StreamWri
         + half
     )
     await writer.drain()
-    return writer
+    return reader, writer
 
 
 class _Watched:
@@ -284,7 +286,7 @@ async def test_a_client_gone_mid_body_writes_no_error(
 ):
     watched = await _watch(make_client, monkeypatch, caplog, body_read=30)
     path = path.replace("ALBUM", watched.album)
-    writer = await _send_half(watched.client, method, path, mime_type, half)
+    _reader, writer = await _send_half(watched.client, method, path, mime_type, half)
     await asyncio.sleep(0.3)
     assert not watched.statuses, "answered without waiting for the body"
     writer.transport.abort()
@@ -299,18 +301,20 @@ async def test_a_client_gone_mid_body_writes_no_error(
 async def test_a_body_that_stops_arriving_is_no_server_error(
     make_client, monkeypatch, caplog, method, path, mime_type, half
 ):
-    """The server closes the connection; the handler's answer is a 408, no
-    traceback and no 400 or 500. The federation inbox says 503: a sender drops
+    """The client gets a 408, the log no traceback. The federation inbox says 503: a sender drops
     an envelope for good on a 4xx, and sends it again on a 5xx."""
     watched = await _watch(make_client, monkeypatch, caplog, body_read=0.3)
     path = path.replace("ALBUM", watched.album)
-    writer = await _send_half(watched.client, method, path, mime_type, half)
+    reader, writer = await _send_half(watched.client, method, path, mime_type, half)
     try:
         async with asyncio.timeout(5):
+            answer = await reader.read()
             await watched.finished.wait()
     finally:
         writer.close()
-    assert watched.statuses == [503 if path.startswith("/federation") else 408]
+    status = 503 if path.startswith("/federation") else 408
+    assert answer.startswith(f"HTTP/1.1 {status} ".encode())
+    assert watched.statuses == [status]
     assert not _errors(caplog)
 
 

@@ -119,7 +119,6 @@ from .repositories import (
     SqliteGfsUserPictureRepo,
     SqliteGfsUserRegistrationRepo,
 )
-from .request_guard import request_guard
 from .routes import register_routes
 from .rtc_transport import GfsRtcSession
 from .space_media import GfsSpaceMediaStore, SpaceMediaLimits
@@ -328,6 +327,11 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
         execution=web.ExecutionConfig(
             io_threads=http.io_threads, file_threads=http.file_threads
         ),
+        # No household or viewer builds a path with an encoded ``/`` or
+        # ``\\``, an empty or a dot segment (ids are hex, tokens url-safe). So
+        # whatever reads the path instead of the route (a proxy rule, a log
+        # redaction, a prefix test) sees the segments the router sees.
+        strict_paths=True,
         json=JSON_CODEC,
         access_log=web.AccessLogConfig(
             enabled=http.access_log, formatter=redacting_access_log_formatter
@@ -743,11 +747,7 @@ class GfsApp:
             return cluster.live_node_count()
 
         middlewares = [
-            # Outermost: an encoded ``/`` or ``\\`` in the path is a 404
-            # before anything else runs, and a client gone mid-request is
-            # dropped quietly (``request_guard``).
-            request_guard,
-            # Then, so it sees every other request — refused ones included: a
+            # Outermost, so it sees every request — refused ones included: a
             # WARNING when one client bucket takes most of the traffic
             # (a CDN / proxy the resolver can't see through).
             build_client_spread_watch(self.client_ip),

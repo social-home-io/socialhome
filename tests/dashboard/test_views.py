@@ -200,15 +200,16 @@ def quick_body_timeout(monkeypatch):
 async def test_a_form_that_stops_arriving_is_a_408(quick_body_timeout, client, caplog):
     caplog.set_level(logging.INFO, logger="wirehawk.access")
     url = urlsplit(client.url("/"))
-    _reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    reader, writer = await asyncio.open_connection(url.hostname, url.port)
     writer.write(
         b"POST /login HTTP/1.1\r\nHost: " + url.netloc.encode() + b"\r\n"
         b"Origin: " + client.server.base_url.encode() + b"\r\n"
         b"Content-Type: application/x-www-form-urlencoded\r\n"
         b"Content-Length: 50\r\n\r\npass"
     )
-    await asyncio.sleep(1.0)
+    answer = await asyncio.wait_for(reader.read(), 5)
     writer.close()
+    assert answer.startswith(b"HTTP/1.1 408 ")
     (line,) = [r.getMessage() for r in caplog.records if r.name == "wirehawk.access"]
     assert " 408 " in line
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

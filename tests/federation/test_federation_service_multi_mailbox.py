@@ -820,6 +820,26 @@ async def test_a_group_left_with_one_seat_does_not_go_up():
     assert s.outbox.ungrouped == set()
 
 
+@pytest.mark.parametrize(
+    ("status", "grouped_again"), [(408, True), (503, True), (None, True), (400, False)]
+)
+async def test_only_a_refusal_of_the_frame_ungroups_it(status, grouped_again):
+    """408: the GFS gave up on a slow upload, not on the frame."""
+    s = _Sender()
+    for _ in range(2):
+        await s.seat()
+    await s.broadcast()
+    s.transport.multi_result = (False, status, None)
+    [group] = await s.svc.outbox_multi_groups(s.outbox.entries())
+    result = await s.svc.deliver_outbox_multi(group)
+    if grouped_again:
+        assert result is not None and result[0] is DeliveryOutcome.TRANSIENT
+        assert s.outbox.ungrouped == set()
+    else:
+        assert result is None
+        assert s.outbox.ungrouped == {group[0].payload_id}
+
+
 async def test_a_multi_upload_failing_transient_three_times_goes_per_row():
     """Matrix 3: a multi upload that failed TRANSIENT MULTI_MAX_TRANSIENT
     times (by its rows' attempts) is ungrouped — its rows then go per row,

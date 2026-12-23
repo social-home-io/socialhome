@@ -1926,7 +1926,8 @@ Every page loads `/static/dashboard.js`, which reloads a page restored from the 
 
 Rules for every GFS route (the tables below list only what differs):
 
-- **Encoded path separators.** A path with `%2F` or `%5C` (any case) is
+- **Ambiguous paths.** A path with an encoded slash or a backslash (`%2F`,
+  `%5C`, `\`), an empty segment (`//`) or a `.` / `..` segment (`%2e` too) is
   answered `404` before anything else runs; the query string may carry
   them. No household or viewer builds such a path.
 - **`HEAD`** is `405` on a route served by a view class unless it says

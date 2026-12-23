@@ -18,7 +18,7 @@ from wirehawk import web
 
 from ...domain.errors import PayloadTooLargeError
 from ...domain.space import ModerationAlreadyDecidedError
-from ...hardening import next_part, read_part_capped
+from ...hardening import read_part_capped
 from ...media.image_processor import ImageProcessor
 from .. import app_keys as K
 from ..cluster import (
@@ -268,7 +268,7 @@ class AdminBrandingHeaderImageView(GfsBaseView):
         # declared length) may outrun the reader past the body cap instead.
         try:
             while True:
-                part = await next_part(reader)
+                part = await reader.next()
                 if part is None:
                     break
                 if part.name == "file":

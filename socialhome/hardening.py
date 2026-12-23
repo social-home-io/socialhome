@@ -14,8 +14,6 @@
   the ceiling on that one request.
 * :func:`expect_upload` — an upload may also stall for longer than another
   body (:data:`UPLOAD_READ_TIMEOUT_S`).
-* :func:`reading_body` — a body that stops arriving or breaks its framing is
-  the client's 408 / 400, never a logged 500.
 * :func:`build_cors_deny_middleware` — refuses any request whose
   ``Origin`` header is not in the operator's allowlist. The default
   policy is "deny everything", which is correct for a single-tenant
@@ -27,18 +25,19 @@ Both middlewares slot into the global stack via :func:`create_app`.
   ``nosniff``, ``Referrer-Policy`` and ``Permissions-Policy`` on every
   response (an ``on_response_prepare`` hook, so streamed responses get
   them too).
+
+A body that stops arriving needs nothing here: wirehawk answers the
+``ReadTimeout`` a handler lets pass with 408, without a traceback in the log.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from urllib.parse import urlparse
 
 from wirehawk import web
-from wirehawk.exceptions import ProtocolError, ReadTimeout
 
 from .domain.errors import PayloadTooLargeError
 
@@ -139,26 +138,6 @@ def _large_upload_cap(
 _CEILING_HEADROOM_BYTES: int = 2 * 1024 * 1024
 
 
-@contextmanager
-def reading_body() -> Iterator[None]:
-    """Around every read of a request body that is not one of the readers
-    here: a client that stops sending answers 408 and one that breaks the
-    body's framing 400, where wirehawk's exceptions would end as a logged 500.
-    (Over HTTP/1.1 the server has closed a stalled connection by then, so the
-    408 is only in the access log.)
-    A read past the cap raises ``HTTPRequestEntityTooLarge`` by itself.
-
-    Around the read alone: an outgoing request in it would raise the same
-    exceptions for its own peer.
-    """
-    try:
-        yield
-    except ReadTimeout as exc:
-        raise web.HTTPRequestTimeout() from exc
-    except ProtocolError as exc:
-        raise web.HTTPBadRequest() from exc
-
-
 def raise_body_ceiling(request: web.Request, max_bytes: int) -> None:
     """Let this request's body reach *max_bytes* (plus headroom).
 
@@ -215,25 +194,11 @@ async def read_body_capped(
         raise_body_ceiling(request, max_bytes)
     # The cap is enforced by accumulating chunk by chunk and bailing the
     # moment the total crosses it.
-    async for chunk in iter_body_chunks(request, _BODY_CHUNK_BYTES):
+    async for chunk in request.content.iter_chunked(_BODY_CHUNK_BYTES):
         raw += chunk
         if len(raw) > max_bytes:
             raise PayloadTooLargeError(max_bytes)
     return bytes(raw)
-
-
-async def iter_body_chunks(
-    request: web.AsyncRequest, size: int = STREAM_CHUNK_BYTES
-) -> AsyncIterator[bytes]:
-    """The raw request body, chunk by chunk — for a caller that writes it to
-    disk under its own cap (:func:`iter_part_chunks` is the multipart one)."""
-    chunks = request.content.iter_chunked(size)
-    while True:
-        with reading_body():
-            chunk = await anext(chunks, b"")
-        if not chunk:
-            return
-        yield chunk
 
 
 async def open_multipart(
@@ -243,17 +208,10 @@ async def open_multipart(
 
     ``request.multipart()`` streams under the server's 1 MiB ceiling; this
     raises it for the one request (:func:`expect_upload`). The parts are then
-    read through :func:`next_part` and :func:`read_part_capped` /
-    :func:`iter_part_chunks`.
+    read through :func:`read_part_capped` / :func:`iter_part_chunks`.
     """
     expect_upload(request, max_bytes)
     return await request.multipart()
-
-
-async def next_part(reader: web.AsyncMultipartReader) -> web.AsyncBodyPartReader | None:
-    """The next part of the form, or ``None`` after the last."""
-    with reading_body():
-        return await reader.next()
 
 
 async def read_part_capped(part: web.AsyncBodyPartReader, max_bytes: int) -> bytes:
@@ -264,11 +222,7 @@ async def read_part_capped(part: web.AsyncBodyPartReader, max_bytes: int) -> byt
     total crosses it — the rest of the part is never buffered.
     """
     raw = bytearray()
-    while True:
-        with reading_body():
-            chunk = await part.read_chunk(_BODY_CHUNK_BYTES)
-        if not chunk:
-            break
+    while chunk := await part.read_chunk(_BODY_CHUNK_BYTES):
         raw += chunk
         if len(raw) > max_bytes:
             raise PayloadTooLargeError(max_bytes)
@@ -279,11 +233,7 @@ async def iter_part_chunks(part: web.AsyncBodyPartReader) -> AsyncIterator[bytes
     """One multipart part, chunk by chunk — for a caller that writes it
     to disk under its own cap (``GalleryService.stash_upload``) instead of
     holding it."""
-    while True:
-        with reading_body():
-            chunk = await part.read_chunk(STREAM_CHUNK_BYTES)
-        if not chunk:
-            return
+    while chunk := await part.read_chunk(STREAM_CHUNK_BYTES):
         yield chunk
 
 

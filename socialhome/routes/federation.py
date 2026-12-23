@@ -49,6 +49,7 @@ import logging
 
 import nbjson
 from wirehawk import web
+from wirehawk.exceptions import ReadTimeout
 
 from .. import app_keys as K
 from ..domain.errors import PayloadTooLargeError
@@ -68,7 +69,6 @@ from ..hardening import (
     DEFAULT_JSON_MAX_BYTES,
     raise_body_ceiling,
     read_body_capped,
-    reading_body,
 )
 from ..rate_limiter import client_bucket
 from .base import BaseView
@@ -227,8 +227,7 @@ async def _read_body_head(request: web.AsyncRequest) -> bytes:
         raise PayloadTooLargeError(INBOX_MAX_BODY_BYTES)
     raise_body_ceiling(request, INBOX_MAX_BODY_BYTES)
     try:
-        with reading_body():
-            return await request.content.readexactly(len(MEDIA_BODY_MAGIC))
+        return await request.content.readexactly(len(MEDIA_BODY_MAGIC))
     except asyncio.IncompleteReadError as exc:
         return exc.partial
 
@@ -301,7 +300,7 @@ class FederationInboxView(BaseView):
             head = await _read_body_head(self.request)
         except PayloadTooLargeError, web.HTTPRequestEntityTooLarge:
             return _refused(self.request, _bad_body(413))
-        except web.HTTPRequestTimeout:
+        except ReadTimeout:
             return _refused(self.request, _bad_body(503))
         except Exception as exc:
             log.debug("federation inbox: body read error: %s", exc, exc_info=True)
@@ -335,7 +334,7 @@ class FederationInboxView(BaseView):
             )
         except PayloadTooLargeError, web.HTTPRequestEntityTooLarge:
             return _refused(self.request, _bad_body(413))
-        except web.HTTPRequestTimeout:
+        except ReadTimeout:
             return _refused(self.request, _bad_body(503))
         except Exception as exc:
             log.debug("federation inbox: body read error: %s", exc, exc_info=True)

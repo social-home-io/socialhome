@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from wirehawk import web
-from wirehawk.exceptions import ConnectionClosedError, InvalidRequestError
+from wirehawk.exceptions import BindError, ConnectionClosedError
 from wirehawk.testing import make_mocked_async_request
 
 from socialhome.http_server import (
@@ -19,7 +19,6 @@ from socialhome.http_server import (
     MAX_HEADER_BYTES,
     PAUSED_WRITE_TIMEOUT_S,
     StrictMethodView,
-    has_encoded_separator,
     household_server_config,
     keep_while_paused,
     routed_path,
@@ -76,7 +75,7 @@ async def test_a_host_name_nobody_knows_fails_the_start():
     config = household_server_config(
         max_body_size=1024, error_headers=_ERROR_HEADERS, host="nowhere.invalid"
     )
-    with pytest.raises(InvalidRequestError, match="nowhere.invalid"):
+    with pytest.raises(BindError, match="nowhere.invalid"):
         await web.AsyncServer(web.Application(), config).start()
 
 
@@ -246,20 +245,6 @@ async def test_routed_path_is_the_pattern_without_its_regex(app_client):
 
 def test_routed_path_of_an_unmatched_request_is_none():
     assert routed_path(make_mocked_async_request("GET", "/x")) is None
-
-
-@pytest.mark.parametrize(
-    ("raw_path", "found"),
-    [
-        ("/a%2Fb", True),
-        ("/a%2fb", True),
-        ("/a%5Cb", True),
-        ("/a/b?next=%2Fc", False),
-        ("/a%252Fb", False),
-    ],
-)
-def test_has_encoded_separator(raw_path, found):
-    assert has_encoded_separator(raw_path) is found
 
 
 @pytest.fixture
