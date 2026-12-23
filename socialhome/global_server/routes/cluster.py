@@ -23,7 +23,7 @@ from ..cluster import (
     parse_cluster_sig_suite,
     verify_node_signature,
 )
-from ..public import SlidingWindowCounter
+from ..public import minute_limiter
 from .base import GfsBaseView
 
 log = logging.getLogger(__name__)
@@ -309,8 +309,8 @@ class ClusterSyncView(GfsBaseView):
 _SIGNALING_LIMIT_PER_MIN: int = 60
 #: Per-instance window for ``/cluster/signaling-session*`` calls, keyed by
 #: the paired client instance_id whose signature already verified. The
-#: shared capped-LRU counter, so idle keys don't accumulate.
-_SIGNALING_LIMITER = SlidingWindowCounter(_SIGNALING_LIMIT_PER_MIN)
+#: shared capped limiter, so idle keys don't accumulate.
+_SIGNALING_LIMITER = minute_limiter(_SIGNALING_LIMIT_PER_MIN)
 
 
 async def _verify_caller(view: GfsBaseView, body: dict) -> tuple[str, dict]:
@@ -337,7 +337,7 @@ async def _verify_caller(view: GfsBaseView, body: dict) -> tuple[str, dict]:
 
 
 def _check_signaling_rate(instance_id: str) -> None:
-    if not _SIGNALING_LIMITER.allow(instance_id):
+    if _SIGNALING_LIMITER.hit(instance_id):
         raise web.HTTPTooManyRequests(reason="rate_limited")
 
 

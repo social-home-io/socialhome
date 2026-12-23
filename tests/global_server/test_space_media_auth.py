@@ -331,17 +331,12 @@ def test_only_the_routed_writes_are_shed_per_ip():
 
 async def test_the_write_limiter_takes_a_node_share():
     """Cluster-wide: on 2 live nodes each allows half the per-IP budget."""
-    limiter = build_space_media_rate_limit(_FixedIp(), nodes=lambda: 2)
+    limiter = build_space_media_rate_limit(nodes=lambda: 2)
     allowed = 0
     for _ in range(SPACE_MEDIA_MAX_PER_MINUTE_PER_IP):
         resp = await limiter(_RoutedRequest("PUT", "/gfs/media/{blob_id}"), _ok)
         allowed += resp.status == 200
     assert allowed == SPACE_MEDIA_MAX_PER_MINUTE_PER_IP // 2
-
-
-class _FixedIp:
-    def bucket(self, request) -> str:
-        return "203.0.113.9"
 
 
 class _Route:
@@ -355,6 +350,8 @@ class _MatchInfo:
 
 
 class _RoutedRequest:
+    client_ip = "203.0.113.9"
+
     def __init__(self, method, canonical):
         self.method = method
         self.match_info = _MatchInfo(canonical)

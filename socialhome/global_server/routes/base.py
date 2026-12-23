@@ -19,7 +19,7 @@ from wirehawk import web
 from ...domain.errors import PayloadTooLargeError
 from ...hardening import read_body_capped
 from ...http_server import StrictMethodView
-from .. import app_keys as K
+from ..client_address import client_ip, client_key
 
 log = logging.getLogger(__name__)
 
@@ -111,21 +111,19 @@ class GfsBaseView(StrictMethodView):
     def client_ip(self) -> str:
         """Resolve the caller's address under the trusted-proxy policy.
 
-        Delegates to the server's single
-        :class:`~socialhome.global_server.public.ClientIpResolver`, which
-        believes ``X-Forwarded-For`` only when the TCP peer is itself a
-        trusted proxy. Admin views write this straight into the audit log's
-        ``admin_ip``, so a local re-parse of the header would let any caller
-        forge the trail.
+        :func:`~socialhome.global_server.client_address.client_ip` believes
+        ``X-Forwarded-For`` only when the TCP peer is itself a trusted proxy.
+        Admin views write this straight into the audit log's ``admin_ip``, so
+        a local re-parse of the header would let any caller forge the trail.
         """
-        return self.svc(K.gfs_client_ip_key)(self.request)
+        return client_ip(self.request)
 
     def client_bucket(self) -> str:
         """The caller's rate-limit key: :meth:`client_ip` with an IPv6
         client collapsed to its /64
-        (:meth:`~socialhome.global_server.public.ClientIpResolver.bucket`).
+        (:func:`~socialhome.global_server.client_address.client_key`).
 
         Every per-client throttle a handler applies keys on this — never on
         :meth:`client_ip`, which is the exact address for the audit trail.
         """
-        return self.svc(K.gfs_client_ip_key).bucket(self.request)
+        return client_key(self.request)

@@ -390,7 +390,7 @@ async def test_fetches_are_rate_limited_per_socket(gfs, monkeypatch) -> None:
     await _ready(gfs)
     await _seat(gfs, gfs.member)
     ring = gfs.app_[gfs_channel_ring_key]
-    ring._fetch_limiter._limit = 1
+    ring._fetch_limiter.limit = 1
     async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         await _fetch(ws, gfs.ch.id, 0)
@@ -544,7 +544,7 @@ async def test_watch_changes_are_rate_limited(gfs) -> None:
     await _ready(gfs)
     await _seat(gfs, gfs.member)
     ring = gfs.app_[gfs_channel_ring_key]
-    ring._watch_limiter._limit = 1
+    ring._watch_limiter.limit = 1
     registry = gfs.app_[gfs_ws_registry_key]
     async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)

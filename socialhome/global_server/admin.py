@@ -23,6 +23,7 @@ import bcrypt
 from wirehawk import web
 
 from . import app_keys as K
+from .client_address import client_key
 
 if TYPE_CHECKING:
     from .repositories import AbstractGfsAdminRepo
@@ -180,12 +181,12 @@ def _locked_response() -> web.Response:
 async def handle_login(request: web.AsyncRequest) -> web.Response:
     """``POST /admin/login`` — body ``{"password": "..."}``. Sets the cookie."""
     auth: AdminAuth = request.app[K.gfs_admin_auth_key]
-    # The login throttle keys on the client address, so it must come from the
-    # server's ONE ``ClientIpResolver`` — a local re-parse that believed
+    # The login throttle keys on the client address, so it must come from
+    # :mod:`.client_address` — a local re-parse that believed
     # ``X-Forwarded-For`` unconditionally would hand every attacker a fresh
-    # 5-attempt bucket per request. ``bucket`` keys an IPv6 client by its /64
+    # 5-attempt bucket per request. ``client_key`` keys an IPv6 client by its /64
     # so rotating through one prefix can't reset the throttle either.
-    client_ip = request.app[K.gfs_client_ip_key].bucket(request)
+    client_ip = client_key(request)
     # A locked-out client is refused before its body is read, and the body
     # of anyone else is capped to what a password needs.
     if await auth.is_locked(client_ip):

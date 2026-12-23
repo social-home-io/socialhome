@@ -17,7 +17,6 @@ from socialhome.global_server.client_spread import (
     build_client_spread_watch,
 )
 from socialhome.global_server.config import GfsConfig
-from socialhome.global_server.public import ClientIpResolver
 from socialhome.global_server.server import create_gfs_app
 
 
@@ -108,9 +107,7 @@ async def test_middleware_skips_health_and_cluster(app_client, path):
         def observe(self, bucket: str) -> None:
             seen.append(bucket)
 
-    app = web.Application(
-        middlewares=[build_client_spread_watch(ClientIpResolver(()), _Watch())]
-    )
+    app = web.Application(middlewares=[build_client_spread_watch(_Watch())])
 
     async def ok(_request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
@@ -124,7 +121,7 @@ async def test_middleware_skips_health_and_cluster(app_client, path):
 
 
 async def test_middleware_counts_the_resolved_bucket(app_client):
-    """It counts what the limiters count: the resolver's bucket, so a
+    """It counts what the limiters count: the client key, so a
     collapsed ``X-Forwarded-For`` shows up as one bucket."""
     seen: list[str] = []
 
@@ -132,8 +129,10 @@ async def test_middleware_counts_the_resolved_bucket(app_client):
         def observe(self, bucket: str) -> None:
             seen.append(bucket)
 
-    resolver = ClientIpResolver(("127.0.0.0/8",))
-    app = web.Application(middlewares=[build_client_spread_watch(resolver, _Watch())])
+    app = web.Application(
+        config=web.ServerConfig(trusted_proxies=["127.0.0.0/8"], proxy_hops=1),
+        middlewares=[build_client_spread_watch(_Watch())],
+    )
 
     async def ok(_request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")

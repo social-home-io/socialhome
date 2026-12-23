@@ -26,7 +26,7 @@ from socialhome.global_server.app_keys import (
 )
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
-from socialhome.global_server.public import SlidingWindowCounter
+from socialhome.global_server.public import minute_limiter
 from socialhome.global_server.server import create_gfs_app
 from socialhome.global_server.ws_registry import GfsWebSocketRegistry
 from socialhome.moment_public_seal import MAX_CIPHERTEXT_CHARS, seal_body
@@ -1083,7 +1083,7 @@ async def test_a_household_past_its_certificate_budget_is_429(
     a = derived_author
     monkeypatch.setattr(delete_log_mod, "DELETE_CERT_POSTS_PER_MINUTE", 1)
     # A fresh window for this node.
-    client._app[gfs_moment_delete_log_key]._posts = SlidingWindowCounter(1)
+    client._app[gfs_moment_delete_log_key]._posts = minute_limiter(1)
     assert (await _post_cert(client, a.kp, _cert_body(a))).status_code == 200
     resp = await _post_cert(client, a.kp, _cert_body(a, moment_id="m-2"))
     assert resp.status_code == 429 and resp.headers["Retry-After"] == "60"

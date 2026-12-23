@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any
 import nbjson
 
 from .envelope_relay import RELAY_SEEN_REFRESH_S
-from .public import SlidingWindowCounter, node_share
+from .public import minute_limiter, node_share
 
 if TYPE_CHECKING:
     from .cluster import ClusterService
@@ -135,7 +135,7 @@ class MomentDeleteLog:
         self._follows = follows
         self._ws_registry = ws_registry
         self._cluster = cluster
-        self._posts = SlidingWindowCounter(DELETE_CERT_POSTS_PER_MINUTE)
+        self._posts = minute_limiter(DELETE_CERT_POSTS_PER_MINUTE)
         self._tasks: set[asyncio.Task] = set()
         #: Households a drain runs for on this node, and those of them that
         #: reconnected meanwhile (one more push before it may stop).
@@ -147,7 +147,7 @@ class MomentDeleteLog:
         """Count one certificate post from *instance_id*; ``False`` past this
         node's share of :data:`DELETE_CERT_POSTS_PER_MINUTE`."""
         nodes = self._cluster.live_node_count() if self._cluster is not None else 1
-        return self._posts.allow(
+        return not self._posts.hit(
             instance_id, limit=node_share(DELETE_CERT_POSTS_PER_MINUTE, nodes)
         )
 

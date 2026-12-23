@@ -963,16 +963,16 @@ wheels = [
 
 [[package]]
 name = "pytest-wirehawk"
-version = "2026.12.23.1"
+version = "2026.12.23.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "wirehawk-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cb/c3/dabd1d4d00e3baa2d109b1e11a746bc7f5d9d68ce05d73c33588910a0dc0/pytest_wirehawk-2026.12.23.1.tar.gz", hash = "sha256:9476a1df3d4f8204aaad581a8e1884ed2de9d87dbbbaaf9e33d8ef738b5d6792", size = 41751, upload-time = "2026-12-23T12:55:46.456Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b1/56/944a2a0203091aa3e7ab4174aa9e56446b2e7d6390e41423c82c67c6fb30/pytest_wirehawk-2026.12.23.2.tar.gz", hash = "sha256:a6bdd38f821e3cce7c35f49e1efcd97af1aaab2b7f3614fdbd52ffebc6704698", size = 41751, upload-time = "2026-12-23T16:20:35.38Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/3f/e46cae63d068c59e5852503d0a4797b98a68351cb7271d8d0e8356c70008/pytest_wirehawk-2026.12.23.1-py3-none-any.whl", hash = "sha256:7c0d4ea2cba89ad41794f9d8e38be02a4c57e0673983e3b490cd02caa5876506", size = 27739, upload-time = "2026-12-23T12:55:44.079Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/7c/f6968dbec7224260ad4c96caaaf5554cb3c622bd950a2a5efb0af494caaf/pytest_wirehawk-2026.12.23.2-py3-none-any.whl", hash = "sha256:cec7b0abe80b9b13e2a8a4c3841882b77aaf99d0fd338f95871081fe4613be45", size = 27738, upload-time = "2026-12-23T16:20:32.862Z" },
 ]
 
 [[package]]
@@ -1241,14 +1241,14 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = "==9.2.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = "==1.5.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = "==7.1.0" },
-    { name = "pytest-wirehawk", marker = "extra == 'dev'", specifier = "==2026.12.23.1" },
+    { name = "pytest-wirehawk", marker = "extra == 'dev'", specifier = "==2026.12.23.2" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = "==3.9.0" },
     { name = "python-multipart", specifier = "==0.0.37" },
     { name = "qrcode", extras = ["pil"], marker = "extra == 'dev'", specifier = "==8.3.1" },
     { name = "qrcode", extras = ["pil"], marker = "extra == 'global-server'", specifier = "==8.3.1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.1" },
     { name = "types-aiofiles", marker = "extra == 'dev'", specifier = "==25.1.0.20261107" },
-    { name = "wirehawk", extras = ["server"], specifier = "==2026.12.23.1" },
+    { name = "wirehawk", extras = ["server"], specifier = "==2026.12.23.2" },
     { name = "zeroconf", specifier = "==0.154.1" },
 ]
 provides-extras = ["dev", "global-server"]
@@ -1298,15 +1298,15 @@ wheels = [
 
 [[package]]
 name = "wirehawk"
-version = "2026.12.23.1"
+version = "2026.12.23.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "wirehawk-client" },
     { name = "wirehawk-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/90/66/4e34cce60402db0956bab2c0dc6a65954d77ae6cf12d873f3c40f1576785/wirehawk-2026.12.23.1.tar.gz", hash = "sha256:68a126246aedcb4abd8d1358364cab326c0d96d46c8b0de37df7ebc6bdad7405", size = 6806, upload-time = "2026-12-23T12:55:14.382Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bb/72/75379e72404acbf79b772077ffce12a6e8df7da5a6b55ea66941708cb5ff/wirehawk-2026.12.23.2.tar.gz", hash = "sha256:8547075eedfc9b6d27265a0c03984ac4aacaf23d5515a0e210a72460f66cb3e9", size = 6807, upload-time = "2026-12-23T16:20:04.528Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b7/e3/ccb4bf2358e9f4dd72f6766d9bcfb100ae909e04357c186124cac49c00b3/wirehawk-2026.12.23.1-py3-none-any.whl", hash = "sha256:71e04e71c381e6fc30e61908ef88a4be1b226e030941f961ad59096dcf7c1a39", size = 7098, upload-time = "2026-12-23T12:54:38.092Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/2f/6ed6e5863e322536173c85b1f3187ae4684607cb66814fd28b3378c98783/wirehawk-2026.12.23.2-py3-none-any.whl", hash = "sha256:a669b1f49310dcd6b3072bfcbfbafb3b14ab9677764c9d163ca7c3c34bd19aca", size = 7099, upload-time = "2026-12-23T16:19:31.377Z" },
 ]
 
 [package.optional-dependencies]
@@ -1316,47 +1316,47 @@ server = [
 
 [[package]]
 name = "wirehawk-client"
-version = "2026.12.23.1"
+version = "2026.12.23.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "wirehawk-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a3/d2/5313a79920e647242c71e2831431ac592f980b206205600d5a9e4c3cbc34/wirehawk_client-2026.12.23.1.tar.gz", hash = "sha256:5b9b370ce25c967795311a63c63ee4cec277fe87741d3c012a940b07b2f99d66", size = 58169, upload-time = "2026-12-23T12:55:15.214Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/7d/c0afa64d8975e3888920235551d0ea3fc0593cd7ed1a7964544bacc3744b/wirehawk_client-2026.12.23.2.tar.gz", hash = "sha256:1193fe002fbeb1813afc7e39eb33e63776ab869ea57f8e345f09855aab26d3ab", size = 58168, upload-time = "2026-12-23T16:20:05.328Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a6/aa/86911e96b17b076b8c1eecdce11ebc587f159edceb47e419b85cac7835fd/wirehawk_client-2026.12.23.1-py3-none-any.whl", hash = "sha256:e586b002765cf7ef1741eed5c77284b2ebbf9c2895cd109b07e47960d96eb91c", size = 69454, upload-time = "2026-12-23T12:54:39.255Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/64/df177bce698111177cad98f950bcb8c39b1c4f9caeb96a22f2e7793959a8/wirehawk_client-2026.12.23.2-py3-none-any.whl", hash = "sha256:022ebacad48fbdd6faecf164dc4be8a35a39dc6e15927982ec767778c219c8f0", size = 69455, upload-time = "2026-12-23T16:19:32.558Z" },
 ]
 
 [[package]]
 name = "wirehawk-core"
-version = "2026.12.23.1"
+version = "2026.12.23.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "nbjson" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/6b/43/a34fd1834cd79bef41d8634f37355989252583f9316a949cf89ba40aa047/wirehawk_core-2026.12.23.1.tar.gz", hash = "sha256:3f920cce175126980bd373b423b53e3cef838b503f2bd1ed1d6d89e2cbf8df0f", size = 249820, upload-time = "2026-12-23T12:55:16.2Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0e/1d/756bd52ff1e9de2509a39cadf6e0acb0f72aa826f41efae7b71dda05be46/wirehawk_core-2026.12.23.2.tar.gz", hash = "sha256:f8a91b473d594f8e7c6d3a2387301d32b5922c5cccfe327d37429cb97718052b", size = 249823, upload-time = "2026-12-23T16:20:06.304Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/51/55/fa996877632bf538a12a4333d52041d9b08a8feff10ea10e4b3c955dfd3f/wirehawk_core-2026.12.23.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:930961a612211e1412d27ce2e28963aa0d2fbeb418271b936a834e6c1804acac", size = 3291322, upload-time = "2026-12-23T12:54:57.482Z" },
-    { url = "https://files.pythonhosted.org/packages/63/e4/73a78824ef00d9bca29cfc99e85b0c6a6a7c5eefde496110cb0bbd448074/wirehawk_core-2026.12.23.1-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:94a21768fa6591af9c6a925f13311b9388fc374f866cda4315787a7954e867c9", size = 3590041, upload-time = "2026-12-23T12:54:59.033Z" },
-    { url = "https://files.pythonhosted.org/packages/a3/b6/e3f5e6bf6d25bfa2803acb9b3dffb486ef3c54e205ad9dceb74d5d8c51f2/wirehawk_core-2026.12.23.1-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:84b5f007e76cfbf04e1ff78e7a2abfc63f9a3ba5ca9b1f25c4964784aaf4346b", size = 3931019, upload-time = "2026-12-23T12:55:00.648Z" },
-    { url = "https://files.pythonhosted.org/packages/cd/cb/673f2d34e1c48d41201539a6554b7126273a1278971d59cd3be3ec35f325/wirehawk_core-2026.12.23.1-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:dd44b26ecbe6534c7b44c71fd6a1780d5653151e261e21ec1afd5eef5d2192cb", size = 3915878, upload-time = "2026-12-23T12:55:02.462Z" },
-    { url = "https://files.pythonhosted.org/packages/85/d3/58e40a631cc2ce51ac812cc561af0c70502393e55bb671cc19585862f890/wirehawk_core-2026.12.23.1-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:5a78454388684c5ad1fa5188d8012dc6b17daaace6a6e4c1767dd61f97c87861", size = 4213763, upload-time = "2026-12-23T12:55:04.518Z" },
-    { url = "https://files.pythonhosted.org/packages/bc/6c/b7b793695668aded2d66ea0af52b8b94c1e2df24c4e7bd6651d527ef2104/wirehawk_core-2026.12.23.1-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:337e44a88c65accad06ae4bfb16f3bdbf66891b5d851cbd727f37064e1960d81", size = 3292436, upload-time = "2026-12-23T12:55:06.304Z" },
-    { url = "https://files.pythonhosted.org/packages/5e/91/5672fb2b015247e38a709e38b14a14d0f9ecb90519357338393ed0b6be40/wirehawk_core-2026.12.23.1-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:133048e7aa3939bb7b2be86668d35aac65da02b564ee8c1794cedcfca0543c64", size = 3590743, upload-time = "2026-12-23T12:55:07.963Z" },
-    { url = "https://files.pythonhosted.org/packages/8c/01/19b5dd8e42d01dd639f27ccaecfff800d894ab3a640e81e71a208c1d4870/wirehawk_core-2026.12.23.1-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:2abca7ac2cbd0e88927a9905b37d1c798eaabe0bb4e871c1bfc18cb8bb5aca34", size = 3931982, upload-time = "2026-12-23T12:55:09.612Z" },
-    { url = "https://files.pythonhosted.org/packages/c3/ea/3d9ca5a5ee43a593acda3317b734e521eee5be7e37cf786c89ef0d40e6c4/wirehawk_core-2026.12.23.1-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:8744dda38793d7c8df09f013c9d3a156dcef7e3507b207926b881c67bebe46ee", size = 3916904, upload-time = "2026-12-23T12:55:11.202Z" },
-    { url = "https://files.pythonhosted.org/packages/a2/b5/9f2d4f28ea25a41a233e2dcf963d5335ee3fa57831b54e6641fc3d5bbb33/wirehawk_core-2026.12.23.1-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:bce340166c1b3b573c8012ad518d5e48e34a2e90ed0681b70ad9274d930a7bb6", size = 4214721, upload-time = "2026-12-23T12:55:13.03Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/f0/ce32f6ea9b08717fc98be1cb3e21c876ba0924459c73193c953fb9bce71f/wirehawk_core-2026.12.23.2-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:d20c234a29f5da3e9878ea6fde52c18e422b45de6775a5f856f5d4a9fefd3162", size = 3291321, upload-time = "2026-12-23T16:19:49.516Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/b1/6ba5a6cc8bc9c0529ccd4413112e1760bf04f03369416a0c0a73989098c4/wirehawk_core-2026.12.23.2-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:dd7c38dd0947c82c3cbc8ebcc94bde8beaccb7953342fa8a190104d7e7dd454e", size = 3590039, upload-time = "2026-12-23T16:19:51.018Z" },
+    { url = "https://files.pythonhosted.org/packages/08/0e/1250bca7b0934f9e00d573d544bb1a183c9c4cb926661fae394550f8ca58/wirehawk_core-2026.12.23.2-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:d88ca5d6b8a583f6e1a92063c2da79e8ca5bac25281db50a64c3ec1e15fb4fad", size = 3931018, upload-time = "2026-12-23T16:19:52.538Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/08/d2ae56df8552044214f6a5402048ef85ca7af097a2febf2ca2f8c8986a6d/wirehawk_core-2026.12.23.2-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:f57817984efd8282a6a388a12c7b1942585fd0b71cf1af60553ea8a96197c677", size = 3915878, upload-time = "2026-12-23T16:19:53.832Z" },
+    { url = "https://files.pythonhosted.org/packages/97/45/77db62ba243e004696c0069e05515f21144ec747fd7ba809977fc444e318/wirehawk_core-2026.12.23.2-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:8fc2018cb4e5fe4f95037abc8b0e69dab0a99b9f3deae794e1de5aeddf390d86", size = 4213762, upload-time = "2026-12-23T16:19:55.293Z" },
+    { url = "https://files.pythonhosted.org/packages/98/dd/7aba7c61e69d900bf8f752fcc5d51b4b3ec1a565579388685dec146eec85/wirehawk_core-2026.12.23.2-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:a1c6fc886404b3f601f10ca44a4d5dd2c5ac22276c00cbc414bba1e638ec66be", size = 3292437, upload-time = "2026-12-23T16:19:56.76Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/65/37f9fb2e69ec59010ad8739bb5809231881762259aa05226854e9740cf0e/wirehawk_core-2026.12.23.2-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:2fc18e8013efce79b09f8f102f7c9bbc2c7d99d3875f2701ed932d429dd3ebb5", size = 3590742, upload-time = "2026-12-23T16:19:58.154Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/c2/996615f8d9885ad3df1641d651b89f55cf0a9a09d7bf90b05ef62e85b469/wirehawk_core-2026.12.23.2-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:9525b362a2ecc8d2ff92e45911b81fcbd876fee34aaa6fd47d408170595263f2", size = 3931980, upload-time = "2026-12-23T16:20:00.056Z" },
+    { url = "https://files.pythonhosted.org/packages/22/6a/2c85f3e9e6b82b984e6122f54ecd54b1188f0019347dfa7c919d716b8815/wirehawk_core-2026.12.23.2-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:4c8194393f0c1b269f51a7acee87b4a746446933bead7b0f7c68738b012ed459", size = 3916903, upload-time = "2026-12-23T16:20:01.719Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/4c/b6271bc4a3458eca02e8d872a0145a14a883f1ab10705fdc44ea82b58a9c/wirehawk_core-2026.12.23.2-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:779a79cfd988ee6473a5a767ea88b267ad70b3ef7ffabebaa3dd7fb294cb4e80", size = 4214720, upload-time = "2026-12-23T16:20:03.136Z" },
 ]
 
 [[package]]
 name = "wirehawk-server"
-version = "2026.12.23.1"
+version = "2026.12.23.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "wirehawk-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/29/35/7438ec70a2fb7bd81a538120685d480d975577c556142bc1db14f5695e80/wirehawk_server-2026.12.23.1.tar.gz", hash = "sha256:4c5ebc830695b89b7a7c75a944446f2041dc19d93c3076d1036ea958c35c025c", size = 90640, upload-time = "2026-12-23T12:55:47.452Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/81/58/96eda3329a3bf90ea8657a060f16fcb12ec04a652c40c0546da73264025d/wirehawk_server-2026.12.23.2.tar.gz", hash = "sha256:33b78205756b364f88e8bc2f6f5908f57fc6578c5e80e9c33e825586c581764e", size = 91886, upload-time = "2026-12-23T16:20:36.261Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d7/77/90f6023cfba6d8d444952c7e74b1c1b7bfb5c358a26f6110442aa0cb18fb/wirehawk_server-2026.12.23.1-py3-none-any.whl", hash = "sha256:d27d8b06d2a56bd0d7614d512e3c9e2d647c3f747d51eb29279827f7da279e3c", size = 104976, upload-time = "2026-12-23T12:55:45.287Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/90/de4b9f3bf22acd5f32698ee920b6345c1848555019a2f9d1511ee886728d/wirehawk_server-2026.12.23.2-py3-none-any.whl", hash = "sha256:ebf5f9af55673ffa1394dd1e726d9aa27b3ee151edb119bac65ebd7d0fa9e5dd", size = 106241, upload-time = "2026-12-23T16:20:34.063Z" },
 ]
 
 [[package]]

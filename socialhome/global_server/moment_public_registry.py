@@ -68,6 +68,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import nbjson
+from wirehawk import web
 
 from ..domain.moment_public import DIRECTORY_SORT_FOLLOWERS, DIRECTORY_SORT_NEW
 from ..moment_public_seal import (
@@ -93,7 +94,7 @@ from .domain import (
 )
 from .envelope_relay import ENVELOPE_QUEUE_TTL_SECONDS
 from .federation import SeenPayloadCache
-from .public import SlidingWindowCounter, node_share
+from .public import minute_limiter, node_share
 from .repositories import (
     AbstractGfsFederationRepo,
     AbstractGfsMomentFollowRepo,
@@ -294,25 +295,23 @@ class MomentPublicRegistry:
         #: (:attr:`seen_cache`), so a re-POST of the same bytes to ANY node
         #: within :data:`MOMENT_SEEN_TTL_S` is a no-op.
         self._seen = SeenPayloadCache(ttl_s=MOMENT_SEEN_TTL_S, cap=MOMENT_SEEN_MAX)
-        self._key_requests = SlidingWindowCounter(KEY_REQUESTS_PER_MINUTE)
-        self._publishes = SlidingWindowCounter(MOMENT_PUBLISHES_PER_MINUTE)
+        self._key_requests = minute_limiter(KEY_REQUESTS_PER_MINUTE)
+        self._publishes = minute_limiter(MOMENT_PUBLISHES_PER_MINUTE)
         #: v_68 — sealed reactions: per (follower household, author) and per
         #: follower household a minute, and the digests relayed lately. How
         #: many wait queued for an offline author household is bounded by
         #: the queue itself (``RELAY_QUEUE_MAX_REACTIONS_PER_RECIPIENT``).
-        self._reactions_author = SlidingWindowCounter(REACTIONS_PER_AUTHOR_PER_MINUTE)
-        self._reactions_household = SlidingWindowCounter(
-            REACTIONS_PER_HOUSEHOLD_PER_MINUTE
-        )
+        self._reactions_author = minute_limiter(REACTIONS_PER_AUTHOR_PER_MINUTE)
+        self._reactions_household = minute_limiter(REACTIONS_PER_HOUSEHOLD_PER_MINUTE)
         self._reaction_seen = SeenPayloadCache(
             ttl_s=REACTION_SEEN_TTL_S, cap=REACTION_SEEN_MAX
         )
         #: v_69 — reaction totals: per author household a minute, per moment a
         #: day (cluster-wide, see :meth:`note_forwarded_counts`), and the
         #: updates pushed or forwarded lately (a retried post is a no-op).
-        self._counts_household = SlidingWindowCounter(COUNTS_PER_HOUSEHOLD_PER_MINUTE)
-        self._counts_moment = SlidingWindowCounter(
-            COUNTS_PER_MOMENT_PER_DAY, max_keys=MOMENT_SEEN_MAX, window_s=86_400.0
+        self._counts_household = minute_limiter(COUNTS_PER_HOUSEHOLD_PER_MINUTE)
+        self._counts_moment = web.RateLimiter(
+            COUNTS_PER_MOMENT_PER_DAY, 86_400.0, max_keys=MOMENT_SEEN_MAX
         )
         self._counts_seen = SeenPayloadCache(
             ttl_s=MOMENT_SEEN_TTL_S, cap=MOMENT_SEEN_MAX
@@ -522,7 +521,7 @@ class MomentPublicRegistry:
         over the live cluster nodes, so the budget is cluster-wide behind a
         round-robin balancer."""
         nodes = self._cluster.live_node_count() if self._cluster is not None else 1
-        return self._publishes.allow(
+        return not self._publishes.hit(
             instance_id, limit=node_share(MOMENT_PUBLISHES_PER_MINUTE, nodes)
         )
 
@@ -652,7 +651,7 @@ class MomentPublicRegistry:
             return
         author, moment_id = envelope.get("author_user_id"), envelope.get("moment_id")
         if isinstance(author, str) and isinstance(moment_id, str):
-            self._counts_moment.allow(f"{author}|{moment_id}")
+            self._counts_moment.hit(f"{author}|{moment_id}")
 
     async def relay_counts(self, *, sender: str, envelope: dict[str, Any]) -> str:
         """Push an author household's encrypted totals (already checked:
@@ -667,13 +666,11 @@ class MomentPublicRegistry:
             return "accepted"
         moment_key = f"{author}|{envelope['moment_id']}"
         nodes = self._cluster.live_node_count() if self._cluster is not None else 1
-        if self._counts_moment.exhausted(moment_key) or not (
-            self._counts_household.allow(
-                sender, limit=node_share(COUNTS_PER_HOUSEHOLD_PER_MINUTE, nodes)
-            )
+        if self._counts_moment.retry_after(moment_key) or self._counts_household.hit(
+            sender, limit=node_share(COUNTS_PER_HOUSEHOLD_PER_MINUTE, nodes)
         ):
             return "rate_limited"
-        self._counts_moment.allow(moment_key)
+        self._counts_moment.hit(moment_key)
         self._counts_seen.record(digest)
         push = {"type": FRAME_MOMENT_COUNTS, "payload": envelope}
         delivered = 0
@@ -833,7 +830,7 @@ class MomentPublicRegistry:
         )
         if not users:
             return
-        if not self._key_requests.allow(f"{follower_instance_id}|{followed_user_id}"):
+        if self._key_requests.hit(f"{follower_instance_id}|{followed_user_id}"):
             return
         if self._mailbox is not None:
             held = await self._mailbox.get(followed_user_id, follower_instance_id)
@@ -894,10 +891,10 @@ class MomentPublicRegistry:
             log.debug("moment_public.reactions: a retried reaction — not re-sent")
             return "accepted"
         nodes = self._cluster.live_node_count() if self._cluster is not None else 1
-        if not self._reactions_author.allow(
+        if self._reactions_author.hit(
             f"{follower_instance_id}|{followed_user_id}",
             limit=node_share(REACTIONS_PER_AUTHOR_PER_MINUTE, nodes),
-        ) or not self._reactions_household.allow(
+        ) or self._reactions_household.hit(
             follower_instance_id,
             limit=node_share(REACTIONS_PER_HOUSEHOLD_PER_MINUTE, nodes),
         ):

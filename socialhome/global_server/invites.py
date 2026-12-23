@@ -37,10 +37,11 @@ import secrets
 import time
 from typing import TYPE_CHECKING
 
+from wirehawk import web
+
 if TYPE_CHECKING:
     from .domain import GfsInviteToken
     from .federation import GfsFederationService
-    from .public import SlidingWindowCounter
     from .repositories import AbstractGfsInviteRepo
 
 log = logging.getLogger(__name__)
@@ -172,10 +173,10 @@ class GfsInviteService:
         *,
         federation: GfsFederationService,
         invite_repo: AbstractGfsInviteRepo,
-        mint_limiter: SlidingWindowCounter,
+        mint_limiter: web.RateLimiter,
     ) -> None:
         # The limiter is INJECTED rather than built here: the public pages
-        # module owns :class:`~.public.SlidingWindowCounter` and imports this
+        # module owns :func:`~.public.minute_limiter` and imports this
         # module for the invite-code scheme, so constructing one here would
         # close an import cycle. ``server.py`` wires the same window every
         # other limiter on this server uses.
@@ -217,7 +218,7 @@ class GfsInviteService:
             },
             signature=signature,
         )
-        if not self._mint_limiter.allow(owning_instance):
+        if self._mint_limiter.hit(owning_instance):
             raise InviteRateLimited("too many invites minted; retry shortly")
         await self._assert_listed_owner(space_id, owning_instance)
 

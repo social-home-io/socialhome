@@ -11,7 +11,6 @@ from wirehawk import web
 from socialhome.domain.gfs_space_media_on_demand import MODE_CACHE, MODE_STREAM
 from socialhome.global_server import space_media_on_demand as mod
 from socialhome.global_server.config import SpaceMediaOnDemandConfig
-from socialhome.global_server.public import ClientIpResolver
 from socialhome.global_server.space_media import SpaceMediaLimits
 from socialhome.global_server.space_media_on_demand import (
     GfsSpaceMediaOnDemand,
@@ -125,9 +124,8 @@ async def test_a_late_joiner_gets_the_whole_blob():
 
 
 async def test_the_wanted_limiter_sheds_per_client():
-    resolver = ClientIpResolver(trusted_proxies=())
     app = web.Application(
-        middlewares=[build_space_media_wanted_rate_limit(resolver, nodes=lambda: 1)]
+        middlewares=[build_space_media_wanted_rate_limit(nodes=lambda: 1)]
     )
 
     async def ok(_request):
