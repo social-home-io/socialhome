@@ -162,7 +162,7 @@ async def test_https_wins_over_the_relay_when_it_delivers():
     assert relay.calls == []
 
 
-@pytest.mark.parametrize("status", [None, 500, 502, 503])
+@pytest.mark.parametrize("status", [None, 408, 500, 502, 503])
 async def test_the_relay_carries_it_when_https_fails_at_the_network(status):
     https, relay = _Https(ok=False, status=status), _Relay()
     t = _transport(https=https, relay=relay, routes=(ROUTE_A,))

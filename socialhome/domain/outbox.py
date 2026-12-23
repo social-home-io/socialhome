@@ -80,7 +80,7 @@ class DeliveryOutcome(enum.Enum):
       replay cache, timestamp too old, banned, malformed envelope).
       Retrying will never succeed; row is marked failed immediately
       regardless of attempt count or :data:`~socialhome.domain.federation_retention.NEVER_DROP` membership.
-    * :attr:`TRANSIENT` — 5xx, 429, timeout, DNS failure, connection
+    * :attr:`TRANSIENT` — 5xx, 408, 429, timeout, DNS failure, connection
       reset. Row is rescheduled with jittered backoff, respecting
       :data:`~socialhome.domain.federation_retention.NEVER_DROP` past :data:`~socialhome.infrastructure.outbox_processor.MAX_ATTEMPTS`. A 429 that carries a
       ``Retry-After`` comes back as a :class:`RetryAfter` instead.

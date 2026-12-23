@@ -704,7 +704,8 @@ async def _redeliver_envelope(
       * **400 / 404** — malformed envelope or unknown inbox. Same
         reasoning — the next attempt POSTs identical bytes.
 
-    * 5xx, timeout, network error → :attr:`DeliveryOutcome.TRANSIENT`
+    * 5xx, 408 (the request did not arrive whole), timeout, network error
+      → :attr:`DeliveryOutcome.TRANSIENT`
       (reschedule with backoff) — unless the peer is a paired household
       we opted into the relay with (``RemoteInstance.gfs_relay``): it gets
       the connection-server relay first, and its acceptance is SUCCESS.
@@ -801,7 +802,8 @@ async def _redeliver_envelope(
             if 200 <= resp.status_code < 300:
                 await federation_repo.mark_reachable(entry.instance_id)
                 return DeliveryOutcome.SUCCESS
-            if 400 <= resp.status_code < 500:
+            # A 408 is no answer of the inbox: the envelope never arrived whole.
+            if 400 <= resp.status_code < 500 and resp.status_code != 408:
                 # 4xx still proves reachability: the peer received the
                 # HTTP request, ran our envelope through their §24.11
                 # pipeline, and returned a deliberate refusal. The most
@@ -942,10 +944,10 @@ async def _redeliver_envelope(
             describe_exception(exc),
             exc_info=True,
         )
-    # Every 2xx and 4xx answered above. On a network error / timeout or a
-    # 5xx the peer's inbox was NOT reached, so a paired peer we opted into
-    # the relay with gets the relay before the entry is rescheduled (a 4xx
-    # never does: that is the peer's own pipeline answering, and the relay
+    # Every 2xx and other 4xx answered above. On a network error / timeout, a
+    # 408 or a 5xx the peer's inbox was NOT reached, so a paired peer we opted
+    # into the relay with gets the relay before the entry is rescheduled (any
+    # other 4xx never does: that is the peer's own pipeline answering, and the relay
     # would earn the identical refusal).
     if instance.gfs_relay and https_failure_is_relayable(https_status):
         return await _redeliver_via_gfs_relay(
