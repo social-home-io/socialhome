@@ -1873,9 +1873,11 @@ user typed"):
   is read only up to its `</head>` — `stop_after` — and never past 2 MiB,
   room for heads like YouTube's ~866 KB);
 - the host that is vetted is the one the client connects to: the URL is
-  parsed once, by the client's own parser (`http_client.parse_dialled_url`),
-  so Unicode digit look-alikes cannot turn a "name" into an unvetted IP
-  literal;
+  parsed once, by the client's own parser in its strict form
+  (`http_client.parse_dialled_url`), which refuses every spelling another
+  parser could read as another host or port (`127.1`, Unicode digit
+  look-alikes, `:080`, a backslash before the query, any user-info); an
+  internationalised name is fine;
 - NAT64 / DNS64 answers (`64:ff9b::/96`) count as non-global and are
   refused, so a v6-only network behind NAT64 gets no previews (fails
   safe);

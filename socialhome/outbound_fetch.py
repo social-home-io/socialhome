@@ -14,9 +14,9 @@ was parsed:
 
 * **Scheme / shape.** The URL is parsed once, by the client's own (WHATWG)
   parser (:func:`~socialhome.http_client.parse_dialled_url`), so the host
-  and port checked are the ones dialled; a backslash anywhere is refused
-  (two parsers read it differently). ``http`` and ``https`` only (never
-  ``file:``, ``data:``, ``ftp:``, …); a host is required; user-info
+  and port checked are the ones dialled; a spelling two parsers may read
+  differently (a backslash, ``127.1``) is refused. ``http`` and ``https``
+  only (never ``file:``, ``data:``, ``ftp:``, …); a host is required; user-info
   (``user:pass@host``, even an empty ``@``) is refused; the port must be
   in :data:`ALLOWED_PORTS` (80 / 443).
 * **Address.** The host is resolved *here*, and every address it resolves
@@ -58,6 +58,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import re
 import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -69,7 +70,6 @@ from wirehawk.client import AsyncClient, ClientOptions, Limits, Response, Timeou
 from wirehawk.client.addresses import normalize_address
 
 from .http_client import (
-    URL_FORBIDDEN,
     UnsafeUrlError,
     declared_length,
     new_client,
@@ -280,6 +280,10 @@ class _Target:
     addresses: list[str]
 
 
+#: Never in a ``Location``: whitespace, control characters and the backslash,
+#: which the join would drop or read as ``/``.
+_LOCATION_FORBIDDEN = re.compile(r"[\x00-\x20\x7f\\]")
+
 _SHAPE_REASONS: dict[str, str] = {"scheme": "scheme", "userinfo": "userinfo"}
 
 
@@ -443,7 +447,7 @@ class OutboundFetcher:
             # parser, then re-vetted on the next pass exactly like the first
             # URL. A ``Location`` with a backslash is refused before the
             # join could normalise it away.
-            if URL_FORBIDDEN.search(outcome):
+            if _LOCATION_FORBIDDEN.search(outcome):
                 raise OutboundFetchRefused("malformed", "redirect")
             try:
                 current = str(URL.parse(current).join(outcome))

@@ -180,10 +180,6 @@ def test_url_shape_accepts(url: str, port: int) -> None:
     "url",
     [
         "http://127.0.0.1/",
-        "http://2130706433/",
-        "http://0x7f000001/",
-        "http://0177.0.0.1/",
-        "http://127.1/",
         "http://[::1]/",
         "http://[::ffff:127.0.0.1]/",
         "http://[fd12:3456::1]/",
@@ -691,19 +687,25 @@ async def test_connection_refused_is_network(loopback_is_public) -> None:
 # ─── the host the client connects to is the host that was vetted ────────────
 
 
-async def test_uts46_digit_host_is_vetted_as_the_literal_it_becomes() -> None:
-    """``🯱🯲🯷.0.0.1`` is a DNS name to ``urlsplit`` but the IP literal
-    127.0.0.1 to a WHATWG URL parser (UTS46 maps U+1FBF1.. to ASCII digits)
-    — and the client connects to literals without asking the pinned
-    resolver. It must be
-    refused as the loopback address it is, without any DNS lookup."""
-    resolve = _resolver({"xn--ub0icp.0.0.1": ["93.184.216.34"]})
+@pytest.mark.parametrize(
+    "host",
+    [
+        "2130706433",
+        "0x7f000001",
+        "0177.0.0.1",
+        "127.1",
+        # Digits only UTS46 reads as such: a DNS name to ``urlsplit``, the
+        # literal 127.0.0.1 to a WHATWG parser.
+        "\U0001fbf1\U0001fbf2\U0001fbf7.0.0.1",
+    ],
+)
+async def test_another_spelling_of_an_ip_address_is_refused(host: str) -> None:
+    """127.0.0.1 written any other way never reaches DNS or a socket."""
+    resolve = _resolver({})
     fetcher = OutboundFetcher(resolver=resolve)
     with pytest.raises(OutboundFetchRefused) as info:
-        await fetcher.fetch(
-            "http://\U0001fbf1\U0001fbf2\U0001fbf7.0.0.1/", accept=HTML, max_bytes=1024
-        )
-    assert info.value.reason == "private_address"
+        await fetcher.fetch(f"http://{host}/", accept=HTML, max_bytes=1024)
+    assert info.value.reason == "malformed"
     assert resolve.calls == []
 
 

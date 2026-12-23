@@ -131,7 +131,7 @@ async def test_response_json_raises_value_error_on_garbage(
         "https://example.com/a\\b",
     ],
 )
-def test_a_backslash_anywhere_is_refused(url: str) -> None:
+def test_a_backslash_before_the_query_is_refused(url: str) -> None:
     """``urlsplit`` reads a backslash as host text, the client's WHATWG
     parser as ``/``: ``http://\\/example.com:22/`` is host ``\\`` port 80
     to one and ``example.com:22`` to the other. Never accepted."""
@@ -171,6 +171,15 @@ def test_user_info_is_refused_even_when_empty(url: str) -> None:
         ("http://[::1/", "malformed"),
         ("http://exa mple.com/", "malformed"),
         ("http://example.com/\r\n", "malformed"),
+        # One spelling per host and port: nothing another parser could read
+        # as another destination.
+        ("http://127.1/", "malformed"),
+        ("http://0x7f.0.0.1/", "malformed"),
+        ("http://2130706433/", "malformed"),
+        ("http://a%40b/", "malformed"),
+        ("http://\u2460.example/", "malformed"),
+        ("http://example.com:080/", "port"),
+        ("ws://example.com/", "scheme"),
     ],
 )
 def test_shape_refusals(url: str, reason: str) -> None:
@@ -186,7 +195,8 @@ def test_shape_refusals(url: str, reason: str) -> None:
         ("HTTPS://Example.COM:443/x?y=1#z", "example.com", 443),
         ("http://example.com/", "example.com", 80),
         ("http://example.com:8123/", "example.com", 8123),
-        ("http://127.1/", "127.0.0.1", 80),
+        ("https://m\u00fcnchen.de/\u00e4", "xn--mnchen-3ya.de", 443),
+        ("https://example.com/?q=a\\b", "example.com", 443),
         ("http://[::1]:9/", "::1", 9),
     ],
 )

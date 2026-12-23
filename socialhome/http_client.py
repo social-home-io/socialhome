@@ -33,7 +33,7 @@ from collections.abc import AsyncIterable
 from typing import Any, Unpack
 
 import nbjson
-from wirehawk import URL, WirehawkError
+from wirehawk import URL, InvalidURL, WirehawkError
 from wirehawk.client import AsyncClient, ClientOptions, Response, Timeout
 from wirehawk.json import JSONCodec
 
@@ -86,16 +86,6 @@ def response_json(resp: Response, *, check_type: bool = True) -> Any:
     return nbjson.loads(body)
 
 
-#: Never in a URL from outside: whitespace, control characters, and the
-#: backslash (``urlsplit`` reads it as host text, WHATWG as ``/``).
-URL_FORBIDDEN = re.compile(r"[\x00-\x20\x7f\\]")
-
-#: ``scheme:`` at the start of a URL.
-_URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
-
-#: Where a URL's authority ends.
-_AUTHORITY_END = re.compile(r"[/?#]")
-
 #: Schemes an outbound request goes over.
 WEB_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 
@@ -111,45 +101,39 @@ class UnsafeUrlError(ValueError):
         self.reason = reason
 
 
+#: ``InvalidURL.error`` → :attr:`UnsafeUrlError.reason`; the others are
+#: ``"malformed"``.
+_REFUSED_AS: dict[str | None, str] = {
+    "missing-scheme-non-relative-URL": "scheme",
+    "unsupported-scheme": "scheme",
+    "special-scheme-missing-following-solidus": "no_host",
+    "host-missing": "no_host",
+    "port-invalid": "port",
+    "port-not-canonical": "port",
+    "port-out-of-range": "port",
+    "invalid-credentials": "userinfo",
+}
+
+
 def parse_dialled_url(url: str, *, schemes: frozenset[str] = WEB_SCHEMES) -> URL:
     """*url* parsed ONCE, by the parser the client dials with, for a guard
     to vet: scheme, ``host`` and ``effective_port`` of the result are what
     the request goes to.
 
-    Only the plain ``scheme://host[:port]/…`` shape is accepted, with no
-    room for two parsers to disagree: no backslash anywhere, no
-    whitespace / control character, no user-info (an empty ``@`` too), a
-    scheme in *schemes* followed by ``//`` and a non-empty host. Raises
-    :class:`UnsafeUrlError` otherwise.
+    ``URL.parse(strict=True)`` leaves no room for two parsers to disagree: no
+    backslash before the query, no whitespace / control character, no
+    user-info (an empty ``@`` too), ``//`` and a host after the scheme, and
+    host and port in their plain spelling (not ``127.1``, ``0x7f.1``,
+    ``:080``). An internationalised name is fine and comes back in its IDNA
+    form. *schemes* are the allowed ones. Raises :class:`UnsafeUrlError`
+    otherwise.
     """
-    if URL_FORBIDDEN.search(url):
-        raise UnsafeUrlError("malformed")
-    match = _URL_SCHEME.match(url)
-    if match is None or match.group()[:-1].lower() not in schemes:
-        raise UnsafeUrlError("scheme")
-    rest = url[match.end() :]
-    if not rest.startswith("//"):
-        raise UnsafeUrlError("no_host")
-    authority = _AUTHORITY_END.split(rest[2:], maxsplit=1)[0]
-    if "@" in authority:
-        raise UnsafeUrlError("userinfo")
-    if authority.startswith("["):
-        host, _, port = authority.partition("]")
-        port = port.removeprefix(":")
-    else:
-        host, _, port = authority.partition(":")
-    if not host:
-        raise UnsafeUrlError("no_host")
-    if port and (not port.isdigit() or int(port) > 65535):
-        raise UnsafeUrlError("port")
     try:
-        parsed = URL.parse(url)
-    except ValueError as exc:
-        raise UnsafeUrlError("malformed") from exc
-    if not parsed.host:
-        raise UnsafeUrlError("no_host")
-    if parsed.username or parsed.password:
-        raise UnsafeUrlError("userinfo")
+        parsed = URL.parse(url, strict=True)
+    except InvalidURL as exc:
+        raise UnsafeUrlError(_REFUSED_AS.get(exc.error, "malformed")) from exc
+    if parsed.scheme not in schemes:
+        raise UnsafeUrlError("scheme")
     return parsed
 
 
@@ -216,7 +200,6 @@ def new_client(**options: Unpack[ClientOptions]) -> AsyncClient:
 __all__ = [
     "DEFAULT_TIMEOUT",
     "JSON_CODEC",
-    "URL_FORBIDDEN",
     "WEB_SCHEMES",
     "UnexpectedContentType",
     "UnsafeUrlError",
