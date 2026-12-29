@@ -166,6 +166,26 @@ def sha256_token_hash(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+# ─── Ending running requests with their sign-in ──────────────────────────
+#
+# A revoked token refuses the next request, but a WebSocket, a stream or a
+# download under way would go on. The strategies file each request in the
+# app's ``web.ActiveRequests`` under the credential it came with, BEFORE they
+# look the credential up, so a revocation between the two misses nothing;
+# ``UserService`` closes these keys after it revoked the credential.
+
+
+def token_request_key(token_hash: str) -> tuple[str, str]:
+    """The :class:`web.ActiveRequests` key of a bearer token's requests."""
+    return ("token", token_hash)
+
+
+def ingress_request_key(username: str) -> tuple[str, str]:
+    """The :class:`web.ActiveRequests` key of a Home Assistant person's
+    ingress requests (only Home Assistant renames that person)."""
+    return ("ingress", username)
+
+
 def require_auth(
     strategy: AuthStrategy,
     *,
@@ -244,10 +264,11 @@ class BearerTokenStrategy:
     return ``None`` from the repo's ``get_user_by_token_hash``.
     """
 
-    __slots__ = ("_user_repo",)
+    __slots__ = ("_active", "_user_repo")
 
-    def __init__(self, user_repo) -> None:
+    def __init__(self, user_repo, active: web.ActiveRequests | None = None) -> None:
         self._user_repo = user_repo
+        self._active = active
 
     async def authenticate(self, request: web.AsyncRequest) -> AuthContext | None:
         header = request.headers.get("Authorization", "")
@@ -263,9 +284,10 @@ class BearerTokenStrategy:
         if not token:
             return None
 
-        user = await self._user_repo.get_user_by_token_hash(
-            sha256_token_hash(token),
-        )
+        token_hash = sha256_token_hash(token)
+        if self._active is not None:
+            self._active.add(request, token_request_key(token_hash))
+        user = await self._user_repo.get_user_by_token_hash(token_hash)
         if user is None or not user.is_active():
             # A deprovisioned person's tokens stop working with them (and are
             # revoked: bringing them back is a fresh sign-in).
@@ -294,10 +316,11 @@ class HaIngressStrategy:
     Supervisor-level concern, not an add-on-level concern.
     """
 
-    __slots__ = ("_user_repo",)
+    __slots__ = ("_active", "_user_repo")
 
-    def __init__(self, user_repo) -> None:
+    def __init__(self, user_repo, active: web.ActiveRequests | None = None) -> None:
         self._user_repo = user_repo
+        self._active = active
 
     async def authenticate(self, request: web.AsyncRequest) -> AuthContext | None:
         # Only trust ``X-Remote-User-Name`` when HA Core's ingress
@@ -310,6 +333,8 @@ class HaIngressStrategy:
         username = request.headers.get("X-Remote-User-Name")
         if not username:
             return None
+        if self._active is not None:
+            self._active.add(request, ingress_request_key(username))
         user = await self._user_repo.get(username)
         if user is None or not user.is_active():
             return None

@@ -63,7 +63,6 @@ from socialhome.domain.events import (
     TimetableDeleted,
     TimetableSaved,
     UserCameOnline,
-    UserDeprovisioned,
     UserStatusChanged,
 )
 from socialhome.domain.mention import Mention, MentionType
@@ -216,7 +215,7 @@ class _FakeWS:
     async def send_text(self, msg):
         if self.fail:
             raise ConnectionResetError()
-        self.sent.append(msg)
+        self.sent.append(msg.decode())
 
 
 # ─── Event handlers fan out correctly ────────────────────────────────────
@@ -1874,19 +1873,3 @@ async def test_a_highlight_audience_change_tells_the_household_to_refetch(env):
         "highlight_id": "h-1",
         "author_user_id": "u1",
     }
-
-
-async def test_deprovisioning_closes_the_persons_open_sockets(env):
-    """Fable: an open WebSocket outlived a deprovision (its token no longer
-    signs in, but the live session kept receiving frames)."""
-    _svc, bus, ws = env
-    mine, theirs = _ClosingWS(), _ClosingWS()
-    await ws.register("u-gone", mine)
-    await ws.register("u-stay", theirs)
-    await bus.publish(UserDeprovisioned(user_id="u-gone", username="gone"))
-    assert mine.closed and not theirs.closed
-
-
-class _ClosingWS(_FakeWS):
-    async def close(self, *, code: int = 1000, reason: str = "") -> None:
-        self.closed = True

@@ -199,6 +199,6 @@ async def _send_error(ws: web.AsyncWebSocket, detail: str) -> None:
 async def _send(ws: web.AsyncWebSocket, frame: dict[str, str]) -> None:
     """Send *frame*; nobody is left to tell when the browser is gone."""
     try:
-        await ws.send_text(nbjson.dumps(frame).decode())
+        await ws.send_text(nbjson.dumps(frame))
     except WebSocketClosed, ConnectionClosedError:
         log.debug("stt: the browser left before the %s frame", frame["type"])

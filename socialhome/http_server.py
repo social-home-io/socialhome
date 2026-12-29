@@ -42,6 +42,14 @@ MAX_HEADER_BYTES = 64 * 1024
 SHUTDOWN_GRACE_S = 4.0
 
 
+#: How long a request body may take in all, counted from the handler's first
+#: read: without it a client that sends a byte a minute holds its handler for
+#: good. 1 MiB in five minutes is 3.5 KB/s. A route whose body is bigger, or
+#: live, lifts it (``request.set_body_total_timeout(None)``) and has a bound
+#: of its own.
+BODY_TOTAL_TIMEOUT_S = 300.0
+
+
 def household_server_config(
     *,
     max_body_size: int,
@@ -60,6 +68,7 @@ def household_server_config(
     * ``host`` is an address, a name (every address it resolves to) or empty
       (every interface, IPv6 and IPv4).
     * Stopping waits :data:`SHUTDOWN_GRACE_S` for requests in flight.
+    * A body has :data:`BODY_TOTAL_TIMEOUT_S` to arrive.
     * The other timeouts are wirehawk's: 60 s without a byte, either way. What may
       stall longer says so itself: a response a browser may pause
       (:func:`keep_while_paused`), an upload
@@ -78,7 +87,9 @@ def household_server_config(
             inline_body_limit=0,
             max_header_size=MAX_HEADER_BYTES,
         ),
-        timeouts=web.ServerTimeouts(shutdown_grace=SHUTDOWN_GRACE_S),
+        timeouts=web.ServerTimeouts(
+            body_total=BODY_TOTAL_TIMEOUT_S, shutdown_grace=SHUTDOWN_GRACE_S
+        ),
         http2=web.HTTP2Config(enabled=False),
         json=JSON_CODEC,
         access_log=web.AccessLogConfig(

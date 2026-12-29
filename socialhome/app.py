@@ -3762,11 +3762,15 @@ def create_app(config: Config | None = None) -> web.Application:
     # we pass a sentinel and patch in the startup hook.
     _sentinel_pk: bytes = bytes(32)
 
+    # What runs under each sign-in: the auth strategies fill it, a revocation
+    # in ``UserService`` ends it.
+    active_requests = web.ActiveRequests()
     user_service = UserService(
         user_repo,
         bus,
         own_instance_public_key=_sentinel_pk,
         profile_picture_repo=profile_picture_repo,
+        active_requests=active_requests,
     )
     feed_service = FeedService(
         post_repo,
@@ -4636,7 +4640,7 @@ def create_app(config: Config | None = None) -> web.Application:
     # ``X-Remote-User-Name`` past a non-ingress reverse proxy could bypass
     # bearer auth. Gate on the capability and the strategy disappears
     # entirely outside HAOS.
-    bearer_strategy = BearerTokenStrategy(user_repo)
+    bearer_strategy = BearerTokenStrategy(user_repo, active_requests)
     signed_media_strategy = SignedMediaStrategy()
     strategies: list = [signed_media_strategy]
     if Capability.INGRESS in platform_adapter.capabilities:
@@ -4647,7 +4651,7 @@ def create_app(config: Config | None = None) -> web.Application:
         # vscode, file-editor, ESPHome…). Capability gating keeps the
         # strategy off in ``standalone`` / ``ha`` modes where there is
         # no Supervisor in front of us.
-        strategies.append(HaIngressStrategy(user_repo))
+        strategies.append(HaIngressStrategy(user_repo, active_requests))
     strategies.append(bearer_strategy)
     chained_strategy = ChainedStrategy(*strategies)
     auth_middleware = require_auth(chained_strategy)
@@ -5130,6 +5134,7 @@ def create_app(config: Config | None = None) -> web.Application:
             own_instance_public_key=identity_pk,
             profile_picture_repo=profile_picture_repo,
             key_manager=key_manager,
+            active_requests=active_requests,
         )
         real_user_service.attach_child_protection(child_protection_service)
         app[K.user_service_key] = real_user_service

@@ -44,6 +44,7 @@ from ..hardening import (
     install_security_headers,
 )
 from ..http_client import JSON_CODEC, new_client
+from ..http_server import BODY_TOTAL_TIMEOUT_S
 from ..pinned_viewer import load_pinned_viewer
 from . import app_keys as K
 from .addressee import GfsAddressee
@@ -126,7 +127,7 @@ from .space_media_on_demand import (
     GfsSpaceMediaOnDemand,
     build_space_media_wanted_rate_limit,
 )
-from .viewer_cors import install_viewer_cors
+from .viewer_cors import cross_site_config
 from .ws_registry import GfsWebSocketRegistry
 
 log = logging.getLogger(__name__)
@@ -313,6 +314,8 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
             keepalive=http.keepalive_timeout,
             request_header=http.request_header_timeout,
             body_read=http.body_read_timeout,
+            # Never shorter than the stall the operator allows.
+            body_total=max(BODY_TOTAL_TIMEOUT_S, http.body_read_timeout),
             write=http.write_timeout,
             shutdown_grace=http.shutdown_grace,
         ),
@@ -769,7 +772,9 @@ class GfsApp:
             build_space_media_wanted_rate_limit(nodes=live_nodes),
         ]
         app = web.Application(
-            config=gfs_server_config(self.config), middlewares=middlewares
+            config=gfs_server_config(self.config),
+            middlewares=middlewares,
+            cross_site=cross_site_config(self.config),
         )
         # ``nosniff``, ``X-Frame-Options: SAMEORIGIN``, ``Referrer-Policy``
         # and ``Permissions-Policy`` on every response — the same hook as
@@ -778,10 +783,6 @@ class GfsApp:
         # (``html_page.html_response``) and the picture proxy the media
         # one (``csp.media_response_headers``); ``setdefault`` keeps both.
         install_security_headers(app)
-        # ``Access-Control-Allow-Origin: *`` + preflight on the anonymous
-        # public-highlight viewer routes only: the pinned viewer page lives
-        # on another origin (``viewer_cors``).
-        install_viewer_cors(app)
         # The traceback of a failed request may hold a token from its path.
         logging.getLogger("wirehawk.web").addFilter(SECRETS_LOG_FILTER)
         return app

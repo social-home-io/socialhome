@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 
 import pytest
-from wirehawk import WebSocketHandshakeError, WSMsgType
+from wirehawk import WebSocketHandshakeError, WirehawkError, WSMsgType
 
+from socialhome.app_keys import user_service_key, ws_manager_key
+from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.routes import ws as ws_route
 
 
@@ -93,33 +96,91 @@ async def test_ws_receives_realtime_post_event(client):
         await ws.close()
 
 
-async def test_a_socket_opened_as_its_person_is_deprovisioned_is_closed(
-    client, monkeypatch
-):
-    """Fable 4: a deprovision landing between the handshake's auth and the
-    socket's registration missed the close-on-deprovision; the handler
-    re-checks the person once the socket is registered."""
-    from socialhome.infrastructure.ws_manager import WebSocketManager
-    from socialhome.repositories.user_repo import SqliteUserRepo
+async def _ended(ws) -> tuple[int, str]:
+    """The close *ws* gets; frames before it are skipped."""
+    try:
+        while True:
+            msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
+            if msg.type is not WSMsgType.TEXT:
+                return ws.close_code, ws.close_reason
+    finally:
+        await ws.close()
 
-    # Another admin, so the deprovision isn't refused as the last one's.
+
+async def _add_other_admin(client) -> None:
+    """Another admin, so a deprovision isn't refused as the last one's."""
     await client._db.enqueue(
         "INSERT INTO users(username, user_id, display_name, is_admin)"
         " VALUES('other', 'other-id', 'Other', 1)"
     )
-    real = WebSocketManager.register
 
-    async def register_late(self, user_id, ws):
-        await SqliteUserRepo(client._db).soft_delete("admin")
-        await real(self, user_id, ws)
 
-    monkeypatch.setattr(WebSocketManager, "register", register_late)
+async def _mint(client) -> tuple[str, str]:
+    """A second token of the signed-in person: its id and the token."""
+    resp = await client.post(
+        "/api/me/tokens", json={"label": "tablet"}, headers=_auth(client._tok)
+    )
+    assert resp.status_code == 201
+    body = resp.json()
+    return body["token_id"], body["token"]
+
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def test_deprovisioning_closes_the_persons_open_sockets(client):
+    """Fable: an open WebSocket outlived a deprovision (its token no longer
+    signs in, but the live session kept receiving frames)."""
+    await _add_other_admin(client)
     ws = await client.websocket(f"/api/ws?token={client._tok}")
-    try:
-        msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
-        assert msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING)
-    finally:
-        await ws.close()
+    await client.server.app[user_service_key].deprovision("admin")
+    assert await _ended(ws) == (1008, "signed out")
+
+
+async def test_a_socket_opened_as_its_person_is_deprovisioned_is_closed(
+    client, monkeypatch
+):
+    """Fable 4: a deprovision landing after the handshake's token lookup and
+    before the socket is open still ends it."""
+    await _add_other_admin(client)
+    real = SqliteUserRepo.get_user_by_token_hash
+
+    async def lookup_then_deprovision(self, token_hash):
+        user = await real(self, token_hash)
+        monkeypatch.setattr(SqliteUserRepo, "get_user_by_token_hash", real)
+        await client.server.app[user_service_key].deprovision("admin")
+        return user
+
+    monkeypatch.setattr(
+        SqliteUserRepo, "get_user_by_token_hash", lookup_then_deprovision
+    )
+    with contextlib.suppress(WirehawkError):  # ended before or after the 101
+        ws = await client.websocket(f"/api/ws?token={client._tok}")
+        assert await _ended(ws) == (1008, "signed out")
+    assert client.server.app[ws_manager_key].connection_count() == 0
+
+
+@pytest.mark.parametrize("path", ["/api/me/tokens/{}", "/api/admin/tokens/{}"])
+async def test_revoking_a_token_closes_its_sockets_only(client, path):
+    token_id, token = await _mint(client)
+    theirs = await client.websocket(f"/api/ws?token={token}")
+    mine = await client.websocket(f"/api/ws?token={client._tok}")
+    resp = await client.delete(path.format(token_id), headers=_auth(client._tok))
+    assert resp.status_code == 204
+    assert await _ended(theirs) == (1008, "signed out")
+    await mine.send_text("ping")
+    assert (await asyncio.wait_for(mine.receive(), 2.0)).data == "pong"
+    await mine.close()
+
+
+async def test_revoking_the_token_of_the_request_still_answers_it(client):
+    token_id, token = await _mint(client)
+    ws = await client.websocket(f"/api/ws?token={token}")
+    resp = await client.delete(f"/api/me/tokens/{token_id}", headers=_auth(token))
+    assert resp.status_code == 204
+    assert await _ended(ws) == (1008, "signed out")
+    assert (await client.get("/api/me", headers=_auth(token))).status_code == 401
 
 
 async def test_a_device_that_stops_answering_pings_is_no_warning(

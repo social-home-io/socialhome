@@ -149,8 +149,8 @@ def raise_body_ceiling(request: web.Request, max_bytes: int) -> None:
 
 def expect_upload(request: web.Request, max_bytes: int) -> None:
     """This request is a signed-in person's upload of up to *max_bytes*: its
-    body may be that big (:func:`raise_body_ceiling`) and stall for
-    :data:`UPLOAD_READ_TIMEOUT_S`.
+    body may be that big (:func:`raise_body_ceiling`), stall for
+    :data:`UPLOAD_READ_TIMEOUT_S` and take as long as it takes in all.
 
     Before the first read. :func:`open_multipart` calls it; a route that takes
     a raw body calls it itself. Never for a body anyone may send (the
@@ -158,6 +158,7 @@ def expect_upload(request: web.Request, max_bytes: int) -> None:
     """
     raise_body_ceiling(request, max_bytes)
     request.set_body_read_timeout(UPLOAD_READ_TIMEOUT_S)
+    request.set_body_total_timeout(None)
 
 
 async def read_body_capped(

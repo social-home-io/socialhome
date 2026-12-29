@@ -431,7 +431,7 @@ integer or float.
 | `file_threads` | 1 – 64 | Static files (admin UI, public page assets) are small; wirehawk needs at least one. |
 | `keepalive_timeout` | 1 – 3600 s | 0 would close every connection after one request. An hour is long enough for any client that means to come back. |
 | `request_header_timeout` | 1 – 300 s | The slow-headers (slowloris) guard: under a second fails slow mobile links, over five minutes protects nothing. |
-| `body_read_timeout` | 1 – 3600 s | An idle timeout (no byte for that long), not a total, so long uploads that keep moving are never cut. The routes' own progress windows (space media: 64 KiB per 5 s) still apply on top. |
+| `body_read_timeout` | 1 – 3600 s | An idle timeout (no byte for that long). In all, a body has 5 minutes to arrive, or this value if it is longer; space media and highlight relay streams have no such total. The routes' own progress windows (space media: 64 KiB per 5 s) still apply on top. |
 | `write_timeout` | 1 – 3600 s | Idle, like the body read: a highlight relay stream that keeps moving is never cut. |
 | `shutdown_grace` | 0 – 600 s | 0 stops at once. Keep it **below the container's stop timeout** (Docker's default is 10 s, `docker stop -t` / `stop_grace_period` raise it) with a few seconds to spare: the database is closed after the grace, and a killed container skips that. |
 | `http2_max_concurrent_streams` | 1 – 1024 | At least one stream; past 1024 one connection could hold more requests than a household ever needs. The default is 32, below wirehawk's 128: each stream may hold a body of up to the route's cap before any handler runs, so this bounds what one connection can make the server buffer. |
@@ -673,6 +673,11 @@ server {
     }
 }
 ```
+
+Pass `Host` on as it came. The GFS compares it with the page's address to
+refuse admin requests that other sites' pages send; with another `Host`, a
+browser on a plain HTTP address other than `base_url` gets a `403` at the
+admin login.
 
 Behind a **Cloudflare Tunnel** (`cloudflared`) the TCP peer is the local
 tunnel process, not a Cloudflare edge address, so the range check above

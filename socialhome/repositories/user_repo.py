@@ -50,6 +50,20 @@ _REVOKE_TOKENS_OF_USERNAME = (
     " AND user_id=(SELECT user_id FROM users WHERE username=?)"
 )
 
+
+def _revoke_live_tokens(
+    conn: sqlite3.Connection, where: str, params: tuple
+) -> list[str]:
+    """Revoke the live API tokens matching *where* (a literal, never input);
+    their hashes."""
+    rows = conn.execute(
+        "UPDATE api_tokens SET revoked_at=datetime('now')"
+        f" WHERE revoked_at IS NULL AND {where} RETURNING token_hash",
+        params,
+    ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
 #: The message of migration 0167's ``users_keep_a_usable_admin`` abort.
 _LAST_ADMIN_ABORT = "the last usable admin stays"
 _PROTECTED_ADMIN_ABORT = "a protected account is not an admin"
@@ -98,10 +112,10 @@ class AbstractUserRepo(Protocol):
         cleared) with the given admin flag."""
         ...
 
-    async def end_sessions(self, user_id: str, username: str) -> None:
+    async def end_sessions(self, user_id: str, username: str) -> list[str]:
         """Revoke every live token of the person, sign-ins and calendar
         feed links included, and drop their pending password resets — one
-        transaction."""
+        transaction. Returns the hashes of the API tokens it revoked."""
         ...
 
     async def holds_live_token(self, user_id: str, label: str) -> bool:
@@ -162,9 +176,11 @@ class AbstractUserRepo(Protocol):
         *,
         expires_at: str | None = None,
     ) -> str: ...
-    async def revoke_api_token(self, token_id: str) -> None: ...
-    async def revoke_api_token_for_user(self, user_id: str, token_id: str) -> None: ...
-    async def revoke_personal_api_tokens(self, user_id: str) -> None: ...
+    async def revoke_api_token(self, token_id: str) -> list[str]: ...
+    async def revoke_api_token_for_user(
+        self, user_id: str, token_id: str
+    ) -> list[str]: ...
+    async def revoke_personal_api_tokens(self, user_id: str) -> list[str]: ...
     async def get_user_by_token_hash(self, token_hash: str) -> User | None: ...
 
     # Blocks --------------------------------------------------------------
@@ -1014,28 +1030,28 @@ class SqliteUserRepo:
         )
         return token_id
 
-    async def revoke_api_token(self, token_id: str) -> None:
-        await self._db.enqueue(
-            "UPDATE api_tokens SET revoked_at=COALESCE(revoked_at, datetime('now')) "
-            "WHERE token_id=?",
-            (token_id,),
+    async def _revoke_tokens(self, where: str, params: tuple) -> list[str]:
+        """Revoke the live tokens matching *where* (a literal of this
+        module); their hashes, so that what they opened can be ended."""
+
+        def _run(conn: sqlite3.Connection) -> list[str]:
+            return _revoke_live_tokens(conn, where, params)
+
+        return await self._db.transact(_run)
+
+    async def revoke_api_token(self, token_id: str) -> list[str]:
+        """Revoke ``token_id``; the hash it had, if it was live."""
+        return await self._revoke_tokens("token_id=?", (token_id,))
+
+    async def revoke_api_token_for_user(self, user_id: str, token_id: str) -> list[str]:
+        """:meth:`revoke_api_token`, only when ``user_id`` owns it."""
+        return await self._revoke_tokens(
+            "token_id=? AND user_id=?", (token_id, user_id)
         )
 
-    async def revoke_api_token_for_user(self, user_id: str, token_id: str) -> None:
-        """Revoke ``token_id`` only when ``user_id`` owns it (else no-op)."""
-        await self._db.enqueue(
-            "UPDATE api_tokens SET revoked_at=COALESCE(revoked_at, datetime('now')) "
-            "WHERE token_id=? AND user_id=?",
-            (token_id, user_id),
-        )
-
-    async def end_sessions(self, user_id: str, username: str) -> None:
-        def _run(conn: sqlite3.Connection) -> None:
-            conn.execute(
-                "UPDATE api_tokens SET revoked_at=datetime('now') "
-                "WHERE user_id=? AND revoked_at IS NULL",
-                (user_id,),
-            )
+    async def end_sessions(self, user_id: str, username: str) -> list[str]:
+        def _run(conn: sqlite3.Connection) -> list[str]:
+            hashes = _revoke_live_tokens(conn, "user_id=?", (user_id,))
             # A calendar feed link is a credential too: a reactivation
             # brings none back.
             conn.execute(
@@ -1046,8 +1062,9 @@ class SqliteUserRepo:
             conn.execute(
                 "DELETE FROM password_reset_tokens WHERE username=?", (username,)
             )
+            return hashes
 
-        await self._db.transact(_run)
+        return await self._db.transact(_run)
 
     async def holds_live_token(self, user_id: str, label: str) -> bool:
         row = await self._db.fetchone(
@@ -1057,17 +1074,16 @@ class SqliteUserRepo:
         )
         return row is not None
 
-    async def revoke_personal_api_tokens(self, user_id: str) -> None:
-        """Revoke every live token of ``user_id`` that isn't a sign-in.
+    async def revoke_personal_api_tokens(self, user_id: str) -> list[str]:
+        """Revoke every live token of ``user_id`` that isn't a sign-in; their
+        hashes.
 
         A sign-in session is minted by the platform's password login, which
         records the same hash in ``platform_tokens``; everything else in
         ``api_tokens`` is a credential handed to an outside tool (§CP.R).
         """
-        await self._db.enqueue(
-            "UPDATE api_tokens SET revoked_at=datetime('now') "
-            "WHERE user_id=? AND revoked_at IS NULL "
-            "AND token_hash NOT IN (SELECT token_hash FROM platform_tokens)",
+        return await self._revoke_tokens(
+            "user_id=? AND token_hash NOT IN (SELECT token_hash FROM platform_tokens)",
             (user_id,),
         )
 

@@ -499,7 +499,7 @@ class TokenDetailView(BaseView):
         ctx = self.user
         svc = self.svc(user_service_key)
         token_id = self.match("id")
-        await svc.revoke_own_api_token(ctx.username, token_id)
+        await svc.revoke_own_api_token(ctx.username, token_id, keep=self.request)
         return web.Response(status=204)
 
 
@@ -616,7 +616,7 @@ class AdminTokenDetailView(BaseView):
         if ctx is None or not ctx.is_admin:
             return error_response(403, "FORBIDDEN", "Admin only.")
         svc = self.svc(user_service_key)
-        await svc.revoke_api_token(self.match("id"))
+        await svc.revoke_api_token(self.match("id"), keep=self.request)
         return web.Response(status=204)
 
 

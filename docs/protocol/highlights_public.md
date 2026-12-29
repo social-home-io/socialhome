@@ -106,8 +106,9 @@ Public (no signature):
 Public-viewer WebRTC signalling (added in PR2). The anonymous rows below,
 and the relay GET, answer **CORS** for the pinned viewer on another origin:
 `Access-Control-Allow-Origin: *`, never credentials, and an `OPTIONS`
-preflight (`204`, `Allow-Methods: GET, POST, OPTIONS`,
-`Allow-Headers: content-type`, `Max-Age: 600`). The signed author routes,
+preflight (`204`, `Allow-Methods`: those of the path,
+`Allow-Headers: content-type`, `Max-Age: 600`). The `POST`s are the only
+routes of the GFS that take one from another site's page. The signed author routes,
 the landing page and every other GFS route send no CORS header
 (`global_server/viewer_cors.py`):
 
