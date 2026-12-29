@@ -98,6 +98,15 @@ async def _nothing(ws, timeout: float = 0.3) -> None:
         await asyncio.wait_for(ws.receive_json(), timeout=timeout)
 
 
+async def _wait_first_heads(gfs, instance_id: str) -> None:
+    """The heads sent right after the hello are done: a publish before that
+    would be in them."""
+    ring = gfs.app_[gfs_channel_ring_key]
+    async with asyncio.timeout(5):
+        while instance_id not in ring._last_heads:
+            await asyncio.sleep(0.01)
+
+
 # ── Publish: seq, ring id, the signed ring fields ────────────────────────
 
 
@@ -149,6 +158,7 @@ async def test_a_ring_socket_gets_live_items_only_while_watching(gfs) -> None:
     async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(_ring_hello(gfs.member))
         await _wait_connected(gfs.app_, gfs.member.instance_id)
+        await _wait_first_heads(gfs, gfs.member.instance_id)
         await _publish(gfs)
         await _nothing(ws)
         await ws.send_json({"type": "channel_watch", "watch": [gfs.ch.id]})
