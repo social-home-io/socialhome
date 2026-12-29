@@ -6,11 +6,15 @@ step runs on this household; no envelope leaves), and the registry's gate
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 from socialhome.app_keys import app_engine_registry_key
 
 from .conftest import _auth
 from .test_app_groups import APP, _install, _member, _own
+
+#: The exchange day: ahead of whatever day the test runs on.
+DAY = (datetime.now(UTC).date() + timedelta(days=30)).isoformat()
 
 
 async def _settle(client) -> None:
@@ -58,7 +62,7 @@ async def test_a_draw_over_the_routes(client):
 
     r = await client.post(
         f"{base}/configure",
-        json={"name": "Familie Müller", "budget": "20 €", "day": "2026-12-24"},
+        json={"name": "Familie Müller", "budget": "20 €", "day": DAY},
         headers=_auth(host),
     )
     assert r.status_code == 200, r.text
@@ -90,7 +94,7 @@ async def test_a_draw_over_the_routes(client):
         r = await client.get(f"{base}/result", headers=_auth(tok))
         assert r.status_code == 200, r.text
         result = r.json()["result"]
-        assert (result["budget"], result["day"]) == ("20 €", "2026-12-24")
+        assert (result["budget"], result["day"]) == ("20 €", DAY)
         names.add(result["name"])
     assert len(names) == 4
 

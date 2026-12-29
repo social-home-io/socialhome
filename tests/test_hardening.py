@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from dataclasses import replace
 
 import pytest
 from wirehawk import web
@@ -338,6 +339,32 @@ async def test_only_an_upload_may_stall_for_five_minutes(app_client):
     assert (await client.post("/capped", content=b"x")).json() == 60
     assert (await client.post("/upload", content=b"x")).json() == 300
     assert (await client.post("/form", files=_form(b"x"))).json() == 300
+
+
+async def test_only_an_upload_may_take_as_long_as_it_takes(app_client):
+    """A trickled body never stalls: the server's total ends it, unless the
+    route said it takes an upload."""
+
+    async def capped(request: web.AsyncRequest) -> web.Response:
+        return web.json_response(len(await read_body_capped(request, 4096)))
+
+    async def upload(request: web.AsyncRequest) -> web.Response:
+        expect_upload(request, 4096)
+        return web.json_response(len(await read_body_capped(request, 4096)))
+
+    async def trickle():
+        for _ in range(8):
+            yield b"x"
+            await asyncio.sleep(0.1)
+
+    app = web.Application(
+        config=replace(_ONE_MIB, timeouts=web.ServerTimeouts(body_total=0.3))
+    )
+    app.router.add_route("POST", "/capped", capped)
+    app.router.add_route("POST", "/upload", upload)
+    client = await app_client(app)
+    assert (await client.post("/capped", content=trickle())).status_code == 408
+    assert (await client.post("/upload", content=trickle())).json() == 8
 
 
 # ─── CORS-deny middleware ────────────────────────────────────────────────

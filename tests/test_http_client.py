@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from wirehawk import WirehawkError
+from wirehawk import WirehawkError, web
+from wirehawk.client import RedirectZones
 from wirehawk.testing import MockRouter
 
 from socialhome.http_client import (
@@ -19,6 +20,7 @@ from socialhome.http_client import (
     total_timeout,
 )
 from tests.http_fakes import FakeResponse
+from tests.http_harness import AsyncTestServer
 
 URL = "https://peer.example/api/thing"
 
@@ -278,3 +280,33 @@ async def test_read_capped_stops_at_the_chunk_that_crosses_the_cap(
 )
 def test_declared_length(headers, expected) -> None:
     assert declared_length(FakeResponse(headers=headers)) == expected
+
+
+async def test_a_redirect_leads_no_further_inside() -> None:
+    """The guard is on for every client; a local address the caller asked for
+    itself is fine, and so is a redirect that stays there."""
+    hits: list[str] = []
+
+    async def hit(request: web.AsyncRequest) -> web.Response:
+        hits.append(request.path)
+        return web.Response(text="ok")
+
+    async def away(request: web.AsyncRequest) -> web.Response:
+        return web.Response(status=302, headers={"Location": "/hit"})
+
+    app = web.Application()
+    app.add_route("GET", "/hit", hit)
+    app.add_route("GET", "/away", away)
+    async with AsyncTestServer(app) as server, new_client() as client:
+        base = f"http://{server.host}:{server.port}"
+        resp = await client.get(f"{base}/away", follow_redirects=True)
+        assert (resp.status_code, hits) == (200, ["/hit"])
+    assert client.config.redirects.zones is RedirectZones.NO_MORE_PRIVATE
+
+
+async def test_not_following_redirects_still_works(wirehawk_mock: MockRouter) -> None:
+    wirehawk_mock.add("GET", URL, status=302, headers={"Location": "http://127.0.0.1/"})
+    async with new_client(follow_redirects=False) as client:
+        assert (await client.get(URL)).status_code == 302
+    async with new_client() as client:
+        assert (await client.get(URL, follow_redirects=False)).status_code == 302

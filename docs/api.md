@@ -29,10 +29,12 @@ deleted — the one definition, `User.is_active`): a deprovisioned person's
 HA ingress headers answer `401` and a password sign-in is refused, their
 API tokens (sign-ins included) are revoked and their pending password
 resets dropped — bringing them back is a fresh sign-in, and it revokes any
-token again — their open `/api/ws`
-sockets are closed (code 1008, also for a socket that opened as the
-deprovision landed), and their calendar feed links are revoked (a
-reactivation brings none back — they make new ones). A
+token again — what they have open ends (the `/api/ws` socket with code 1008
+"signed out"; a stream or download loses its connection), and their calendar feed links are revoked (a
+reactivation brings none back — they make new ones). Revoking
+one token, their own or as an admin, ends what runs with that token in the
+same way; the request that revokes it still gets its answer. A signed media
+URL is no sign-in and runs to its end. A
 protected account is never an admin: migration 0167 repaired the rows that
 were both, and a session of a protected account carries no admin rights on
 any route.
@@ -2022,10 +2024,17 @@ anonymous highlight viewer routes — `GET /gfs/highlights/ice-servers`,
 `POST /gfs/pages/invite`, `GET /gfs/pages/people/{id}`, see the public pages
 table) — send `Access-Control-Allow-Origin: *` on every response (`503`, `429`
 and the streamed relay included) and answer the `OPTIONS` preflight with
-`204` (`Allow-Methods: GET, POST, OPTIONS`, `Allow-Headers: content-type`,
-`Max-Age: 600`). Never `Allow-Credentials`. No other GFS route — the signed
+`204` (`Allow-Methods`: those of the path, `Allow-Headers: content-type`,
+`Max-Age: 600`); one that asks for more gets `403`. Never `Allow-Credentials`. No other GFS route — the signed
 author routes, the HTML pages, `/gfs/info`, household, admin, the household
 `/gfs/spaces` and `/gfs/moments` JSON — sends a CORS header. Rate limits are unchanged.
+
+**Requests from other sites.** Apart from the viewer's three `POST`s, the GFS
+answers `403` to a request other than `GET` / `HEAD` / `OPTIONS` that another
+site's page made a browser send (`Sec-Fetch-Site` / `Origin`), a sibling
+subdomain included, before any login check. Its own pages, by the address it
+is reached at or by `base_url`, and clients that are no browser (households,
+cluster peers) pass.
 
 | Method | Path | Purpose |
 |---|---|---|

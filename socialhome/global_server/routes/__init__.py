@@ -40,6 +40,7 @@ from ...gfs_proof import PROOF_ROUTE
 from .. import admin as admin_mod
 from ..link_preview import SPACE_IMAGE_ROUTE
 from ..public import handle_invite_page, handle_landing, handle_space_page
+from ..viewer_cors import VIEWER_POST, VIEWER_READ
 from .admin import (
     AdminAppealCollectionView,
     AdminAppealDecideView,
@@ -255,10 +256,19 @@ def register_routes(
     # Their content as JSON for the pinned viewer (``..public_viewer``), which
     # the pages above redirect to when one is configured. Anonymous,
     # cross-origin (``..viewer_cors``), rate limited with the pages.
-    app.router.add_view("/gfs/pages/spaces/{space_id}", SpacePageDataView)
+    app.router.add_view(
+        "/gfs/pages/spaces/{space_id}", SpacePageDataView, cors=VIEWER_READ
+    )
     app.router.add_view(SPACE_IMAGE_ROUTE, SpacePageImageView)
-    app.router.add_view("/gfs/pages/invite", InvitePageDataView)
-    app.router.add_view("/gfs/pages/people/{user_id}", PersonPageDataView)
+    app.router.add_view(
+        "/gfs/pages/invite",
+        InvitePageDataView,
+        cors=VIEWER_POST,
+        cross_site=web.CrossSite.ALLOW,
+    )
+    app.router.add_view(
+        "/gfs/pages/people/{user_id}", PersonPageDataView, cors=VIEWER_READ
+    )
 
     # Cluster (spec §24.10).
     app.router.add_view("/cluster/sync", ClusterSyncView)
@@ -299,19 +309,33 @@ def register_routes(
     # Public-viewer signalling for the public-highlight flow. The offer
     # endpoint is anonymous (token-gated); the answer endpoints are
     # Ed25519-signed by the author SH (``routes.rtc._rtc_authenticate``).
-    app.router.add_view("/gfs/highlights/ice-servers", HighlightIceServersView)
-    app.router.add_view("/gfs/highlight_rtc/offer", HighlightRtcOfferView)
+    app.router.add_view(
+        "/gfs/highlights/ice-servers", HighlightIceServersView, cors=VIEWER_READ
+    )
+    app.router.add_view(
+        "/gfs/highlight_rtc/offer",
+        HighlightRtcOfferView,
+        cors=VIEWER_POST,
+        cross_site=web.CrossSite.ALLOW,
+    )
     app.router.add_view(
         "/gfs/highlight_rtc/session/{session_id}",
         HighlightRtcSessionView,
+        cors=VIEWER_READ,
     )
-    app.router.add_view("/gfs/highlight_rtc/ice/viewer", HighlightRtcViewerIceView)
+    app.router.add_view(
+        "/gfs/highlight_rtc/ice/viewer",
+        HighlightRtcViewerIceView,
+        cors=VIEWER_POST,
+        cross_site=web.CrossSite.ALLOW,
+    )
     app.router.add_view("/gfs/highlight_rtc/answer", HighlightRtcAnswerView)
     app.router.add_view("/gfs/highlight_rtc/ice/author", HighlightRtcAuthorIceView)
     # GFS-relay fallback: anon guest stream (token-gated) + signed author upload.
     app.router.add_view(
         "/gfs/highlight_rtc/relay/{instance_id}/{highlight_id}",
         HighlightRelayStreamView,
+        cors=VIEWER_READ,
     )
     app.router.add_view(
         "/gfs/highlight_rtc/relay-stream/{relay_id}",

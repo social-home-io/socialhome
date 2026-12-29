@@ -33,7 +33,7 @@ out signs in with the new password at once.
 Each window is a wirehawk ``RateLimiter`` bounded at :data:`MAX_KEYS`. When
 full it drops a key still under its limit (a guesser gains nothing from that
 a fresh address wouldn't give) — never a locked-out one. With nothing it may
-drop, a new key is refused until a locked one frees (``when_full="refuse"``:
+drop, a new key is refused until a locked one frees (``WhenFull.REFUSE``:
 fails closed).
 
 The client address is the socket peer, bucketed by
@@ -111,7 +111,7 @@ class LoginThrottle:
                 limit,
                 FAILURE_WINDOW_S,
                 max_keys=max_keys,
-                when_full="refuse",
+                when_full=web.WhenFull.REFUSE,
                 clock=clock,
             )
 

@@ -505,7 +505,10 @@ address: same host, same scheme and port or an `http`→`https` upgrade (a
 downgrade is refused), a target that passes `validate_peer_url`, status
 301/302/307/308. Anything else is a failed delivery, logged at WARNING with
 host names only. Calls to a connection server (and GFS cluster peers) pass
-`allow_redirects=False` outright; `tests/test_peer_http.py` guards both.
+`follow_redirects=False` outright; `tests/test_peer_http.py` guards both.
+Where a client does follow redirects, none leads further inside than the server
+that sent it (`http_client.REDIRECTS`): a public server can't send a request on
+to a private or loopback address.
 
 Tier 4 is a `TransportStrategy` like the others
 (`federation/gfs_relay_transport.GfsRelayTransport`). `FederationTransport`

@@ -2164,7 +2164,7 @@ class _RtSocket:
         self.closed = False
 
     async def send_text(self, msg):
-        self.sent.append(msg)
+        self.sent.append(msg.decode())
 
 
 async def test_a_peer_named_calendar_id_never_widens_the_frame_audience(

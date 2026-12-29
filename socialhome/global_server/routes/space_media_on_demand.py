@@ -377,6 +377,8 @@ async def _feed_with_progress(request: web.AsyncRequest, session: MediaSession) 
     # The declared size is this body's cap (a blob is past the server's
     # 1 MiB default), enforced by the server too.
     request.set_max_body_size(session.size)
+    # The progress windows below bound its time.
+    request.set_body_total_timeout(None)
     loop = asyncio.get_running_loop()
     window_end = loop.time() + PROGRESS_WINDOW_S
     window_start_len = 0

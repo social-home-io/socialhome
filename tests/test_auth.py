@@ -15,8 +15,10 @@ from socialhome.auth import (
     ChainedStrategy,
     HaIngressStrategy,
     SignedMediaStrategy,
+    ingress_request_key,
     require_auth,
     sha256_token_hash,
+    token_request_key,
 )
 from socialhome.media_signer import MediaUrlSigner
 
@@ -454,6 +456,30 @@ async def test_a_deprovisioned_users_token_no_longer_authenticates(env):
     assert await strategy.authenticate(req) is None
     await env.user_svc.provision(username="testuser", display_name="Test User")
     assert await strategy.authenticate(req) is None
+
+
+async def test_an_ingress_request_ends_with_its_person(env):
+    """Filed under the name before the lookup; a deprovision closes it."""
+    closed = []
+
+    class _Active:
+        def add(self, request, *keys):
+            closed.append(("add", keys))
+
+        def close(self, *keys, keep=None, reason=""):
+            closed.append(("close", keys))
+
+    env.user_svc._active = _Active()
+    strategy = HaIngressStrategy(env.user_repo, _Active())
+    req = _FakeRequest(
+        headers={"X-Hass-Source": "core.ingress", "X-Remote-User-Name": "testuser"}
+    )
+    assert await strategy.authenticate(req) is not None
+    await env.user_svc.deprovision("testuser")
+    [(_, added), (_, ended)] = closed
+    assert added == (ingress_request_key("testuser"),)
+    assert set(added) < set(ended)
+    assert token_request_key(sha256_token_hash(env.raw_token)) in ended
 
 
 async def test_ha_ingress_refuses_a_deprovisioned_user(env):
