@@ -440,7 +440,7 @@ async def test_inbound_does_not_require_bearer_token(client, env):
         payload={"user_id": "alice"},
         msg_id="no-auth-msg",
     )
-    # No headers — auth middleware must let this through.
+    # No headers — the route is public.
     r = await client.post("/federation/inbox/wh-test", content=body)
     assert r.status_code == 200
 
