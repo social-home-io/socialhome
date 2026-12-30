@@ -206,7 +206,7 @@ from .infrastructure.task_deadline_scheduler import TaskDeadlineScheduler
 from .infrastructure.task_recurrence_scheduler import TaskRecurrenceScheduler
 from .infrastructure.user_identity import ensure_user_identities
 from .infrastructure.user_status_expiry_scheduler import UserStatusExpiryScheduler
-from .login_throttle import LoginThrottle
+from .login_throttle import LoginThrottle, derive_known_device_key
 from .media.image_processor import ImageProcessor
 from .media.profile_picture import PublicPictureCache
 from .media.video_processor import VideoProcessor
@@ -4508,8 +4508,6 @@ def create_app(config: Config | None = None) -> web.Application:
     # by keys of their own.
     limiter = RateLimiter()
     app[K.rate_limiter_key] = limiter
-    # Wrong passwords / reset links only (§25.7): /api/auth/token, reset.
-    app[K.login_throttle_key] = LoginThrottle()
     app[K.db_key] = db
     app[K.instance_config_repo_key] = repos.instance_config
     app[K.event_bus_key] = bus
@@ -4813,6 +4811,11 @@ def create_app(config: Config | None = None) -> web.Application:
         # because the seed only becomes available after this bootstrap.
         media_signer = MediaUrlSigner(key=derive_signing_key(identity_seed))
         app[K.media_signer_key] = media_signer
+        # Wrong passwords / reset links only (§25.7): /api/auth/token, reset.
+        # Here for the same reason: its known-device cookies are signed.
+        app[K.login_throttle_key] = LoginThrottle(
+            known_device_key=derive_known_device_key(identity_seed)
+        )
         # WebSocket frames for ``post.created`` / ``comment.added`` etc.
         # need the same signed URL shape as the REST responses, so the
         # SPA can render `<img src={post.media_url}>` straight from the
