@@ -461,3 +461,10 @@ async def test_an_answer_is_sent_as_it_is(app_client):
         assert (got.status_code, got.text) == (status, "<p>locked</p>")
         assert got.headers["Content-Type"].startswith("text/html")
         assert got.headers["X-Locked"] == "1"
+
+
+def test_an_answer_does_not_lose_a_cookie_silently():
+    response = web.Response()
+    response.set_cookie("a", "b")
+    with pytest.raises(ValueError, match="cookies"):
+        Answer(response)

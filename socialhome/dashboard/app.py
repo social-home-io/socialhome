@@ -14,7 +14,8 @@ the two never cross: each group of routes has its own
 The server itself refuses a foreign ``Host`` (DNS rebinding,
 :func:`allowed_hosts`). Middleware order: body-size cap → same-origin check
 on ``POST`` (not for the panel API, which has no cookie authority). The
-sign-in follows, for every route not registered as public.
+sign-in follows, for every route not registered as public; with the lock
+below it is the *session guard* other modules speak of.
 
 A privacy-locked session (``SessionClaims.locked``) reaches only
 ``/lock`` and ``/unlock``. Every other non-public route has the permission
