@@ -34,8 +34,7 @@ from socialhome.global_server.app_keys import (
 )
 from socialhome.global_server.domain import ClientInstance, GlobalSpace
 from socialhome.global_server.public import SPACE_PUBLISH_MAX_BODY_BYTES
-from socialhome.hardening import SECURITY_HEADERS
-from tests.http_harness import AsyncTestClient
+from tests.http_harness import SENT_SECURITY_HEADERS, AsyncTestClient
 
 
 @pytest.fixture
@@ -1290,7 +1289,7 @@ async def test_a_refused_body_still_carries_the_security_headers(gfs_client):
     big = {"instance_id": "x", "pad": "A" * (2 * 1024 * 1024)}
     resp = await gfs_client.post("/gfs/register", json=big)
     assert resp.status_code == 413
-    for name, value in SECURITY_HEADERS.items():
+    for name, value in SENT_SECURITY_HEADERS.items():
         assert resp.headers.get(name) == value, name
 
 

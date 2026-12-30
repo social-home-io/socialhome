@@ -792,6 +792,7 @@ def test_every_http_key_reaches_the_server_config():
             http2_max_concurrent_streams=64,
             access_log=False,
             max_connections_per_client=200,
+            max_websockets=9000,
         ),
     )
     got = server.gfs_server_config(cfg)
@@ -799,6 +800,7 @@ def test_every_http_key_reaches_the_server_config():
     assert (listen.host, listen.port, listen.backlog) == ("127.0.0.2", 9100, 4096)
     assert got.limits.max_connections == 0
     assert got.limits.max_connections_per_client == 200
+    assert got.limits.max_websockets == 9000
     assert (got.execution.io_threads, got.execution.file_threads) == (2, 8)
     t = got.timeouts
     assert (t.keepalive, t.request_header, t.body_read, t.write) == (
@@ -820,7 +822,7 @@ def test_every_http_key_reaches_the_server_config():
     assert got.limits.max_body_size == DEFAULT_JSON_MAX_BYTES
     assert got.compression.enabled is False
     assert got.debug is False
-    assert dict(got.error_headers) == dict(SECURITY_HEADERS)
+    assert got.security_headers is SECURITY_HEADERS
 
 
 async def test_request_header_timeout_cuts_a_slow_client(tmp_path):

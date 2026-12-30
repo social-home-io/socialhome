@@ -21,10 +21,9 @@
 
 Both middlewares slot into the global stack via :func:`create_app`.
 
-* :func:`install_security_headers` — ``X-Frame-Options``,
-  ``nosniff``, ``Referrer-Policy`` and ``Permissions-Policy`` on every
-  response (an ``on_response_prepare`` hook, so streamed responses get
-  them too).
+* :data:`SECURITY_HEADERS` — ``X-Frame-Options``, ``nosniff``,
+  ``Referrer-Policy`` and ``Permissions-Policy`` on every response of the
+  server.
 
 A body that stops arriving needs nothing here: wirehawk answers the
 ``ReadTimeout`` a handler lets pass with 408, without a traceback in the log.
@@ -34,7 +33,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Sequence
 from urllib.parse import urlparse
 
 from wirehawk import web
@@ -324,13 +323,14 @@ def build_cors_deny_middleware(
     return middleware
 
 
-# ─── Security-headers middleware ────────────────────────────────────────
+# ─── Security headers ──────────────────────────────────────────────────
 
-#: Headers injected on every response. Browsers ignore the ones they
-#: don't understand (e.g. API-only clients), so there's no downside. The
-#: servers also get them as ``ServerConfig(error_headers=...)``: the errors
-#: a server answers itself (400 / 413 / 431 ...) skip ``on_response_prepare``.
-SECURITY_HEADERS: Mapping[str, str] = {
+#: What every response of the household app and of the GFS carries
+#: (``ServerConfig(security_headers=...)``), streamed ones and the errors the
+#: server answers itself included. A header a handler sets itself wins.
+#: ``Strict-Transport-Security`` is left to the TLS terminator (HA ingress, the
+#: operator's reverse proxy): only it knows whether HTTPS is enforced end-to-end.
+SECURITY_HEADERS = web.SecurityHeadersConfig(
     # ``SAMEORIGIN``, not ``DENY``: under ``haos`` the SPA is rendered by
     # HA's add-on ingress panel (home-assistant/frontend
     # ``src/panels/app/ha-panel-app.ts``) as ``<iframe src=
@@ -338,9 +338,8 @@ SECURITY_HEADERS: Mapping[str, str] = {
     # frontend, which ``DENY`` refuses to display at all. Supervisor and
     # Core's ingress proxies forward response headers unchanged. Other
     # origins still can't frame us (click-jacking).
-    "X-Frame-Options": "SAMEORIGIN",
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "strict-origin-when-cross-origin",
+    frame_options=web.FrameOptions.SAMEORIGIN,
+    referrer_policy=web.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN,
     # Each feature is allowed for our own origin only, so cross-origin
     # embeds can never request it. In the HA ingress frame "our origin" is
     # HA's (the frame is same-origin with its parent), and a frame with no
@@ -354,34 +353,6 @@ SECURITY_HEADERS: Mapping[str, str] = {
     #   calls (§26), voice notes, push-to-talk STT and the pairing QR
     #   scanner. ``()`` here made the browser reject every one of those
     #   with ``NotAllowedError`` before the user was even prompted.
-    "Permissions-Policy": "camera=(self), microphone=(self), geolocation=(self)",
-    "X-XSS-Protection": "0",
-}
-
-
-async def _apply_security_headers(
-    _request: web.Request, response: web.StreamResponse
-) -> None:
-    for name, value in SECURITY_HEADERS.items():
-        response.headers.setdefault(name, value)
-
-
-def install_security_headers(app: web.Application) -> None:
-    """Add the standard security headers to every HTTP response of ``app``.
-
-    These defend against click-jacking (``X-Frame-Options``),
-    MIME-sniffing (``X-Content-Type-Options``), and information
-    leakage (``Referrer-Policy``). ``Strict-Transport-Security`` is
-    intentionally omitted — the TLS terminator (HA Ingress or the
-    operator's reverse proxy) should set it since only it knows
-    whether HTTPS is enforced end-to-end.
-
-    Hooked on ``on_response_prepare``, not a middleware: a handler that
-    ``prepare()``s its own ``StreamResponse`` (``/api/media/*``, app
-    bundles) has already sent its headers when a middleware gets the
-    response back. ``setdefault`` keeps a header the handler set
-    explicitly.
-
-    The server also needs :data:`SECURITY_HEADERS` as its ``error_headers``.
-    """
-    app.on_response_prepare.append(_apply_security_headers)
+    permissions_policy="camera=(self), microphone=(self), geolocation=(self)",
+    extra={"X-XSS-Protection": "0"},
+)

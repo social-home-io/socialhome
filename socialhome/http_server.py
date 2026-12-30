@@ -16,7 +16,7 @@ wall dashboard and the GFS.
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from urllib.parse import unquote
 
 from wirehawk import web
@@ -53,7 +53,9 @@ BODY_TOTAL_TIMEOUT_S = 300.0
 def household_server_config(
     *,
     max_body_size: int,
-    error_headers: Mapping[str, str],
+    security_headers: web.SecurityHeadersConfig,
+    error_headers: Mapping[str, str] | None = None,
+    allowed_hosts: Collection[str | web.HostGroup] | None = None,
     host: str = "127.0.0.1",
     port: int = 0,
 ) -> web.ServerConfig:
@@ -76,8 +78,11 @@ def household_server_config(
     * HTTP/2 is off: the ports are plain HTTP, where no browser speaks it,
       and Home Assistant, reverse proxies and paired households use
       HTTP/1.1 — it would only add attack surface.
-    * ``error_headers``: the errors the server answers itself (400, 413,
-      431) never pass ``on_response_prepare``.
+    * ``security_headers`` go on every response. ``error_headers``: more for
+      the errors the server answers itself (400, 413, 421, 431), which never
+      pass ``on_response_prepare``.
+    * ``allowed_hosts``: a request for any other ``Host`` gets a 421 before
+      the application sees it (``None``: every host is served).
     * The access log redacts secrets (:mod:`socialhome.access_log`).
     """
     return web.ServerConfig(
@@ -95,7 +100,9 @@ def household_server_config(
         access_log=web.AccessLogConfig(
             enabled=True, formatter=redacting_access_log_formatter
         ),
-        error_headers=dict(error_headers),
+        security_headers=security_headers,
+        error_headers=dict(error_headers or {}),
+        allowed_hosts=allowed_hosts,
     )
 
 

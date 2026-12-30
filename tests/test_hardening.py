@@ -14,10 +14,10 @@ from socialhome.domain.errors import PayloadTooLargeError
 from socialhome.hardening import (
     DEFAULT_JSON_MAX_BYTES,
     DEFAULT_MEDIA_MAX_BYTES,
+    SECURITY_HEADERS,
     build_body_size_middleware,
     build_cors_deny_middleware,
     expect_upload,
-    install_security_headers,
     iter_part_chunks,
     open_multipart,
     read_body_capped,
@@ -163,7 +163,7 @@ async def test_large_upload_route_has_its_own_declared_cap():
 
 #: The household's ceiling on any body read.
 _ONE_MIB = household_server_config(
-    max_body_size=DEFAULT_JSON_MAX_BYTES, error_headers={}
+    max_body_size=DEFAULT_JSON_MAX_BYTES, security_headers=SECURITY_HEADERS
 )
 
 
@@ -576,8 +576,7 @@ async def test_permissions_policy_allows_same_origin_camera_and_microphone(
     async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
-    app = web.Application()
-    install_security_headers(app)
+    app = web.Application(config=web.ServerConfig(security_headers=SECURITY_HEADERS))
     app.router.add_route("GET", "/", echo)
     tc = await app_client(app)
     r = await tc.get("/")
@@ -601,8 +600,7 @@ async def test_security_headers_let_the_ha_ingress_panel_frame_the_spa(app_clien
     async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
-    app = web.Application()
-    install_security_headers(app)
+    app = web.Application(config=web.ServerConfig(security_headers=SECURITY_HEADERS))
     app.router.add_route("GET", "/", echo)
     tc = await app_client(app)
     r = await tc.get("/")
@@ -623,8 +621,7 @@ async def test_security_headers_reach_streamed_responses(app_client):
         await resp.write_eof()
         return resp
 
-    app = web.Application()
-    install_security_headers(app)
+    app = web.Application(config=web.ServerConfig(security_headers=SECURITY_HEADERS))
     app.router.add_route("GET", "/", stream)
     tc = await app_client(app)
     r = await tc.get("/")

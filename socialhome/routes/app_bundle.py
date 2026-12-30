@@ -261,8 +261,8 @@ class AppBundleView(BaseView):
             content_type = "application/octet-stream"
 
         # ── Response with explicit security headers ───────────────────────
-        # ``hardening.install_security_headers`` uses ``setdefault`` so
-        # any header set EXPLICITLY here on the response wins.
+        # The server adds ``hardening.SECURITY_HEADERS`` to every response;
+        # a header set EXPLICITLY here wins.
         response = web.AsyncStreamResponse(status=200)
         keep_while_paused(response)  # a sound or video of the app
         response.content_type = content_type

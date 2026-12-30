@@ -1144,6 +1144,7 @@ def test_http_defaults():
     assert h == HttpServerConfig()
     assert (h.max_connections, h.backlog) == (10_000, 1024)
     assert h.max_connections_per_client == 0  # off
+    assert h.max_websockets == 0  # off
     assert (h.io_threads, h.file_threads) == (0, 4)
     assert (h.keepalive_timeout, h.request_header_timeout) == (75.0, 30.0)
     assert (h.body_read_timeout, h.write_timeout, h.shutdown_grace) == (
@@ -1172,7 +1173,7 @@ def test_every_http_key_loads_from_toml(tmp_dir):
         "keepalive_timeout = 30\nrequest_header_timeout = 2.5\n"
         "body_read_timeout = 90\nwrite_timeout = 45.5\nshutdown_grace = 0\n"
         "http2 = false\nhttp2_max_concurrent_streams = 64\naccess_log = false\n"
-        "max_connections_per_client = 200",
+        "max_connections_per_client = 200\nmax_websockets = 9000",
     )
     h = GfsConfig.from_toml(p).http
     assert h == HttpServerConfig(
@@ -1189,6 +1190,7 @@ def test_every_http_key_loads_from_toml(tmp_dir):
         http2_max_concurrent_streams=64,
         access_log=False,
         max_connections_per_client=200,
+        max_websockets=9000,
     )
 
 
@@ -1207,6 +1209,8 @@ def test_every_http_key_loads_from_toml(tmp_dir):
         ("max_connections_per_client = false", r"max_connections_per_client must"),
         ('max_connections_per_client = "200"', r"max_connections_per_client must"),
         ("max_connections_per_client = 200.0", r"max_connections_per_client must"),
+        ("max_websockets = 63", r"\[http\] max_websockets .*or 0, off"),
+        ("max_websockets = 1000001", r"\[http\] max_websockets"),
         ("backlog = 1", r"\[http\] backlog"),
         ("backlog = 100000", r"\[http\] backlog"),
         ("io_threads = 65", r"\[http\] io_threads"),

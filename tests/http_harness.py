@@ -26,6 +26,16 @@ __all__ = [
 ]
 
 
+#: ``hardening.SECURITY_HEADERS`` as a client sees them.
+SENT_SECURITY_HEADERS = {
+    "X-Frame-Options": "SAMEORIGIN",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(self), microphone=(self), geolocation=(self)",
+    "X-XSS-Protection": "0",
+}
+
+
 def mime(response: AsyncResponse) -> str:
     """The media type of *response* (its ``Content-Type`` without parameters)."""
     return response.headers["Content-Type"].split(";")[0]

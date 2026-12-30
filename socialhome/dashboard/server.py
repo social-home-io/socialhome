@@ -42,7 +42,8 @@ class PortAdvertiser(Protocol):
 class DashboardServer:
     """Runs the dashboard app on one port at a time.
 
-    ``build_app`` is called inside the async start path, so it must do no
+    ``build_app`` gets the admin-set address, whose host name the app answers
+    to. It is called inside the async start path, so it must do no
     blocking work (no filesystem reads) — pass it a pre-built
     :class:`~socialhome.dashboard.render.DashboardRenderer`.
 
@@ -50,11 +51,19 @@ class DashboardServer:
     listener: announced on every successful bind, withdrawn on stop.
     """
 
-    __slots__ = ("_advertiser", "_build_app", "_host", "_lock", "_port", "_server")
+    __slots__ = (
+        "_address",
+        "_advertiser",
+        "_build_app",
+        "_host",
+        "_lock",
+        "_port",
+        "_server",
+    )
 
     def __init__(
         self,
-        build_app: Callable[[], web.Application],
+        build_app: Callable[[str | None], web.Application],
         host: str,
         *,
         advertiser: PortAdvertiser | None = None,
@@ -64,6 +73,7 @@ class DashboardServer:
         self._advertiser = advertiser
         self._server: web.AsyncServer | None = None
         self._port: int | None = None
+        self._address: str | None = None
         # Serialises start / stop / apply so two settings changes can't
         # interleave a bind with a cleanup.
         self._lock = asyncio.Lock()
@@ -92,29 +102,33 @@ class DashboardServer:
         """Bring the listener in line with ``settings``.
 
         A port change binds the new port first, so a failed change (port
-        taken) leaves the dashboard serving on the old one.
+        taken) leaves the dashboard serving on the old one. A new address
+        restarts it on the same port: the hosts it answers to are fixed
+        while it runs. Tablets poll and their sessions live outside of it,
+        so they only see the next poll fail.
         """
         async with self._lock:
             if not settings.enabled:
                 await self._stop_unlocked()
-            elif self._port != settings.port:
-                await self._listen_unlocked(settings.port)
+            elif (self._port, self._address) != (settings.port, settings.address):
+                await self._listen_unlocked(settings.port, settings.address)
 
-    async def _listen_unlocked(self, port: int) -> None:
+    async def _listen_unlocked(self, port: int, address: str | None = None) -> None:
         if self._port == port:
             # Same port: it can't be bound twice, so release it first.
             await self._stop_unlocked()
-        server = await self._bind(port)
+        server = await self._bind(port, address)
         old, self._server, self._port = self._server, server, port
+        self._address = address
         if old is not None:
             await old.stop()
         log.info("household dashboard listening on %s:%d", self._host, port)
         if self._advertiser is not None:
             await self._advertiser.advertise(port)
 
-    async def _bind(self, port: int) -> web.AsyncServer:
+    async def _bind(self, port: int, address: str | None) -> web.AsyncServer:
         """A server listening on ``port``; nothing changes on failure."""
-        app = self._build_app()
+        app = self._build_app(address)
         listen = web.ListenConfig(host=self._host, port=port)
         server = web.AsyncServer(app, replace(app.config, listen=(listen,)))
         try:

@@ -1,7 +1,7 @@
 """Keeps the dashboard listener in step with its settings.
 
 :class:`DashboardController` is what the admin API and app startup talk
-to: a settings change that moves the listener (``enabled`` / ``port``) is
+to: a settings change the listener follows (:data:`LISTENER_FIELDS`) is
 saved, applied and — when the listener can't follow — rolled back as one
 critical section, so concurrent admin edits can't interleave a save with
 another edit's rollback.
@@ -38,7 +38,7 @@ __all__ = [
 ]
 
 #: Settings the listener follows; edits to anything else never touch it.
-LISTENER_FIELDS = frozenset({"enabled", "port"})
+LISTENER_FIELDS = frozenset({"enabled", "port", "address"})
 
 
 class DashboardListener(Protocol):
@@ -61,11 +61,11 @@ def local_hostnames() -> frozenset[str]:
     return frozenset({name, name.split(".", 1)[0]})
 
 
-def address_hosts(settings: DashboardSettings) -> frozenset[str]:
+def address_hosts(address: str | None) -> frozenset[str]:
     """The host name of the admin-set dashboard address, if any."""
-    if not settings.address:
+    if not address:
         return frozenset()
-    host = urlsplit(settings.address).hostname
+    host = urlsplit(address).hostname
     return frozenset({host}) if host else frozenset()
 
 
@@ -103,7 +103,7 @@ class DashboardController:
         ``DASHBOARD_PORT_IN_USE``) the whole patch is rolled back to the
         stored settings from before it, and the error is re-raised; the
         listener keeps its previous state. Edits that don't touch
-        ``enabled`` / ``port`` are saved without touching the listener,
+        :data:`LISTENER_FIELDS` are saved without touching the listener,
         so they work even while its port is taken.
         """
         async with self._lock:
@@ -161,6 +161,7 @@ class DashboardController:
         can say "set the address" when the guessed URL would be refused.
         """
         extra = self._local_hostnames | frozenset(
-            normalise_host(h) for h in address_hosts(await self._settings.get())
+            normalise_host(h)
+            for h in address_hosts((await self._settings.get()).address)
         )
         return host_allowed(urlsplit(url).netloc, extra)

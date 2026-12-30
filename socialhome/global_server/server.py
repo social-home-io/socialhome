@@ -41,7 +41,6 @@ from ..db import AsyncDatabase
 from ..hardening import (
     DEFAULT_JSON_MAX_BYTES,
     SECURITY_HEADERS,
-    install_security_headers,
 )
 from ..http_client import JSON_CODEC, new_client
 from ..http_server import BODY_TOTAL_TIMEOUT_S
@@ -308,6 +307,7 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
             inline_body_limit=0,
             max_connections=http.max_connections,
             max_connections_per_client=http.max_connections_per_client,
+            max_websockets=http.max_websockets,
             exempt_clients=(*_LOOPBACK, *proxies),
         ),
         timeouts=web.ServerTimeouts(
@@ -341,7 +341,10 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
         access_log=web.AccessLogConfig(
             enabled=http.access_log, formatter=redacting_access_log_formatter
         ),
-        error_headers=SECURITY_HEADERS,
+        # On every response. No Content-Security-Policy: the public HTML pages
+        # carry the strict public-page policy (``html_page.html_response``) and
+        # the picture proxy the media one (``csp.media_response_headers``).
+        security_headers=SECURITY_HEADERS,
     )
 
 
@@ -776,13 +779,6 @@ class GfsApp:
             middlewares=middlewares,
             cross_site=cross_site_config(self.config),
         )
-        # ``nosniff``, ``X-Frame-Options: SAMEORIGIN``, ``Referrer-Policy``
-        # and ``Permissions-Policy`` on every response — the same hook as
-        # the household app. It sets no Content-Security-Policy itself:
-        # the public HTML pages carry the strict public-page policy
-        # (``html_page.html_response``) and the picture proxy the media
-        # one (``csp.media_response_headers``); ``setdefault`` keeps both.
-        install_security_headers(app)
         # The traceback of a failed request may hold a token from its path.
         logging.getLogger("wirehawk.web").addFilter(SECRETS_LOG_FILTER)
         return app

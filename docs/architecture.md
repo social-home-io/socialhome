@@ -1928,12 +1928,12 @@ script.
   proxy framed by an HA `panel_iframe`; a same-origin framer gives an
   attacker nothing, and every other origin is refused. All responses keep
   the global headers from `hardening.py` (`X-Frame-Options: SAMEORIGIN`,
-  `Permissions-Policy`, `nosniff`, `Referrer-Policy`). Those go on in an
-  `on_response_prepare` hook (`install_security_headers`), not a
-  middleware, so streamed responses that `prepare()` themselves
-  (`/api/media/*`, app bundles) carry them too; a header a handler sets
-  explicitly wins. The GFS app (`global_server/server.py`) installs the
-  same hook, so its JSON APIs, public pages and picture proxy send
+  `Permissions-Policy`, `nosniff`, `Referrer-Policy`). The
+  server adds them (`ServerConfig(security_headers=SECURITY_HEADERS)`), so
+  streamed responses (`/api/media/*`, app bundles) and the errors the
+  server answers itself carry them too; a header a handler sets
+  explicitly wins. The GFS (`global_server/server.py`) has the
+  same setting, so its JSON APIs, public pages and picture proxy send
   `nosniff` and friends too. The GFS picture proxy keeps its own
   `MEDIA_CSP`.
 - **GFS public pages have their own strict policy:** the anonymous,

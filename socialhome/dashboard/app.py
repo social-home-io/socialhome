@@ -10,8 +10,8 @@ signed session cookie (:mod:`socialhome.dashboard.auth`) — except under
 a paired panel's bearer token (:mod:`socialhome.dashboard.display_api`);
 the two never cross.
 
-Middleware order: ``Host`` allow-list (DNS rebinding) → body-size cap →
-same-origin check on ``POST`` (not for the panel API, which has no
+The server itself refuses a foreign ``Host`` (DNS rebinding,
+:func:`allowed_hosts`). Middleware order: body-size cap → same-origin check on ``POST`` (not for the panel API, which has no
 cookie authority) → the session guard.
 
 A privacy-locked session (``SessionClaims.locked``) reaches only
@@ -27,16 +27,14 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import replace
 from urllib.parse import quote, urlsplit
 
 from wirehawk import web
 
 from ..hardening import (
-    SECURITY_HEADERS,
     build_body_size_middleware,
-    install_security_headers,
 )
 from ..http_server import household_server_config
 from ..services.dashboard_display_service import DashboardDisplayService
@@ -98,23 +96,18 @@ __all__ = [
     "DEFAULT_LOCAL_HOSTNAMES",
     "MAX_BODY_BYTES",
     "PUBLIC_PATHS",
-    "ExtraHosts",
+    "allowed_hosts",
     "build_dashboard_app",
     "build_dashboard_csp",
     "host_allowed",
     "normalise_host",
 ]
 
-#: Extra host names the dashboard answers to (e.g. an admin-set address):
-#: a fixed iterable, or an async callable read per request.
-ExtraHosts = Iterable[str] | Callable[[], Awaitable[frozenset[str]]]
-
 #: Single-label names always accepted in ``Host`` (the HA OS default).
 DEFAULT_LOCAL_HOSTNAMES = frozenset({"homeassistant"})
 
 #: Home-network name suffixes always accepted in ``Host``.
 LOCAL_HOST_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa")
-_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 #: The dashboard only ever receives a login form.
 MAX_BODY_BYTES = 16 * 1024
@@ -134,37 +127,26 @@ _ASSET_PREFIXES = (_AVATAR_PREFIX, _TILES_PREFIX, _PHOTO_PREFIX)
 #: The only non-public routes a privacy-locked tablet reaches.
 _LOCK_PATHS = frozenset({"/lock", "/unlock"})
 
-_PAGE_HEADERS: dict[str, str] = {
-    "X-Frame-Options": "DENY",
+_DEFAULT_CSP = build_dashboard_csp()
+
+#: On every response, the errors the server answers itself included. A page
+#: that needs another CSP sets its own.
+_SECURITY_HEADERS = web.SecurityHeadersConfig(
+    frame_options=web.FrameOptions.DENY,
     # Not ``no-referrer``: under it browsers send ``Origin: null`` on our
     # own form POSTs, which the same-origin check must refuse. Nothing
     # leaves the origin either way — the dashboard links nowhere else.
-    "Referrer-Policy": "same-origin",
+    referrer_policy=web.ReferrerPolicy.SAME_ORIGIN,
     # Wake lock keeps the wall tablet's screen on (dashboard.js).
-    "Permissions-Policy": (
+    permissions_policy=(
         "camera=(), microphone=(), geolocation=(), screen-wake-lock=(self)"
     ),
-}
+    content_security_policy=_DEFAULT_CSP,
+    extra={"X-XSS-Protection": "0"},
+)
 
 
-_DEFAULT_CSP = build_dashboard_csp()
-
-#: On the errors the server answers itself, which never reach
-#: :func:`_dashboard_headers`: what that hook gives any other error.
-_ERROR_HEADERS: dict[str, str] = {
-    **SECURITY_HEADERS,
-    **_PAGE_HEADERS,
-    "Content-Security-Policy": _DEFAULT_CSP,
-    "Cache-Control": "no-store",
-}
-
-
-async def _dashboard_headers(
-    request: web.Request, response: web.StreamResponse
-) -> None:
-    for name, value in _PAGE_HEADERS.items():
-        response.headers[name] = value
-    response.headers.setdefault("Content-Security-Policy", _DEFAULT_CSP)
+async def _no_store(request: web.Request, response: web.StreamResponse) -> None:
     if request.path.startswith(_STATIC_PREFIX):
         return
     if (
@@ -186,7 +168,8 @@ def normalise_host(name: str) -> str:
 
 
 def host_allowed(host: str, extra: frozenset[str]) -> bool:
-    """May the dashboard answer a request whose ``Host`` is ``host``?
+    """Will the dashboard answer a request whose ``Host`` is ``host``? The
+    server decides (:func:`allowed_hosts`); this tells the admin beforehand.
 
     The port is ignored. Accepted: IP literals (IPv6 bracketed),
     ``localhost``, home-network suffixes (:data:`LOCAL_HOST_SUFFIXES`) and
@@ -198,7 +181,7 @@ def host_allowed(host: str, extra: frozenset[str]) -> bool:
     with the victim browser's cookie.
     """
     text = host.strip().lower()
-    if text.startswith("["):
+    if text.startswith("[") and "%" not in text:  # browsers send no zone
         end = text.find("]")
         rest = text[end + 1 :]
         if end == -1 or (rest and re.fullmatch(r":\d{1,5}", rest) is None):
@@ -224,33 +207,31 @@ def host_allowed(host: str, extra: frozenset[str]) -> bool:
         pass
     else:
         return True
-    labels = name.split(".")
-    if not all(_LABEL.fullmatch(label) for label in labels):
-        return False
-    return len(labels) > 1 and name.endswith(LOCAL_HOST_SUFFIXES)
+    return name.endswith(LOCAL_HOST_SUFFIXES)
 
 
-def _build_host_middleware(extra_hosts: ExtraHosts, local_hostnames: Iterable[str]):
-    local = frozenset(normalise_host(h) for h in local_hostnames)
-    if callable(extra_hosts):
-        dynamic = extra_hosts
+def allowed_hosts(names: Iterable[str]) -> tuple[str | web.HostGroup, ...]:
+    """``ServerConfig(allowed_hosts=...)`` of the dashboard: what
+    :func:`host_allowed` accepts with ``names`` as its ``extra``.
 
-        async def allowed_extra() -> frozenset[str]:
-            return local | frozenset(normalise_host(h) for h in await dynamic())
-
-    else:
-        fixed = local | frozenset(normalise_host(h) for h in extra_hosts)
-
-        async def allowed_extra() -> frozenset[str]:
-            return fixed
-
-    async def middleware(request: web.AsyncRequest, handler) -> web.StreamResponse:
-        if not host_allowed(request.host, await allowed_extra()):
-            log.info("household dashboard: refused request for a foreign Host")
-            return web.Response(status=421, text="Misdirected Request")
-        return await handler(request)
-
-    return middleware
+    A name no browser could send (a machine called ``my box``) is left out, so
+    it can't keep the dashboard from starting.
+    """
+    usable = []
+    for name in sorted({normalise_host(n) for n in names}):
+        try:
+            web.ServerConfig(allowed_hosts=[name])
+        except ValueError:
+            log.warning("household dashboard: %r is not a usable host name", name)
+        else:
+            usable.append(name)
+    return (
+        web.HostGroup.IP_ADDRESSES,
+        "localhost",
+        *sorted(DEFAULT_LOCAL_HOSTNAMES),
+        *(f"*{suffix}" for suffix in LOCAL_HOST_SUFFIXES),
+        *usable,
+    )
 
 
 def _is_public(path: str) -> bool:
@@ -392,15 +373,13 @@ def build_dashboard_app(
     snapshots: DashboardSnapshots,
     tiles: DashboardTiles | None = None,
     photos: DashboardPhotos | None = None,
-    extra_hosts: ExtraHosts = (),
-    local_hostnames: frozenset[str] = frozenset(),
+    hosts: Iterable[str] = (),
 ) -> web.Application:
     """A fresh dashboard application (one per :meth:`DashboardServer.start`).
 
-    ``local_hostnames`` are this machine's own names (the caller resolves
-    them once, e.g. from :func:`socket.gethostname`); with ``homeassistant``
-    and ``extra_hosts`` they are the only single-label ``Host`` values the
-    dashboard answers.
+    ``hosts`` are the names it answers to besides the home-network ones
+    (:func:`allowed_hosts`): this machine's own and that of the admin-set
+    address.
 
     Its ``config`` holds the server settings but the address, which
     :class:`~.server.DashboardServer` decides.
@@ -412,10 +391,11 @@ def build_dashboard_app(
     app = web.Application(
         config=household_server_config(
             max_body_size=MAX_BODY_BYTES,
-            error_headers=_ERROR_HEADERS,
+            security_headers=_SECURITY_HEADERS,
+            error_headers={"Cache-Control": "no-store"},
+            allowed_hosts=allowed_hosts(hosts),
         ),
         middlewares=[
-            _build_host_middleware(extra_hosts, local_hostnames),
             build_body_size_middleware(
                 json_max_bytes=MAX_BODY_BYTES, media_max_bytes=MAX_BODY_BYTES
             ),
@@ -444,9 +424,7 @@ def build_dashboard_app(
     if photos is not None:
         app[PHOTOS_KEY] = photos
         app[PHOTO_PICTURES_KEY] = PhotoPictures()
-    install_security_headers(app)
-    # After the shared hook (which only ``setdefault``s), so these win.
-    app.on_response_prepare.append(_dashboard_headers)
+    app.on_response_prepare.append(_no_store)
     register_routes(app)
     register_display_routes(app)
     return app
