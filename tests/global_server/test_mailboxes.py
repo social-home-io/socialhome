@@ -195,6 +195,17 @@ async def _claim(gfs, box: Box, **kw):
     return ws
 
 
+async def _registered(app, box: Box):
+    """The server's side of *box*'s claimed socket. "claimed" is sent just
+    before the socket is registered, so the client may be here first."""
+    sockets = app[gfs_mailbox_ws_registry_key]._by_instance
+    for _ in range(500):
+        if box.id in sockets:
+            return sockets[box.id]
+        await asyncio.sleep(0.01)
+    raise AssertionError("the claimed socket was never registered")
+
+
 async def _settle(app) -> None:
     relay = app[gfs_envelope_relay_key]
     for _ in range(500):
@@ -393,7 +404,7 @@ async def test_a_failed_push_closes_the_socket_and_arrives_after_reclaim(
     await _register(gfs, box)
     ws = await _claim(gfs, box)
     assert (await ws.receive_json(timeout=2))["type"] == "mailbox_claimed"
-    server_ws = gfs._app[gfs_mailbox_ws_registry_key]._by_instance[box.id]
+    server_ws = await _registered(gfs._app, box)
 
     _fail_sends_to(monkeypatch, server_ws)
     if media:
