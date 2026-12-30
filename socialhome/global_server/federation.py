@@ -1138,7 +1138,7 @@ class GfsFederationService:
         trust model as publish_space — a peer can't rename another
         household). Rejects unknown instances, bad signatures, and stale
         timestamps (replay guard)."""
-        await self._verify_signed_request(
+        inst = await self._verify_signed_request(
             instance_id,
             {
                 "instance_id": instance_id,
@@ -1152,5 +1152,7 @@ class GfsFederationService:
         if not cleaned or len(cleaned) > MAX_DISPLAY_NAME_CHARS:
             raise ValueError("display_name must be 1-80 chars")
 
+        if cleaned == inst.display_name:
+            return  # Households send their name on every reconnect.
         await self._repo.set_instance_display_name(instance_id, cleaned)
         log.info("GFS: instance %s renamed to %r", instance_id, cleaned)

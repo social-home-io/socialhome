@@ -7,6 +7,7 @@ import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -431,6 +432,33 @@ async def test_update_instance_renames_with_valid_signature(svc):
     inst = await svc._repo.get_instance("inst-rename")
     assert inst is not None
     assert inst.display_name == "New Home"
+
+
+async def test_update_instance_logs_only_a_real_rename(svc, caplog):
+    """A household sends its name on every reconnect; an unchanged one is
+    neither written nor logged as a rename."""
+    caplog.set_level(logging.INFO, logger="socialhome.global_server.federation")
+    seed, pk = _make_keypair()
+    await svc.register_instance("inst-same", pk.hex(), display_name="Home")
+
+    async def send(name: str) -> None:
+        ts = _now_iso()
+        payload = {"instance_id": "inst-same", "display_name": name, "ts": ts}
+        await svc.update_instance("inst-same", name, ts, _sign(seed, payload))
+
+    with patch.object(
+        SqliteGfsFederationRepo,
+        "set_instance_display_name",
+        autospec=True,
+        side_effect=SqliteGfsFederationRepo.set_instance_display_name,
+    ) as write:
+        await send(" Home ")
+        assert "renamed" not in caplog.text
+        write.assert_not_awaited()
+
+        await send("Villa")
+        assert "inst-same renamed to 'Villa'" in caplog.text
+        write.assert_awaited_once_with(svc._repo, "inst-same", "Villa")
 
 
 async def test_update_instance_unknown_raises_permission_error(svc):
