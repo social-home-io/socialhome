@@ -371,57 +371,57 @@ async def test_redirects_are_not_cacheable(client):
 # ─── Host allow-list (DNS rebinding) ─────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "host",
-    [
-        "127.0.0.1",
-        "192.168.1.20:8100",
-        "[::1]:8100",
-        "[fe80::1]",
-        "localhost",
-        "localhost:8100",
-        "homeassistant",
-        "homeassistant:8100",
-        "HomeAssistant.Local",
-        "homeassistant.local:8100",
-        "tablet.lan",
-        "nas.home",
-        "box.internal",
-        "house.home.arpa",
-        "house.home.arpa.",
-    ],
-)
+ALLOWED_HOSTS = [
+    "127.0.0.1",
+    "192.168.1.20:8100",
+    "[::1]:8100",
+    "[fe80::1]",
+    "localhost",
+    "localhost:8100",
+    "homeassistant",
+    "homeassistant:8100",
+    "HomeAssistant.Local",
+    "homeassistant.local:8100",
+    "tablet.lan",
+    "nas.home",
+    "box.internal",
+    "house.home.arpa",
+    "house.home.arpa.",
+    "my_nas.local",
+]
+
+
+@pytest.mark.parametrize("host", ALLOWED_HOSTS)
 def test_host_allowed(host):
     assert host_allowed(host, frozenset()) is True
 
 
-@pytest.mark.parametrize(
-    "host",
-    [
-        "",
-        "evil.com",
-        "evil.com:8100",
-        "local.evil.com",
-        "evilhome.arpa",
-        "evil.local.com",
-        "[::1",
-        "[nonsense]",
-        "[::1]x",
-        "[::1]:port",
-        "host:port",
-        "a:b:c",
-        "bad_label.local",
-        "-bad.local",
-        ":8100",
-        "evil.com.",
-        # Arbitrary single-label names are no longer accepted …
-        "intranet",
-        "router:8100",
-        # … which also refuses the decimal / hex single-label IPv4 forms.
-        "2130706433",
-        "0x7f000001",
-    ],
-)
+REFUSED_HOSTS = [
+    "",
+    "evil.com",
+    "evil.com:8100",
+    "local.evil.com",
+    "evilhome.arpa",
+    "evil.local.com",
+    "[::1",
+    "[nonsense]",
+    "[::1]x",
+    "[::1]:port",
+    "[fe80::1%eth0]",
+    "host:port",
+    "a:b:c",
+    ":8100",
+    "evil.com.",
+    # Arbitrary single-label names are no longer accepted …
+    "intranet",
+    "router:8100",
+    # … which also refuses the decimal / hex single-label IPv4 forms.
+    "2130706433",
+    "0x7f000001",
+]
+
+
+@pytest.mark.parametrize("host", REFUSED_HOSTS)
 def test_host_refused(host):
     assert host_allowed(host, frozenset()) is False
 
@@ -466,27 +466,6 @@ async def test_local_hosts_are_served(client, host):
     assert resp.status_code == 200
 
 
-async def test_local_hostnames_param(app_client, settings_service, auth):
-    app = build_dashboard_app(
-        settings_service=settings_service,
-        auth=auth,
-        displays=DashboardDisplayService(settings_service, auth),
-        renderer=RENDERER,
-        household_name=_name,
-        household_tz=_tz,
-        household_theme=default_theme,
-        snapshots=FakeDashboardService(),
-        local_hostnames=frozenset({"Kitchen-Pi"}),
-    )
-    client = await app_client(app, cookie_jar=False)
-    ok = await client.get("/healthz", headers={"Host": "kitchen-pi:8100"})
-    assert ok.status_code == 200
-    ha = await client.get("/healthz", headers={"Host": "homeassistant:8100"})
-    assert ha.status_code == 200
-    bad = await client.get("/healthz", headers={"Host": "intranet"})
-    assert bad.status_code == 421
-
-
 async def test_static_head(client):
     resp = await client.head("/static/dashboard.css")
     assert resp.status_code == 200
@@ -496,11 +475,7 @@ async def test_static_head(client):
     assert (await client.head("/static/nope.css")).status_code == 404
 
 
-@pytest.mark.parametrize("kind", ["iterable", "callable"])
-async def test_extra_hosts(app_client, settings_service, auth, kind):
-    async def extra() -> frozenset[str]:
-        return frozenset({"Dash.Example.com"})
-
+def _hosts_client(app_client, settings_service, auth, *hosts: str):
     app = build_dashboard_app(
         settings_service=settings_service,
         auth=auth,
@@ -510,10 +485,40 @@ async def test_extra_hosts(app_client, settings_service, auth, kind):
         household_tz=_tz,
         household_theme=default_theme,
         snapshots=FakeDashboardService(),
-        extra_hosts=extra if kind == "callable" else ["dash.example.com."],
+        hosts=hosts,
     )
-    client = await app_client(app, cookie_jar=False)
-    ok = await client.get("/healthz", headers={"Host": "dash.example.com:8100"})
+    return app_client(app, cookie_jar=False)
+
+
+async def test_named_hosts(app_client, settings_service, auth):
+    client = await _hosts_client(
+        app_client, settings_service, auth, "Kitchen-Pi", "Dash.Example.com."
+    )
+    for host in ("kitchen-pi:8100", "homeassistant:8100", "dash.example.com:8100"):
+        ok = await client.get("/healthz", headers={"Host": host})
+        assert ok.status_code == 200, host
+    for host in ("intranet", "other.example.com"):
+        bad = await client.get("/healthz", headers={"Host": host})
+        assert bad.status_code == 421, host
+
+
+async def test_an_unusable_machine_name_does_not_stop_the_dashboard(
+    app_client, settings_service, auth, caplog
+):
+    """``socket.gethostname()`` may be anything; no browser sends such a host."""
+    client = await _hosts_client(app_client, settings_service, auth, "my box", "ok-box")
+    assert "'my box' is not a usable host name" in caplog.text
+    ok = await client.get("/healthz", headers={"Host": "ok-box"})
     assert ok.status_code == 200
-    bad = await client.get("/healthz", headers={"Host": "other.example.com"})
-    assert bad.status_code == 421
+
+
+@pytest.mark.parametrize("host", [*ALLOWED_HOSTS, *REFUSED_HOSTS])
+async def test_the_admin_page_predicts_what_the_server_does(client, host):
+    """:func:`host_allowed` (``url_host_allowed`` in the API) and the server's
+    own check agree."""
+    answer = await raw_exchange(
+        client,
+        f"GET /healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode(),
+    )
+    status = int(answer.split(b" ", 2)[1])
+    assert status in ((200,) if host_allowed(host, frozenset()) else (400, 421))

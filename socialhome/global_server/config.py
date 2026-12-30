@@ -450,6 +450,11 @@ class HttpServerConfig:
       (one IPv4 address, one IPv6 /64) may hold; one more is closed. ``0``
       = off. Loopback and ``[server] trusted_proxies`` have no such limit: every
       visitor arrives from the proxy's address.
+    * ``max_websockets`` — open WebSockets of all clients together (each
+      household's ``/gfs/ws`` and mailbox sockets, cluster peers); one more gets
+      a 503 before its credentials are checked. ``0`` = off. Set below
+      ``max_connections``, it keeps connections free for the public pages, the
+      admin page and plain requests.
     * ``backlog`` — the listen queue of connections not yet accepted.
     * ``io_threads`` — native I/O threads (``0`` = automatic, up to 4);
       ``file_threads`` — threads sending static files.
@@ -478,6 +483,7 @@ class HttpServerConfig:
 
     max_connections: int = 10_000
     max_connections_per_client: int = 0
+    max_websockets: int = 0
     backlog: int = 1024
     io_threads: int = 0
     file_threads: int = 4
@@ -533,6 +539,7 @@ class HttpServerConfig:
 _HTTP_INT_BOUNDS: dict[str, tuple[int, int]] = {
     "max_connections": (64, 1_000_000),
     "max_connections_per_client": (16, 1_000_000),
+    "max_websockets": (64, 1_000_000),
     "backlog": (16, 65_535),
     "io_threads": (0, 64),
     "file_threads": (1, 64),
@@ -544,6 +551,7 @@ _HTTP_INT_BOUNDS: dict[str, tuple[int, int]] = {
 _HTTP_ZERO: dict[str, str] = {
     "max_connections": "unlimited",
     "max_connections_per_client": "off",
+    "max_websockets": "off",
 }
 
 #: ``[http]`` timeouts in seconds and their inclusive bounds. Only
@@ -1750,6 +1758,7 @@ server_max_bytes      = 8589934592    # 8 GiB
 # "HTTP server settings".
 # max_connections = 10000          # open connections, 0 = unlimited (64 – 1000000); raise the fd limit too
 # max_connections_per_client = 0   # per client address (IPv6: per /64), 0 = off (16 – 1000000); e.g. 200 without a proxy in front; loopback and trusted_proxies are exempt
+# max_websockets = 0               # open WebSockets of all clients together, 0 = off (64 – 1000000); set it below max_connections to keep room for pages and requests
 # backlog = 1024                   # listen queue (16 – 65535)
 # io_threads = 0                   # native I/O threads, 0 = automatic (0 – 64)
 # file_threads = 4                 # threads sending static files (1 – 64)

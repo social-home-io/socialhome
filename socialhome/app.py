@@ -147,7 +147,6 @@ from .hardening import (
     SECURITY_HEADERS,
     build_body_size_middleware,
     build_cors_deny_middleware,
-    install_security_headers,
 )
 from .http_client import new_client, read_capped, total_timeout
 from .http_server import household_server_config
@@ -3336,10 +3335,7 @@ def _build_household_dashboard(
     async def household_tz() -> str:
         return (await preferences_service.get_household()).tz
 
-    async def extra_hosts() -> frozenset[str]:
-        return address_hosts(await settings.get())
-
-    def build_app() -> web.Application:
+    def build_app(address: str | None) -> web.Application:
         return build_dashboard_app(
             settings_service=settings,
             auth=auth,
@@ -3351,8 +3347,7 @@ def _build_household_dashboard(
             snapshots=snapshots,
             tiles=map_tile_service,
             photos=photos,
-            extra_hosts=extra_hosts,
-            local_hostnames=own_names,
+            hosts=own_names | address_hosts(address),
         )
 
     # Wall panels find the dashboard over mDNS — only where an announcement
@@ -4678,7 +4673,7 @@ def create_app(config: Config | None = None) -> web.Application:
             host=config.listen_host,
             port=config.listen_port,
             max_body_size=DEFAULT_JSON_MAX_BYTES,
-            error_headers=SECURITY_HEADERS,
+            security_headers=SECURITY_HEADERS,
         ),
         middlewares=[
             body_size_middleware,
@@ -4690,9 +4685,6 @@ def create_app(config: Config | None = None) -> web.Application:
             space_seat_gate_middleware,
         ],
     )
-    # Security headers go on at prepare time, so streamed responses
-    # (``/api/media/*``) and early rejects carry them too.
-    install_security_headers(app)
 
     # ── Federation infrastructure (KEK + federation + outbox processor) ──
     # The KEK protects the Ed25519 identity seed at rest; the seed is needed

@@ -404,6 +404,7 @@ environment variables.
 [http]
 max_connections = 10000         # open connections; 0 = unlimited
 max_connections_per_client = 0  # open connections per client address; 0 = off
+max_websockets = 0              # open WebSockets of all clients together; 0 = off
 backlog = 1024                  # listen queue
 io_threads = 0                  # native I/O threads; 0 = automatic (up to 4)
 file_threads = 4                # threads sending static files
@@ -426,6 +427,7 @@ integer or float.
 |---|---|---|
 | `max_connections` | 0, or 64 – 1 000 000 | Every connected household holds a WebSocket open, so this caps households as well as visitors. Below 64 a handful of households, the admin page and cluster peers fill it; above a million is past Linux's default per-process file limit (`nr_open`). Past the cap a new connection is closed as soon as it is accepted. |
 | `max_connections_per_client` | 0, or 16 – 1 000 000 | Off by default; see [below](#connections-per-client). Below 16, one browser and one household at the same address could already fill it. |
+| `max_websockets` | 0, or 64 – 1 000 000 | Off by default. Households hold their WebSockets open all day, so they can use up `max_connections` and leave none for the public pages and the admin page. Set it about 10 % below `max_connections` to keep some free. One more gets a 503 with `Retry-After` before its credentials are checked, and the household tries again later. With several cluster nodes each one counts for itself. |
 | `backlog` | 16 – 65 535 | The kernel also caps it at `net.core.somaxconn`; 65 535 is that setting's historical ceiling. |
 | `io_threads` | 0 – 64 | 0 picks min(4, CPUs). More threads than cores only adds switching. |
 | `file_threads` | 1 – 64 | Static files (admin UI, public page assets) are small; wirehawk needs at least one. |

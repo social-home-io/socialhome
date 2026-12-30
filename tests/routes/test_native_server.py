@@ -16,11 +16,10 @@ from wirehawk.client import AsyncClient
 from wirehawk.exceptions import ConnectionClosedError, ReadTimeout
 
 from socialhome.app_keys import shopping_service_key, ws_manager_key
-from socialhome.hardening import SECURITY_HEADERS
 from socialhome.http_server import household_server_config
 from socialhome.routes import spa as spa_module
 from socialhome.routes.users import MeView
-from tests.http_harness import mime, raw_exchange
+from tests.http_harness import SENT_SECURITY_HEADERS, mime, raw_exchange
 
 from .conftest import _auth
 
@@ -134,7 +133,7 @@ async def test_a_chunked_oversize_json_body_is_413(client):
     )
     assert r.status_code == 413
     assert r.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
-    for name, value in SECURITY_HEADERS.items():
+    for name, value in SENT_SECURITY_HEADERS.items():
         assert r.headers[name] == value
 
 
@@ -359,7 +358,7 @@ async def test_a_malformed_request_gets_the_security_headers(client):
         client, b"GET / HTTP/1.1\r\nHost: h\r\nbroken\r\n\r\n", wait=1.0
     )
     assert got.startswith(b"HTTP/1.1 400 ")
-    for name, value in SECURITY_HEADERS.items():
+    for name, value in SENT_SECURITY_HEADERS.items():
         assert f"{name}: {value}".lower().encode() in got.lower()
 
 

@@ -1928,12 +1928,12 @@ script.
   proxy framed by an HA `panel_iframe`; a same-origin framer gives an
   attacker nothing, and every other origin is refused. All responses keep
   the global headers from `hardening.py` (`X-Frame-Options: SAMEORIGIN`,
-  `Permissions-Policy`, `nosniff`, `Referrer-Policy`). Those go on in an
-  `on_response_prepare` hook (`install_security_headers`), not a
-  middleware, so streamed responses that `prepare()` themselves
-  (`/api/media/*`, app bundles) carry them too; a header a handler sets
-  explicitly wins. The GFS app (`global_server/server.py`) installs the
-  same hook, so its JSON APIs, public pages and picture proxy send
+  `Permissions-Policy`, `nosniff`, `Referrer-Policy`). The
+  server adds them (`ServerConfig(security_headers=SECURITY_HEADERS)`), so
+  streamed responses (`/api/media/*`, app bundles) and the errors the
+  server answers itself carry them too; a header a handler sets
+  explicitly wins. The GFS (`global_server/server.py`) has the
+  same setting, so its JSON APIs, public pages and picture proxy send
   `nosniff` and friends too. The GFS picture proxy keeps its own
   `MEDIA_CSP`.
 - **GFS public pages have their own strict policy:** the anonymous,
@@ -2342,8 +2342,8 @@ drives it) and is then served by a **separate web application on its own port**
     for a lock-race and five more PIN guesses per restart; the durable
     revocation is the session epoch — "Sign out all tablets" or a new
     password.
-- **Host allow-list (DNS rebinding).** The first middleware answers 421 to
-  any `Host` that is not an IP literal, `localhost`, `homeassistant`, the
+- **Host allow-list (DNS rebinding).** The server (`allowed_hosts`) answers
+  421 before the app sees the request to any `Host` that is not an IP literal, `localhost`, `homeassistant`, the
   machine's own host names, a home-network suffix (`.local`, `.lan`,
   `.home`, `.internal`, `.home.arpa`) or the host of the admin-set
   dashboard address — so a public name rebound to the tablet's LAN address

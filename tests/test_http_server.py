@@ -27,13 +27,13 @@ from socialhome.http_server import (
 )
 from tests.http_harness import raw_exchange
 
-_ERROR_HEADERS = {"X-Frame-Options": "SAMEORIGIN", "X-Content-Type-Options": "nosniff"}
+_SECURITY_HEADERS = web.SecurityHeadersConfig(frame_options=web.FrameOptions.SAMEORIGIN)
 
 
 def _app(*middlewares, max_body_size: int = 4096) -> web.Application:
     return web.Application(
         config=household_server_config(
-            max_body_size=max_body_size, error_headers=_ERROR_HEADERS
+            max_body_size=max_body_size, security_headers=_SECURITY_HEADERS
         ),
         middlewares=middlewares,
     )
@@ -43,7 +43,9 @@ def _app(*middlewares, max_body_size: int = 4096) -> web.Application:
 
 
 def test_the_config():
-    config = household_server_config(max_body_size=1024, error_headers=_ERROR_HEADERS)
+    config = household_server_config(
+        max_body_size=1024, security_headers=_SECURITY_HEADERS
+    )
     assert config.limits.max_body_size == 1024
     assert config.limits.inline_body_limit == 0
     assert config.limits.max_header_size == MAX_HEADER_BYTES == 65536
@@ -61,7 +63,7 @@ async def test_a_host_that_covers_ipv4_serves_it(host):
     if host == "::" and not socket.has_dualstack_ipv6():
         pytest.skip("no IPv6 here")
     config = household_server_config(
-        max_body_size=1024, error_headers=_ERROR_HEADERS, host=host
+        max_body_size=1024, security_headers=_SECURITY_HEADERS, host=host
     )
     server = web.AsyncServer(web.Application(), config)
     await server.start()
@@ -75,7 +77,7 @@ async def test_a_host_that_covers_ipv4_serves_it(host):
 
 async def test_a_host_name_nobody_knows_fails_the_start():
     config = household_server_config(
-        max_body_size=1024, error_headers=_ERROR_HEADERS, host="nowhere.invalid"
+        max_body_size=1024, security_headers=_SECURITY_HEADERS, host="nowhere.invalid"
     )
     with pytest.raises(BindError, match="nowhere.invalid"):
         await web.AsyncServer(web.Application(), config).start()
