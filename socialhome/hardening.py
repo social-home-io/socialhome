@@ -23,7 +23,7 @@ Both middlewares slot into the global stack via :func:`create_app`.
 
 * :data:`SECURITY_HEADERS` — ``X-Frame-Options``, ``nosniff``,
   ``Referrer-Policy`` and ``Permissions-Policy`` on every response of the
-  server.
+  server; :data:`GFS_SECURITY_HEADERS` is the GFS's variant.
 
 A body that stops arriving needs nothing here: wirehawk answers the
 ``ReadTimeout`` a handler lets pass with 408, without a traceback in the log.
@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import AsyncIterator, Iterable, Sequence
+from dataclasses import replace
 from urllib.parse import urlparse
 
 from wirehawk import web
@@ -332,7 +333,7 @@ def build_cors_deny_middleware(
 
 # ─── Security headers ──────────────────────────────────────────────────
 
-#: What every response of the household app and of the GFS carries
+#: What every response of the household app carries
 #: (``ServerConfig(security_headers=...)``), streamed ones and the errors the
 #: server answers itself included. A header a handler sets itself wins.
 #: ``Strict-Transport-Security`` is left to the TLS terminator (HA ingress, the
@@ -362,4 +363,11 @@ SECURITY_HEADERS = web.SecurityHeadersConfig(
     #   with ``NotAllowedError`` before the user was even prompted.
     permissions_policy="camera=(self), microphone=(self), geolocation=(self)",
     extra={"X-XSS-Protection": "0"},
+)
+
+#: The same for the GFS, whose public and admin pages use no camera,
+#: microphone or location: calls and location sharing run in the household app.
+GFS_SECURITY_HEADERS = replace(
+    SECURITY_HEADERS,
+    permissions_policy="camera=(), microphone=(), geolocation=()",
 )

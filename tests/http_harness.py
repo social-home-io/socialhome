@@ -35,6 +35,11 @@ SENT_SECURITY_HEADERS = {
     "X-XSS-Protection": "0",
 }
 
+#: ``hardening.GFS_SECURITY_HEADERS`` as a client sees them.
+SENT_GFS_SECURITY_HEADERS = SENT_SECURITY_HEADERS | {
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
 
 def mime(response: AsyncResponse) -> str:
     """The media type of *response* (its ``Content-Type`` without parameters)."""

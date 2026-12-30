@@ -35,7 +35,7 @@ from socialhome.global_server.app_keys import (
 )
 from socialhome.global_server.config import GfsConfig, HttpServerConfig
 from socialhome.global_server.domain import ClientInstance
-from socialhome.hardening import DEFAULT_JSON_MAX_BYTES, SECURITY_HEADERS
+from socialhome.hardening import DEFAULT_JSON_MAX_BYTES, GFS_SECURITY_HEADERS
 from socialhome.moment_public_media import MAX_BLOB_BYTES
 from tests.http_harness import AsyncTestClient
 
@@ -822,7 +822,7 @@ def test_every_http_key_reaches_the_server_config():
     assert got.limits.max_body_size == DEFAULT_JSON_MAX_BYTES
     assert got.compression.enabled is False
     assert got.debug is False
-    assert got.security_headers is SECURITY_HEADERS
+    assert got.security_headers is GFS_SECURITY_HEADERS
 
 
 async def test_request_header_timeout_cuts_a_slow_client(tmp_path):
@@ -990,7 +990,9 @@ async def test_gfs_responses_carry_security_headers(gfs_client, path):
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert r.headers["X-Frame-Options"] == "SAMEORIGIN"
     assert r.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
-    assert "Permissions-Policy" in r.headers
+    # The household app needs these for calls and location sharing; no GFS
+    # page does, so a visitor's browser must not list them for this site.
+    assert r.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"
 
 
 async def test_gfs_public_page_carries_the_public_page_csp(gfs_client):

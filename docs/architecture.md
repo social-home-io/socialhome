@@ -1934,8 +1934,9 @@ script.
   server answers itself carry them too; a header a handler sets
   explicitly wins. The GFS (`global_server/server.py`) has the
   same setting, so its JSON APIs, public pages and picture proxy send
-  `nosniff` and friends too. The GFS picture proxy keeps its own
-  `MEDIA_CSP`.
+  `nosniff` and friends too, but with camera, microphone and location
+  switched off (`GFS_SECURITY_HEADERS`): only the household app uses them.
+  The GFS picture proxy keeps its own `MEDIA_CSP`.
 - **GFS public pages have their own strict policy:** the anonymous,
   server-rendered pages — landing `/`, `/spaces/{id}`, `/join/{token}`
   (live and dead), the highlight viewer `/highlight/…` (one shell for every
