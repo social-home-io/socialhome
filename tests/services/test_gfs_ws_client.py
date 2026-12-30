@@ -236,7 +236,8 @@ async def test_client_sends_signed_hello(fake_gfs, http_session):
     await client.start()
     try:
         for _ in range(100):
-            if client.connected:
+            # Connected is "hello sent"; the server may read it later.
+            if client.connected and fake_gfs.hellos:
                 break
             await asyncio.sleep(0.02)
         assert client.connected
