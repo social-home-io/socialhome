@@ -1079,6 +1079,13 @@ class AppDrawService:
         await self._groups.send_to(table, to_instance, payload)
 
     async def _local(self, session_id: str, payload: dict) -> None:
+        """One of this household's own steps, after those sent before it: a
+        ``start`` that overtakes the ``reveals`` it follows is dropped, and
+        nothing sends it again."""
+        async with self._lock(f"own:{session_id}"):
+            await self._run_own(session_id, payload)
+
+    async def _run_own(self, session_id: str, payload: dict) -> None:
         table = await self._repo.get(session_id)
         if table is None:
             return
