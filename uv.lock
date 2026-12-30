@@ -22,20 +22,20 @@ wheels = [
 
 [[package]]
 name = "aiolibdatachannel"
-version = "2026.12.20"
+version = "2026.12.24"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3c/e6/88d5ec66ee2ae96ac51deec15ee3592e47e70118c71c9d40f9327d663ce9/aiolibdatachannel-2026.12.20.tar.gz", hash = "sha256:da5b3211dbb98cb96da59013b04b35d573f260d7b50f5e420f46e2780b7f5d39", size = 11763310, upload-time = "2026-12-20T15:23:26.439Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e5/34/dc1eb19cd3918a32fd22391e5066758f66f37ebe6c06282b788d30a27c01/aiolibdatachannel-2026.12.24.tar.gz", hash = "sha256:7cb809d0b2820b5fd66793dedc2dfdf790df84810b5ef10459bc827dc8995409", size = 11763399, upload-time = "2026-12-24T09:14:51.246Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a1/a3/b05ef09d7f0475cda7e4ea4e9b2469eb27a30382e65a0169d7129c8676fd/aiolibdatachannel-2026.12.20-cp314-cp314-macosx_26_0_arm64.whl", hash = "sha256:952b9e0209c963df1e21cb22ab9b04d66dedd8fcaf2cc73d997af019a2e8c13b", size = 4487977, upload-time = "2026-12-20T15:23:10.234Z" },
-    { url = "https://files.pythonhosted.org/packages/b3/59/dc74f0035ee54423cd700052bccdba0585a3e645f004cd80fc538c55495d/aiolibdatachannel-2026.12.20-cp314-cp314-manylinux_2_34_aarch64.whl", hash = "sha256:8c558b415715d25e2dbc4ddadf6b406963a4e3ad1a488aed1b425d3b98d36aa9", size = 4941011, upload-time = "2026-12-20T15:23:11.771Z" },
-    { url = "https://files.pythonhosted.org/packages/9f/d8/bc4a49eced6497a713aae3e8dc9439302d067586a2b5245c484e21250cca/aiolibdatachannel-2026.12.20-cp314-cp314-manylinux_2_34_x86_64.whl", hash = "sha256:b3fdf8de75a0f73dbc4b10b65e762b35a60b84c8e637c9f5102762f76a970ac8", size = 5259643, upload-time = "2026-12-20T15:23:13.318Z" },
-    { url = "https://files.pythonhosted.org/packages/10/cd/0ce9212d7b685d7c0b33d395aca75aa7fa7c0c493fd61f0194d6940d3524/aiolibdatachannel-2026.12.20-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:037e80ec2fc55cd238b7764ccb05612994aba191e2811211b60fead760370530", size = 5573894, upload-time = "2026-12-20T15:23:14.809Z" },
-    { url = "https://files.pythonhosted.org/packages/65/fd/56372592af31c8b00f202ef02e7624d98dbccebbc86da6186d2fcc0b2014/aiolibdatachannel-2026.12.20-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:e590d8fbd05d3451104de830d65b9f42f2b47ce1c58421d5d5fec613269da4fd", size = 5369362, upload-time = "2026-12-20T15:23:16.535Z" },
-    { url = "https://files.pythonhosted.org/packages/b3/12/aedef6f426071dd86079dc6523313d2d6f8bc6b7fcbef8ffc68a83c7c2d4/aiolibdatachannel-2026.12.20-cp315-cp315-macosx_26_0_arm64.whl", hash = "sha256:ac1b11072f9de4e37e3e2237b8365db1862b67d17be4f381d22cc3662344da5f", size = 4488056, upload-time = "2026-12-20T15:23:18.142Z" },
-    { url = "https://files.pythonhosted.org/packages/d3/eb/bdc6fa7e2d1c62ca2465ad65e31458e6285a91b43b4125e1009e84e42a29/aiolibdatachannel-2026.12.20-cp315-cp315-manylinux_2_34_aarch64.whl", hash = "sha256:dfe1282b4b83036914798eb014b4ce3ba97d35149df7a8b1037954a9b3a5bf21", size = 4941029, upload-time = "2026-12-20T15:23:19.891Z" },
-    { url = "https://files.pythonhosted.org/packages/11/00/c2c2208d38451b5216b37034c46d5d3fff47900a4e77d415e286e41b196f/aiolibdatachannel-2026.12.20-cp315-cp315-manylinux_2_34_x86_64.whl", hash = "sha256:a599e2b1cf9669343ca3f6321682669bb6a2a89807ad828acca660d3d1941b16", size = 5259939, upload-time = "2026-12-20T15:23:21.348Z" },
-    { url = "https://files.pythonhosted.org/packages/af/7f/95fc7f0bb2801c8707969216efc5e3d64bdd8733124367bbc42b198901f3/aiolibdatachannel-2026.12.20-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:2af682ac950b88f73e48a5303026444c15ca322c1a4345fd1013a3a597d2ebba", size = 5574075, upload-time = "2026-12-20T15:23:22.983Z" },
-    { url = "https://files.pythonhosted.org/packages/2f/d8/02af5de4fd3ce5a267209cba575d3bf3d213e9542bfa21d846f9ceae9f1a/aiolibdatachannel-2026.12.20-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:1d6c0df1905dbcf9cbfe01f2a8db49de085e60605ab12b79f99218015968ec16", size = 5369421, upload-time = "2026-12-20T15:23:24.583Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/44/94536ea3575c36b2e06957369b58eb06e780d2b5101390ca0e9845ee1cab/aiolibdatachannel-2026.12.24-cp314-cp314-macosx_26_0_arm64.whl", hash = "sha256:541c80329bce6e45924cd11344fdce85600a90c806a91d38a0a281c5be21b482", size = 3321598, upload-time = "2026-12-24T09:14:33.07Z" },
+    { url = "https://files.pythonhosted.org/packages/12/ae/f012a26ac53f2481287acd8b81b15af5599c09584c242e7606b2b56cb2cb/aiolibdatachannel-2026.12.24-cp314-cp314-manylinux_2_34_aarch64.whl", hash = "sha256:553392be884c1e8035a5e7e741ae2d37153c2c66e46f0a7f7a9a612cb28493f5", size = 3528296, upload-time = "2026-12-24T09:14:34.827Z" },
+    { url = "https://files.pythonhosted.org/packages/78/dc/a1426941a59f39755ebda3c9a791ebeef86dd69291f9aa885e73444fb618/aiolibdatachannel-2026.12.24-cp314-cp314-manylinux_2_34_x86_64.whl", hash = "sha256:15f50402b147c6c9fc2321adbb7b53bfb628662e2a2fcf2e5186afeaff807026", size = 3807521, upload-time = "2026-12-24T09:14:36.624Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/02/ef35cc0b2bf865be217ea1c3d17148ff4e7a3ad5d687066f31dd5c9fafc7/aiolibdatachannel-2026.12.24-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:d9a755d465d8e4c1ee3d09c69da45b3b1c5dec3317fc165792282588a88b3879", size = 4087976, upload-time = "2026-12-24T09:14:38.387Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/1e/8d19c8a05287e1f46e9e0eb08e3b6b9b788ffe93f5c11617a12e02a1adae/aiolibdatachannel-2026.12.24-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:43701b7b96e0e6c20f8f0e3680bfe9da121e850bc4e20610d08e8f74a31867e6", size = 3884918, upload-time = "2026-12-24T09:14:40.11Z" },
+    { url = "https://files.pythonhosted.org/packages/85/c8/5852ab15fb3ee3f98f0aabedcdc06bba3ef352aad44970f9c6349197e6e4/aiolibdatachannel-2026.12.24-cp315-cp315-macosx_26_0_arm64.whl", hash = "sha256:64c2055dd81c49f4f2566cdd32b33b6aad435ff8cf451091823f02ae387ddd87", size = 3321688, upload-time = "2026-12-24T09:14:41.977Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/5e/ff4114d2a19d61efaaa8451c0217043d29ee87234471bfb8aca9e59ffc34/aiolibdatachannel-2026.12.24-cp315-cp315-manylinux_2_34_aarch64.whl", hash = "sha256:417f00b083e3159423dcfce5346b2b6933475f7a1354929e7030babd6e2f771c", size = 3528323, upload-time = "2026-12-24T09:14:43.595Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/1a/432c31eb66709138bd4a6aeccfa3425fee369915aee2055836d35c43f817/aiolibdatachannel-2026.12.24-cp315-cp315-manylinux_2_34_x86_64.whl", hash = "sha256:176b8303bb71c9adbff98a211b6de1f0049977e07cac0166b8e4ddba3061ad41", size = 3807818, upload-time = "2026-12-24T09:14:45.486Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/2c/351e2e85001c92c2b3ddbf5e8b9fca1b26ca71a8fe7f981e3ace2334bde9/aiolibdatachannel-2026.12.24-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:5d1417ea93a2a7dbb405ebea499e1ca4e4944cd682af7b72b892996f943e5113", size = 4088161, upload-time = "2026-12-24T09:14:47.348Z" },
+    { url = "https://files.pythonhosted.org/packages/bf/84/034cd6e750733c1880d795b998d314b897121b61b1ec32f42e959097805d/aiolibdatachannel-2026.12.24-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:f498bc7d8458e7840102c42796685d3308aeaed02f4726417e37532321b38fa4", size = 3884976, upload-time = "2026-12-24T09:14:49.062Z" },
 ]
 
 [[package]]
@@ -1222,7 +1222,7 @@ global-server = [
 [package.metadata]
 requires-dist = [
     { name = "aiofiles", specifier = "==25.1.0" },
-    { name = "aiolibdatachannel", specifier = "==2026.12.20" },
+    { name = "aiolibdatachannel", specifier = "==2026.12.24" },
     { name = "aiosqlite", specifier = "==0.22.1" },
     { name = "av", specifier = "==19.1.0" },
     { name = "bcrypt", marker = "extra == 'dev'", specifier = "==5.1.0" },
