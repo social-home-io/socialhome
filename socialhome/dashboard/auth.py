@@ -68,7 +68,7 @@ global bucket of their own (:meth:`DashboardAuth.begin_pair_code`):
 and fully separate from the login / PIN failure table — a flood of failed
 tablet logins can't hold pairing back, nor wrong codes hold back a login.
 A paired panel's reads are budgeted per panel
-(:meth:`DashboardAuth.begin_display_read`): :data:`DISPLAY_READ_MAX` JSON
+(:mod:`socialhome.dashboard.display_api`): :data:`DISPLAY_READ_MAX` JSON
 reads and :data:`DISPLAY_IMAGE_MAX` images per :data:`DISPLAY_WINDOW_S`,
 and of those images at most :data:`MAP_RENDER_MAX` freshly painted map
 pictures (:meth:`DashboardAuth.begin_map_render` — painting is the
@@ -195,7 +195,7 @@ PAIR_WINDOW_S = 600
 PAIR_CODE_MAX_FAILURES = 5
 PAIR_CODE_WINDOW_S = 15 * 60
 #: A paired wall panel's reads per window, per panel
-#: (:meth:`DashboardAuth.begin_display_read`). It polls a board every 30 s
+#: (:func:`~.display_api.register_display_routes`). It polls a board every 30 s
 #: and opens a few more on a tap; images load when they change.
 DISPLAY_READ_MAX = 120
 DISPLAY_IMAGE_MAX = 600
@@ -731,20 +731,6 @@ class DashboardAuth:
         if self._tiles.is_allowed(key, limit=TILE_MAX, window_s=TILE_WINDOW_S):
             return 0
         return self._tiles.retry_after_s(key, window_s=TILE_WINDOW_S)
-
-    def begin_display_read(self, display_id: str, *, image: bool = False) -> int:
-        """Count one read by a paired panel: ``0`` when it may go ahead,
-        else the seconds to wait (nothing is counted then). JSON reads and
-        images (avatars, emoji) have separate budgets, keyed on the panel
-        id (at most :data:`~socialhome.domain.household_dashboard.MAX_DISPLAYS`
-        keys)."""
-        kind, limit = (
-            ("img", DISPLAY_IMAGE_MAX) if image else ("json", DISPLAY_READ_MAX)
-        )
-        key = f"display-{kind}:{display_id}"
-        if self._display_reads.is_allowed(key, limit=limit, window_s=DISPLAY_WINDOW_S):
-            return 0
-        return self._display_reads.retry_after_s(key, window_s=DISPLAY_WINDOW_S)
 
     def begin_map_render(self, display_id: str) -> int:
         """Count one map picture painted for a panel: ``0`` when it may be
