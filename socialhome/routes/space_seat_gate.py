@@ -8,7 +8,8 @@ owner required", "not a member of this space", …) — so any local user
 could probe which space ids exist, and through the 403's wording learn
 something about them.
 
-The gate runs after auth and refuses a caller with **no seat** in the
+The gate is a permission (:data:`SPACE_SEAT`) of every route below one space.
+It runs after the sign-in and the rate limit and refuses a caller with **no seat** in the
 path space — any ``space_members`` role, a follower included — with the
 read gate's own answer, ``403 {"error": {"code": "FORBIDDEN", "detail":
 "Not a space member."}}``, before the route runs. An unknown id has no
@@ -26,25 +27,21 @@ Who passes without a seat:
   /api/spaces/{id}``), asking to join (``POST …/join-requests``) and
   following (``POST`` / ``DELETE …/subscribe``).
 
-Public paths (no auth context, e.g. the token-authorized calendar
-``export.ics``) are not touched.
+A public route (the token-authorized calendar ``export.ics``) is not in the
+group.
 """
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Awaitable, Callable
+import re
 
 from wirehawk import web
 
 from ..app_keys import space_repo_key
-from ..auth import USER_KEY
+from ..auth import AuthContext, json_refusal
 from ..domain.space import SpacePermissionError
 from ..http_server import routed_path
-from ..security import error_response
 from ..services.space_member_guard import NOT_A_SPACE_MEMBER, require_seat
-
-log = logging.getLogger(__name__)
 
 #: ``(method, route)`` pairs a caller with no seat may reach — each runs
 #: its own gate that answers an unknown id the same as a hidden space.
@@ -57,54 +54,36 @@ SEATLESS_ROUTES: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-#: Route prefixes the gate covers, by the name of their space-id segment.
-_SPACE_PREFIXES: tuple[tuple[str, str], ...] = (
-    ("/api/spaces/{id}", "id"),
-    ("/api/spaces/{space_id}", "space_id"),
-)
+#: The permission of every route below one space (the ``spaces`` table of
+#: :func:`socialhome.routes.setup_routes`).
+SPACE_SEAT = "space:seat"
 
-Handler = Callable[[web.AsyncRequest], Awaitable[web.StreamResponse]]
+_SPACE_SEGMENT = re.compile(r"/api/spaces/\{(id|space_id)\}(?:/|$)")
 
 
-def _space_id_of(request: web.AsyncRequest) -> tuple[str, str] | None:
-    """``(route, space id)`` when ``request`` hit a ``/api/spaces/{id}…``
-    route, else ``None``."""
-    canonical = routed_path(request)
-    if canonical is None:
-        return None
-    for prefix, key in _SPACE_PREFIXES:
-        if canonical == prefix or canonical.startswith(prefix + "/"):
-            space_id = request.match_info.get(key)
-            if space_id:
-                return canonical, space_id
-    return None
-
-
-def build_space_seat_gate_middleware():
-    """The middleware: 403 ``Not a space member.`` for a caller
-    with no seat in the path space (see the module docstring)."""
-
-    async def space_seat_gate(
-        request: web.AsyncRequest, handler: Handler
-    ) -> web.StreamResponse:
-        hit = _space_id_of(request)
-        if hit is None:
-            return await handler(request)
-        canonical, space_id = hit
-        ctx = request.get(USER_KEY)
-        if (
-            ctx is None
-            or ctx.is_admin
-            or ctx.auth_method == "signed_url"
-            or (request.method, canonical) in SEATLESS_ROUTES
-        ):
-            return await handler(request)
-        try:
-            # The read gate's own check — a banned user's leftover seat
-            # counts as none.
-            await require_seat(request.app[space_repo_key], space_id, ctx.user_id)
-        except SpacePermissionError:
-            return error_response(403, "FORBIDDEN", NOT_A_SPACE_MEMBER)
-        return await handler(request)
-
-    return space_seat_gate
+async def authorize(
+    request: web.AsyncRequest, ctx: AuthContext, permissions: frozenset[str]
+) -> bool:
+    """The permissions of the household API's routes: only :data:`SPACE_SEAT`.
+    403 ``Not a space member.`` for a caller with no seat in the space of the
+    path (see the module docstring)."""
+    if permissions != {SPACE_SEAT}:
+        return False  # a permission nobody checks opens nothing
+    if ctx.is_admin or ctx.auth_method == "signed_url":
+        return True
+    route = routed_path(request) or ""
+    if (request.method, route) in SEATLESS_ROUTES:
+        return True
+    # By its place in the path: below ``{space_id}``, ``{id}`` is something
+    # else (a timetable, …).
+    below_a_space = _SPACE_SEGMENT.match(route)
+    space_id = below_a_space and request.match_info.get(below_a_space[1])
+    if not space_id:
+        return False
+    try:
+        # The read gate's own check — a banned user's leftover seat
+        # counts as none.
+        await require_seat(request.app[space_repo_key], space_id, ctx.user_id)
+    except SpacePermissionError:
+        raise json_refusal(web.HTTPForbidden, "FORBIDDEN", NOT_A_SPACE_MEMBER) from None
+    return True

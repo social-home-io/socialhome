@@ -432,7 +432,7 @@ async def test_inbound_replay_of_a_content_event_is_not_a_warning(client, env, c
 
 
 async def test_inbound_does_not_require_bearer_token(client, env):
-    """The inbox is in _DEFAULT_PUBLIC_PATHS — no Authorization needed."""
+    """The inbox is a public route — no Authorization needed."""
     body = _build_envelope(
         own_iid=env["own_iid"],
         peer_kp=env["peer_kp"],
@@ -440,7 +440,7 @@ async def test_inbound_does_not_require_bearer_token(client, env):
         payload={"user_id": "alice"},
         msg_id="no-auth-msg",
     )
-    # No headers — auth middleware must let this through.
+    # No headers — the route is public.
     r = await client.post("/federation/inbox/wh-test", content=body)
     assert r.status_code == 200
 

@@ -2,7 +2,7 @@
 
 Served on its own port (:class:`~socialhome.dashboard.server.DashboardServer`)
 for a wall tablet. It shares nothing with the main app's request
-pipeline: no ``auth_middleware``, no bearer tokens and **no** HA ingress
+pipeline: no main-app sign-in, no bearer tokens and **no** HA ingress
 headers — on this port ``X-Hass-Source`` / ``X-Remote-User-Name`` come
 straight from the network and are spoofable. The only credential is the
 signed session cookie (:mod:`socialhome.dashboard.auth`) — except under

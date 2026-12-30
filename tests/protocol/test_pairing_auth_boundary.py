@@ -3,8 +3,8 @@
 ``/api/pairing/initiate``, ``/accept`` and ``/confirm`` are the admin's own
 SPA steps for pairing with another household (a trust decision for the whole
 household). The peer's side of the handshake never uses them — it arrives
-through the envelope-signed federation inbox. So none of them may sit on the
-auth middleware's public-path list, and an unauthenticated call must be
+through the envelope-signed federation inbox. So none of them may be
+a public route, and an unauthenticated call must be
 refused before any pairing state exists or any outbound request is made.
 """
 
@@ -15,6 +15,7 @@ from types import MappingProxyType
 from urllib.parse import urlparse
 
 import pytest
+from wirehawk import web
 
 from socialhome.app import create_app
 from socialhome.app_keys import (
@@ -25,11 +26,7 @@ from socialhome.app_keys import (
     pairing_cancel_service_key,
     startup_announcer_key,
 )
-from socialhome.auth import (
-    _DEFAULT_PUBLIC_PATH_PATTERNS,
-    _DEFAULT_PUBLIC_PATHS,
-    sha256_token_hash,
-)
+from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import (
     derive_instance_id,
@@ -56,12 +53,6 @@ _HANDSHAKE_PATHS = (
     "/api/pairing/accept",
     "/api/pairing/confirm",
 )
-
-
-def test_pairing_handshake_is_not_a_public_path():
-    for path in _HANDSHAKE_PATHS:
-        assert not any(path.startswith(p) for p in _DEFAULT_PUBLIC_PATHS), path
-    assert not any("pairing" in p for p in _DEFAULT_PUBLIC_PATH_PATTERNS)
 
 
 class _RecordingPeerClient:
@@ -96,6 +87,17 @@ async def anon_client(app_client, tmp_dir):
         ),
     )
     return await app_client(create_app(cfg))
+
+
+async def test_pairing_has_no_public_route(anon_client):
+    pairing = [
+        r
+        for r in anon_client.server.app.protection_report().routes
+        if r.path.startswith("/api/pairing")
+    ]
+    assert {r.path for r in pairing} >= set(_HANDSHAKE_PATHS)
+    for route in pairing:
+        assert route.auth_policy is web.AuthPolicy.REQUIRED, route.path
 
 
 @pytest.mark.parametrize("path", _HANDSHAKE_PATHS)

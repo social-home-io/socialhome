@@ -12669,9 +12669,8 @@ def cmd_relay_pair() -> None:
     # flight.
     #
     # Retry instead of sleeping longer, but retry SPARINGLY: every
-    # ``/api/pairing/*`` path — reads included — shares one bucket of
-    # 5 requests / 60 s (``build_rate_limit_middleware`` in
-    # ``socialhome/app.py``), and this step has already spent calls on
+    # ``/api/pairing/*`` path — reads included — has a small budget
+    # per minute (``socialhome/route_limits.py``), and this step has already spent calls on
     # auto-pair-via / the inbox poll / approve. Three widely-spaced
     # reads land at ~25 s, ~45 s and ~65 s after the approve, which
     # covers the whole 5/10/20 backoff while staying inside the bucket.
@@ -15845,7 +15844,7 @@ _LOG_BENIGN: tuple[str, ...] = (
     # candidate is dropped; the fallback transport carries the
     # message.
     "fed RTC: ICE candidate for ",
-    # The rate-limit middleware's own audit log fires when
+    # The rate limiter's own audit log fires when
     # relay-pair waits the 65 s window; expected by design.
     "rate_limit",
     # TURN-server advisory fires on every cold start when no

@@ -371,8 +371,8 @@ NULL` cascade would race the bridge's own soft-delete handler.
 Members can subscribe to a space calendar in their native calendar
 app via `GET /api/spaces/{id}/calendar/export.ics?token=<feed-token>`.
 The token is per-(user, space), revocable, and the only credential
-the URL carries — the auth middleware is configured with a public
-path pattern matching `/api/spaces/[^/]+/calendar/export.ics$` so
+the URL carries — the route is registered as public
+(`socialhome/routes/__init__.py`) so
 desktop calendar clients can refresh without OAuth.
 
 The serializer (`socialhome/serialization/ics.py`) emits RFC 5545

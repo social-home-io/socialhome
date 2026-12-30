@@ -160,7 +160,7 @@ class AppRuntimeView(BaseView):
 class AppBundleView(BaseView):
     """``GET /api/apps/{app_id}/bundle/{tail:.*}`` — serve a bundle file.
 
-    Self-authorizing (the path is in ``_DEFAULT_PUBLIC_PATH_PATTERNS``).
+    Self-authorizing (the route is public).
     Authorization is via one of:
 
     1. Query ``?exp=&sig=`` — a prefix signature over ``/api/apps/{id}/bundle/``

@@ -308,7 +308,7 @@ fan in to `test (3.14)`). The test jobs and `typecheck` install with
    [End-to-end: Home Assistant ingress](#end-to-end-home-assistant-ingress)).
    The report, request log and screenshots are uploaded as the
    `haos-ingress-ui-report` artifact on every run. It runs on every PR,
-   not path-filtered: backend changes (auth middleware, `SpaIndexView`,
+   not path-filtered: backend changes (sign-in, `SpaIndexView`,
    the platform adapter) can break the prefix as easily as SPA changes
 
 Pre-commit hooks (`.pre-commit-config.yaml`) run a strict subset of

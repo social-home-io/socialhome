@@ -14,7 +14,7 @@ class NotifyTargetsView(BaseView):
     Returns the platform's user-selectable notify targets for the profile
     notification-settings dropdown: HA mode lists the household's
     ``notify.*`` entities; platforms with no selectable targets return an
-    empty list. Auth is enforced by middleware (no explicit check needed).
+    empty list. The server asks for the sign-in (no explicit check needed).
     """
 
     async def get(self) -> web.Response:

@@ -6,14 +6,15 @@ validates a session cookie or API token. This module provides:
 
 * :class:`AuthContext` — the typed object representing the current user
   of a request (local or via API token).
-* :func:`require_auth` — a middleware that attaches an
-  ``AuthContext`` to ``request["user"]`` or returns ``401``. The concrete
-  authentication strategy is injected so unit tests can wire in a fake.
+* :func:`build_auth_config` — the server's check in front of every route
+  that isn't public: it attaches an ``AuthContext`` to the request or
+  answers ``401``. The concrete authentication strategy is injected so unit
+  tests can wire in a fake.
 * :func:`current_user` — small convenience used by handlers to fetch the
   attached context without reaching into the request mapping.
 
-The middleware never reads from the DB directly. It calls the
-:class:`AuthStrategy` it was constructed with; concrete strategies live
+The check never reads from the DB directly. It calls the
+:class:`AuthStrategy` it was built with; concrete strategies live
 next to the platform adapters.
 """
 
@@ -38,71 +39,6 @@ if TYPE_CHECKING:
 
 
 log = logging.getLogger(__name__)
-
-
-# Paths that are allowed without authentication. Anything matching one of
-# these patterns bypasses the middleware entirely. Keep the list tight —
-# every additional path is an attack surface.
-_DEFAULT_PUBLIC_PATHS: tuple[str, ...] = (
-    "/healthz",
-    "/api/auth/token",  # standalone login — issues the token
-    "/api/auth/redeem-password-reset",  # admin-issued reset → new password
-    # First-boot wizard — the SPA hits these before it has a token.
-    # The setup_service gate (`is_required`) inside each handler stops
-    # them being usable after first boot, so leaving them public is safe.
-    "/api/instance/config",
-    "/api/setup/",
-    "/federation/inbox/",  # federation inbound — envelope-signed
-    "/.well-known/",
-    # Bot-bridge space posts authenticate via a per-bot Bearer token that
-    # is NOT an api_tokens row. The handler does its own lookup via
-    # SpaceBotRepo.get_by_token_hash. DM bot-bridge posts use a normal
-    # user token and go through the standard middleware.
-    "/api/bot-bridge/spaces/",
-    # SPA entry points — the browser fetches these before the user has
-    # a token. ``routes.spa.mount_spa`` registers the matching handlers;
-    # ``/`` itself is opened via the ``^/$`` regex below (the prefix
-    # matcher would otherwise treat ``/`` as public-everything).
-    "/manifest.json",
-    "/sw.js",
-    "/assets/",
-)
-
-#: Phase F — iCal subscription feeds carry a per-(user, space) token in
-#: the query string because most desktop calendar clients refresh
-#: without OAuth. The route handler validates the token; this regex
-#: lets the auth middleware skip the standard Bearer-token requirement.
-#:
-#: ``^/$`` matches just the root URL — the SPA index. Using a regex
-#: instead of adding ``/`` to :data:`_DEFAULT_PUBLIC_PATHS` keeps the
-#: prefix matcher from turning every URL public.
-_DEFAULT_PUBLIC_PATH_PATTERNS: tuple[str, ...] = (
-    r"^/api/spaces/[^/]+/calendar/export\.ics$",
-    # The pasteable code for one invite link. The TOKEN is the
-    # credential — whoever holds it can already redeem the link — so
-    # there is no session to require, and the handler answers a uniform
-    # 404 for anything that is not a live link of ours. A regex, not a
-    # ``/api/invite-links/`` prefix, so nothing else under that path
-    # could ever become public by being added later.
-    r"^/api/invite-links/[^/]+/code$",
-    # App bundle files bypass bearer-auth; the view self-authorizes via a
-    # prefix HMAC signature (entry load) or a path-scoped cookie (sub-resources).
-    # ``/runtime`` is intentionally NOT public — it requires a bearer token.
-    r"^/api/apps/[^/]+/bundle/",
-    r"^/$",
-    # SPA catchall — any non-``/api``, non-``/healthz``,
-    # non-``/federation``, non-``/.well-known``, non-``/assets``,
-    # non-``/manifest.json``, non-``/sw.js`` path is owned by the
-    # SPA and renders ``index.html`` (see ``routes.spa.SpaCatchallView``).
-    # ``/{name}.{ext}`` paths the SPA might own — e.g. a hypothetical
-    # ``/robots.txt`` — are intentionally NOT matched so a missing
-    # asset surfaces as 404 instead of an HTML shell.
-    r"^/(?!api/|healthz$|federation/|\.well-known/|assets/|manifest\.json$|sw\.js$|favicon\.svg$)[^.]+$",
-    # ``/favicon.svg`` is the only dotted root-level asset we serve from
-    # the SPA bundle; the catchall regex above excludes paths containing
-    # dots, so list the file explicitly here.
-    r"^/favicon\.svg$",
-)
 
 
 @dataclass(slots=True, frozen=True)
@@ -144,7 +80,7 @@ class AuthContext:
         )
 
 
-#: Where :func:`require_auth` puts the request's :class:`AuthContext`.
+#: Where the check puts the request's :class:`AuthContext`.
 USER_KEY: web.RequestKey[AuthContext] = web.RequestKey("user", AuthContext)
 
 
@@ -154,8 +90,7 @@ class AuthStrategy(Protocol):
 
     Implementations return an :class:`AuthContext` for authenticated
     requests and ``None`` for unauthenticated ones. They must never raise
-    on a bad token / missing header — the middleware converts a ``None``
-    return into a ``401``.
+    on a bad token / missing header — ``None`` becomes a ``401``.
     """
 
     async def authenticate(self, request: web.AsyncRequest) -> AuthContext | None: ...
@@ -186,61 +121,52 @@ def ingress_request_key(username: str) -> tuple[str, str]:
     return ("ingress", username)
 
 
-def require_auth(
-    strategy: AuthStrategy,
-    *,
-    public_paths: tuple[str, ...] = _DEFAULT_PUBLIC_PATHS,
-    public_path_patterns: tuple[str, ...] = _DEFAULT_PUBLIC_PATH_PATTERNS,
-):
-    """Build a middleware that gates handlers on authentication.
+#: The ``authorize`` of a :class:`web.AuthConfig`.
+Authorize = Callable[[web.AsyncRequest, "AuthContext", frozenset[str]], Awaitable[bool]]
 
-    * ``strategy`` — the :class:`AuthStrategy` that resolves the request
-      to an :class:`AuthContext` (or ``None``).
-    * ``public_paths`` — prefixes that bypass the middleware (default:
-      healthcheck, pairing accept, federation inboxs, .well-known).
-    * ``public_path_patterns`` — regex patterns; anything matching is
-      also public. Use sparingly.
 
-    The middleware places the context at ``request["user"]`` so handlers
-    can read it via :func:`current_user` without importing this module.
+def json_refusal(
+    error: type[web.HTTPException], code: str, detail: str
+) -> web.HTTPException:
+    """``error`` with the body of :func:`~.security.error_response`."""
+    response = error_response(error.status, code, detail)
+    return error(body=bytes(response.body or b""), content_type="application/json")
+
+
+def _unauthorized(_request: web.AsyncRequest) -> list[str]:
+    # Without a ``WWW-Authenticate``: the SPA shows its own sign-in.
+    raise json_refusal(web.HTTPUnauthorized, "UNAUTHORIZED", "Authentication required.")
+
+
+def build_auth_config(
+    strategy: AuthStrategy, authorize: Authorize
+) -> web.AuthConfig[AuthContext]:
+    """Who may call the household API: every route that isn't registered as
+    public (:func:`socialhome.routes.setup_routes`) needs a person whom
+    ``strategy`` recognises, else it answers 401.
+
+    The person is at ``request[USER_KEY]``; handlers read it with
+    :func:`current_user`. ``authorize`` checks the permissions of a route
+    (:func:`socialhome.routes.space_seat_gate.authorize`).
     """
-    compiled_patterns = tuple(re.compile(p) for p in public_path_patterns)
-
-    def _is_public(path: str) -> bool:
-        if any(path.startswith(p) for p in public_paths):
-            return True
-        return any(p.search(path) for p in compiled_patterns)
-
-    async def middleware(
-        request: web.AsyncRequest,
-        handler: Callable[[web.AsyncRequest], Awaitable[web.StreamResponse]],
-    ) -> web.StreamResponse:
-        # Public in both readings of an encoded slash: neither ``/api%2Fme``
-        # (one segment, no ``/api/`` path) nor ``/api/apps/x%2Fbundle%2Fy`` (an
-        # app id, no bundle) opens a path that needs a session.
-        if _is_public(request.path) and _is_public(segmented_path(request)):
-            return await handler(request)
-
-        ctx = await strategy.authenticate(request)
-        if ctx is None:
-            return error_response(401, "UNAUTHORIZED", "Authentication required.")
-        request[USER_KEY] = ctx
-        return await handler(request)
-
-    return middleware
+    return web.AuthConfig(
+        principal=USER_KEY,
+        verify=strategy.authenticate,
+        authorize=authorize,
+        challenges=_unauthorized,
+    )
 
 
 def current_user(request: web.AsyncRequest) -> AuthContext:
-    """Return the :class:`AuthContext` attached by :func:`require_auth`.
+    """Return the :class:`AuthContext` of the request.
 
-    Raises :class:`RuntimeError` if called before the auth middleware has
-    run — the route handler registration should guarantee that only
-    protected endpoints call this.
+    Raises :class:`RuntimeError` on a public route, where nobody is asked to
+    sign in.
     """
     ctx = request.get(USER_KEY)
     if ctx is None:
         raise RuntimeError(
-            "auth middleware did not populate request['user'] — is this path public?"
+            "no signed-in person on this request — is this route public?"
         )
     return ctx
 
@@ -407,8 +333,7 @@ class SignedMediaStrategy:
         self._compiled_patterns = tuple(re.compile(p) for p in _SIGNED_PATH_PATTERNS)
 
     async def authenticate(self, request: web.AsyncRequest) -> AuthContext | None:
-        # A media path in both readings of an encoded slash, as in
-        # :func:`require_auth`: ``/api/spaces/x%2Fcover`` routes to the space
+        # A media path in both readings of an encoded slash: ``/api/spaces/x%2Fcover`` routes to the space
         # named ``x/cover``, so the signature of the cover of ``x`` must not
         # open it.
         if not all(

@@ -16,8 +16,8 @@ All three POST endpoints accept an optional ``household_name`` to seed
 the household's display name during the wizard so the operator doesn't
 have to hunt for it under Settings on first login.
 
-Every endpoint is a public path while ``setup_required`` is true; once
-complete, they all return 409 ``ALREADY_COMPLETE``. The SPA consults
+Every endpoint is a public route. Once setup is complete, they all
+return 409 ``ALREADY_COMPLETE``. The SPA consults
 ``GET /api/instance/config`` before showing the wizard, so it should
 never hit the gate in practice — the gate is defence-in-depth.
 """
