@@ -17,16 +17,19 @@ the password check and handed back only when the password was right
 past the limit while the first is still being checked, and a client that hangs
 up has still spent its attempt. A success hands back one attempt on the
 address (never the address's other failures — knowing one password must not
-reset the guesses at the others) and clears the username's failures.
+reset the guesses at the others) and clears the username's failures (from a
+known device, below: only that device's).
 
 A browser that signed a person in before is a *known device* of theirs, by a
 signed cookie. Its attempts at that name have a budget of their own
 (:data:`LOGIN_USER_MAX_FAILURES`; all known devices of the name together five
 times that) and neither use nor need the address's. So whoever guesses behind
 the family's one address, or at a person's name, can't lock out the devices
-that person already uses. The cookie is no login. It outlives a password
-change: who knew an old password keeps those attempts, and nothing more, until
-it expires (:data:`KNOWN_DEVICE_MAX_AGE_S`).
+that person already uses. The cookie is no login. It outlives a sign-out and a
+password change, until it expires (:data:`KNOWN_DEVICE_MAX_AGE_S`): somebody
+who once knew the password can have several, so 25 more guesses per window, and
+can use up the attempts of the name's other known devices with them. A reset
+link gives those back.
 
 Successes have a generous cap of their own, never handed back:
 :data:`LOGIN_USER_MAX_SUCCESSES` per username per window. A person signs in
@@ -41,10 +44,10 @@ the login failures of the user it reset, so someone who locked themselves
 out signs in with the new password at once.
 
 Each window is a wirehawk ``RateLimiter`` bounded at :data:`MAX_KEYS`. When
-full it drops a key still under its limit (a guesser gains nothing from that
-a fresh address wouldn't give) — never a locked-out one. With nothing it may
-drop, a new key is refused until a locked one frees (``WhenFull.REFUSE``:
-fails closed).
+full it drops a key still under its limit — never a locked-out one, so
+forgetting a name's few failures takes a flood of :data:`MAX_KEYS` others.
+With nothing it may drop, a new key is refused until a locked one frees
+(``WhenFull.REFUSE``: fails closed, known devices included).
 
 The client address is the socket peer (``request.client_network``: IPv6 by
 /64). The household app has no trusted-proxy setting, so ``X-Forwarded-For`` is
