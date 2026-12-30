@@ -76,9 +76,12 @@ async def _put(client, patch: dict):
     )
 
 
-async def _get_status(port: int, path: str = "/healthz") -> int:
+async def _get_status(
+    port: int, path: str = "/healthz", *, host: str | None = None
+) -> int:
+    headers = {"Host": host} if host else None
     async with AsyncClient(trust_env=False) as session:
-        resp = await session.get(f"http://127.0.0.1:{port}{path}")
+        resp = await session.get(f"http://127.0.0.1:{port}{path}", headers=headers)
         return resp.status_code
 
 
@@ -420,6 +423,21 @@ async def test_invalid_address_is_refused(client):
     body = resp.json()
     assert body["error"]["code"] == "DASHBOARD_SETTINGS_INVALID"
     assert body["error"]["params"] == {"field": "address"}
+
+
+async def test_a_new_address_opens_the_running_dashboard(client):
+    """The server's own ``Host`` check takes the address at once, and drops
+    the old one."""
+    await _set_password(client)
+    port = _free_port()
+    assert (await _put(client, {"enabled": True, "port": port})).status_code == 200
+    host = "dash.example.com"
+    assert await _get_status(port, host=host) == 421
+    resp = await _put(client, {"address": f"https://{host}"})
+    assert resp.json()["running"] is True
+    assert await _get_status(port, host=host) == 200
+    await _put(client, {"address": None})
+    assert await _get_status(port, host=host) == 421
 
 
 async def test_address_is_used_as_url(client):

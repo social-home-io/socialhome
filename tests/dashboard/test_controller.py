@@ -117,6 +117,20 @@ async def test_other_edits_save_while_the_port_is_taken(
     assert server.running_port is None
 
 
+async def test_an_address_saves_while_the_port_is_taken(
+    controller, server, settings_service
+):
+    await settings_service.update(
+        actor_is_admin=True, patch={"enabled": True, "port": 9100}
+    )
+    server.fail = DashboardPortInUseError(9100)
+    await controller.update(
+        actor_is_admin=True, patch={"address": "https://dash.example.com"}
+    )
+    assert (await settings_service.get()).address == "https://dash.example.com"
+    assert server.applied == []
+
+
 @pytest.mark.parametrize(
     "error", [DashboardPortInUseError(9100), RuntimeError("boom"), OSError("x")]
 )

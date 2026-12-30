@@ -11,8 +11,9 @@ a paired panel's bearer token (:mod:`socialhome.dashboard.display_api`);
 the two never cross.
 
 The server itself refuses a foreign ``Host`` (DNS rebinding,
-:func:`allowed_hosts`). Middleware order: body-size cap → same-origin check on ``POST`` (not for the panel API, which has no
-cookie authority) → the session guard.
+:func:`allowed_hosts`). Middleware order: body-size cap → same-origin check
+on ``POST`` (not for the panel API, which has no cookie authority) → the
+session guard.
 
 A privacy-locked session (``SessionClaims.locked``) reaches only
 ``/lock`` and ``/unlock``; the guard answers every other non-public

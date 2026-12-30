@@ -2342,8 +2342,8 @@ drives it) and is then served by a **separate web application on its own port**
     for a lock-race and five more PIN guesses per restart; the durable
     revocation is the session epoch — "Sign out all tablets" or a new
     password.
-- **Host allow-list (DNS rebinding).** The first middleware answers 421 to
-  any `Host` that is not an IP literal, `localhost`, `homeassistant`, the
+- **Host allow-list (DNS rebinding).** The server (`allowed_hosts`) answers
+  421 before the app sees the request to any `Host` that is not an IP literal, `localhost`, `homeassistant`, the
   machine's own host names, a home-network suffix (`.local`, `.lan`,
   `.home`, `.internal`, `.home.arpa`) or the host of the admin-set
   dashboard address — so a public name rebound to the tablet's LAN address

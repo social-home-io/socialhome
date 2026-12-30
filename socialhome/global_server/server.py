@@ -268,9 +268,8 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
       bucket in the admin stats).
     * the redacting access log (:mod:`socialhome.access_log`): invite,
       share and revoke tokens never reach an operator's log verbatim.
-    * ``error_headers`` — the security headers on the errors the server
-      answers itself (400 / 413 / 431 …), which skip
-      ``on_response_prepare``.
+    * ``security_headers`` — on every response, the errors the server
+      answers itself (400 / 413 / 431 …) included.
 
     * ``[http]`` (:class:`~.config.HttpServerConfig`) — the connection caps,
       listen backlog, threads, timeouts, HTTP/2 and the access-log switch;
@@ -287,7 +286,7 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
 
     Fixed here, never from the config: one worker process (the in-memory
     registries), the body cap, no compression (BREACH), no debug
-    tracebacks, the error headers and the JSON codec.
+    tracebacks, the security headers and the JSON codec.
     """
     http = config.http
     tls = config.tls

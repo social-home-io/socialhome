@@ -102,7 +102,9 @@ class DashboardController:
         If the listener can't follow (any error — a taken port is 409
         ``DASHBOARD_PORT_IN_USE``) the whole patch is rolled back to the
         stored settings from before it, and the error is re-raised; the
-        listener keeps its previous state. Edits that don't touch
+        listener keeps its previous state (but a new address restarts it on
+        its port: if another program takes the port in that moment, it is
+        down). Edits that don't touch
         :data:`LISTENER_FIELDS` are saved without touching the listener,
         so they work even while its port is taken.
         """
@@ -112,6 +114,14 @@ class DashboardController:
                 actor_is_admin=actor_is_admin, patch=patch
             )
             if LISTENER_FIELDS.isdisjoint(patch):
+                return updated
+            if (
+                "enabled" not in patch
+                and "port" not in patch
+                and self._server.running_port is None
+            ):
+                # Only a new address, and nothing is running: the next start
+                # takes it. So it can be saved while the port is taken.
                 return updated
             try:
                 await self._server.apply(updated)

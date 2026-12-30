@@ -406,8 +406,8 @@ class AdminDashboardView(_DashboardAdminView):
 
     async def put(self) -> web.Response:
         """Save a settings patch; the listener follows ``enabled`` / ``port``
-        (see :meth:`DashboardController.update` — a port it can't bind is
-        409 and nothing is saved)."""
+        / ``address`` (see :meth:`DashboardController.update` — a port it
+        can't bind is 409 and nothing is saved)."""
         patch = await self.body()
         await self.controller.update(actor_is_admin=self.is_admin, patch=patch)
         return await self.state()
