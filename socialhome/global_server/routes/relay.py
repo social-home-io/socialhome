@@ -356,8 +356,7 @@ class GfsProofView(GfsBaseView):
     address to tell it, and refuses a pending household's WebSocket.
 
     Unauthenticated: body-capped (:data:`_PROOF_MAX_BODY_BYTES`) and
-    rate-limited per IP (:func:`~socialhome.global_server.public
-    .build_proof_rate_limit`). ``400`` for a missing / malformed nonce or a
+    rate-limited per IP (``GfsRouteLimits.proof``). ``400`` for a missing / malformed nonce or a
     malformed, unsupported or stale ``client`` block, ``503`` when this node
     cannot sign.
     """
@@ -427,7 +426,7 @@ class SignupTokenView(GfsBaseView):
     (:data:`~socialhome.global_server.public.PAIR_TOKEN_MAX_LIVE_PER_CLIENT`
     / ``…_TOTAL``) the answer is ``429`` with ``Retry-After``. The per-IP and
     global floods are shed earlier by
-    :func:`~socialhome.global_server.public.build_signup_rate_limit`.
+    ``GfsRouteLimits.signup``.
     """
 
     async def post(self) -> web.Response:

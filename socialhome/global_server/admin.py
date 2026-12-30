@@ -1,12 +1,12 @@
-"""GFS admin auth — bcrypt password + session cookie + middleware (§24.9).
+"""GFS admin auth — bcrypt password + session cookie (§24.9).
 
 The GFS admin portal is a single-operator surface. One bcrypt-hashed
 password lives in ``server_config('admin_password_hash')`` (seeded via
 ``socialhome-global-server --set-password`` which upserts it atomically).
 On successful login a 256-bit random session token is persisted with a
 one-hour expiry and returned as an ``HttpOnly; Secure; SameSite=Strict``
-cookie. Every ``/admin/api/*`` route passes through :func:`build_admin_middleware`
-which validates the cookie against the ``admin_sessions`` table.
+cookie. Every ``/admin/api/*`` route has :data:`ADMIN_AUTH`, which validates the
+cookie against the ``admin_sessions`` table.
 
 Brute-force: 5 failed attempts per IP in a rolling 15-minute window →
 HTTP 429 with ``Retry-After: 900``. An attempt counts before its password is
@@ -25,8 +25,10 @@ from typing import TYPE_CHECKING
 import bcrypt
 from wirehawk import web
 
+from ..http_server import Answer
 from . import app_keys as K
 from .client_address import client_key
+from .domain import AdminSession
 
 if TYPE_CHECKING:
     from .repositories import AbstractGfsAdminRepo
@@ -134,50 +136,44 @@ class AdminAuth:
         )
         return token, "ok"
 
-    async def check(self, token: str | None) -> bool:
-        """Return ``True`` iff ``token`` is a valid unexpired session."""
+    async def check(self, token: str | None) -> AdminSession | None:
+        """The unexpired session of ``token``, if it has one."""
         if not token:
-            return False
+            return None
         session = await self._admin_repo.get_session(token)
         if session is None:
-            return False
+            return None
         if session.expires_at < int(time.time()):
             # Expired — purge and reject.
             await self._admin_repo.delete_session(token)
-            return False
-        return True
+            return None
+        return session
 
     async def logout(self, token: str | None) -> None:
         if token:
             await self._admin_repo.delete_session(token)
 
 
-# ─── Middleware ─────────────────────────────────────────────────
+# ─── Sign-in of the routes ──────────────────────────────────────────────
 
 
-def build_admin_middleware(auth: AdminAuth):
-    """Return a middleware that guards ``/admin/api/*``.
+async def _verify_session(request: web.AsyncRequest) -> AdminSession | None:
+    """The live session of the cookie: there is one operator to be."""
+    auth: AdminAuth = request.app[K.gfs_admin_auth_key]
+    return await auth.check(request.cookies.get(SESSION_COOKIE))
 
-    The static ``/admin`` HTML page is NOT gated — a logged-out user
-    still gets the page so the login form renders. Every JSON API call
-    under ``/admin/api/`` demands a valid session cookie.
-    """
 
-    async def _admin_middleware(request: web.AsyncRequest, handler):
-        path = request.path
-        if not path.startswith("/admin/api/"):
-            return await handler(request)
+def _unauthorized(_request: web.AsyncRequest) -> list[str]:
+    raise Answer(web.json_response({"error": "unauthorized"}, status=401))
 
-        cookie = request.cookies.get(SESSION_COOKIE)
-        ok = await auth.check(cookie)
-        if not ok:
-            return web.json_response(
-                {"error": "unauthorized"},
-                status=401,
-            )
-        return await handler(request)
 
-    return _admin_middleware
+#: The sign-in of every ``/admin/api/`` route. Not of the ``/admin`` page: a
+#: logged-out operator still gets it, for its login form.
+ADMIN_AUTH = web.AuthConfig(
+    principal=K.gfs_admin_session_key,
+    verify=_verify_session,
+    challenges=_unauthorized,
+)
 
 
 # ─── Route handlers ─────────────────────────────────────────────────────

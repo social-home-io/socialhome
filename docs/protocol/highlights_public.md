@@ -783,8 +783,8 @@ GFS bundle alone, or `pnpm build` for both.
   `(instance_id, highlight_id)` segment doesn't agree with the resolved
   token, so a stolen token cannot be used to enumerate other
   highlights on the same instance.
-- Per-IP rate-limit on the public landing path uses the existing
-  `build_listing_rate_limit()` middleware (120/min/IP). CORS adds no way
+- The public landing path shares the per-IP rate limit of the public
+  pages (`GfsRouteLimits.pages`, 120/min/IP). CORS adds no way
   around the per-IP limit on the anonymous offer / relay GET (20/min/IP);
   their `429` carries `Access-Control-Allow-Origin` so the page can say so.
 - Author can pull every token instantly via `unpublish`. There's no

@@ -67,8 +67,6 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from wirehawk import web
-
 from ..domain.gfs_space_media import (
     SCOPE_CHANNEL,
     PieceProof,
@@ -82,15 +80,9 @@ from ..domain.gfs_space_media_on_demand import (
     MediaRequestFrame,
     WantedRequest,
 )
-from ..http_server import routed_path
 from ..moment_public_media import is_blob_id
 from ..space_media_hint import SpaceMediaHint
-from .client_address import client_key
 from .node_route import scoped_id
-from .public import (
-    minute_limiter,
-    node_share,
-)
 from .space_media import BodyReadGate
 
 if TYPE_CHECKING:
@@ -817,31 +809,3 @@ class GfsSpaceMediaOnDemand:
             if not await self._demand.claim_live(*key, now=int(time.time())):
                 return MISS
         return MISS
-
-
-def build_space_media_wanted_rate_limit(*, nodes: Callable[[], int] | None = None):
-    """Per-IP limiter for ``POST /gfs/media/{blob_id}/wanted`` (matched on
-    the route it resolved to), shed before any work; cluster-wide with
-    *nodes* (each node allows its share)."""
-    counter = minute_limiter(WANTED_MAX_PER_MINUTE_PER_IP)
-
-    async def _rate_limit(request: web.AsyncRequest, handler):
-        if (
-            request.method != "POST"
-            or routed_path(request) != SPACE_MEDIA_WANTED_ROUTE_CANONICAL
-        ):
-            return await handler(request)
-        limit = WANTED_MAX_PER_MINUTE_PER_IP
-        share = limit if nodes is None else node_share(limit, nodes())
-        if counter.hit(client_key(request), limit=share):
-            resp = web.json_response({"error": "rate_limited"}, status=429)
-            resp.headers["Retry-After"] = "60"
-            resp.headers["Cache-Control"] = "no-store"
-            return resp
-        return await handler(request)
-
-    return _rate_limit
-
-
-#: The reader route as :func:`~socialhome.http_server.routed_path` names it (the limiter).
-SPACE_MEDIA_WANTED_ROUTE_CANONICAL: str = "/gfs/media/{blob_id}/wanted"
