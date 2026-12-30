@@ -20,7 +20,8 @@ import { rateLimitWaitMessage } from './rateLimitWait'
  *
  * The §25.7 throttle on /api/auth/token counts only wrong passwords (10
  * per client address, 5 per username, 15 min); the form surfaces its 429
- * with the wait in minutes.
+ * with the wait in minutes. A login leaves an HttpOnly cookie that gives
+ * this browser attempts of its own for that person; it is no session.
  */
 export function LoginPage() {
   const [username, setUsername] = useState('')

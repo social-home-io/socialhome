@@ -2,21 +2,24 @@
 
 Served on its own port (:class:`~socialhome.dashboard.server.DashboardServer`)
 for a wall tablet. It shares nothing with the main app's request
-pipeline: no ``auth_middleware``, no bearer tokens and **no** HA ingress
+pipeline: no main-app sign-in, no bearer tokens and **no** HA ingress
 headers — on this port ``X-Hass-Source`` / ``X-Remote-User-Name`` come
 straight from the network and are spoofable. The only credential is the
 signed session cookie (:mod:`socialhome.dashboard.auth`) — except under
 ``/api/display/v1/``, the wall-panel API, where the only credential is
 a paired panel's bearer token (:mod:`socialhome.dashboard.display_api`);
-the two never cross.
+the two never cross: each group of routes has its own
+:class:`web.AuthConfig`, and the server asks only that one.
 
-Middleware order: ``Host`` allow-list (DNS rebinding) → body-size cap →
-same-origin check on ``POST`` (not for the panel API, which has no
-cookie authority) → the session guard.
+The server itself refuses a foreign ``Host`` (DNS rebinding,
+:func:`allowed_hosts`). Middleware order: body-size cap → same-origin check
+on ``POST`` (not for the panel API, which has no cookie authority). The
+sign-in follows, for every route not registered as public; with the lock
+below it is the *session guard* other modules speak of.
 
 A privacy-locked session (``SessionClaims.locked``) reaches only
-``/lock`` and ``/unlock``; the guard answers every other non-public
-route itself — the lock screen for a page view, a marker for a
+``/lock`` and ``/unlock``. Every other non-public route has the permission
+:data:`~.keys.UNLOCKED`, and :func:`_authorize` answers in its place — the lock screen for a page view, a marker for a
 ``/fragment/…`` (:data:`~.views.LOCKED_FRAGMENT`), ``423`` for anything
 else (``/avatar/…``, ``/tiles/…``, writes) — so no view can leak a
 person, nor a map tile the area the wall was looking at.
@@ -27,18 +30,16 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import replace
 from urllib.parse import quote, urlsplit
 
 from wirehawk import web
 
 from ..hardening import (
-    SECURITY_HEADERS,
     build_body_size_middleware,
-    install_security_headers,
 )
-from ..http_server import household_server_config
+from ..http_server import Answer, household_server_config
 from ..services.dashboard_display_service import DashboardDisplayService
 from ..services.dashboard_settings_service import DashboardSettingsService
 from .auth import (
@@ -46,11 +47,11 @@ from .auth import (
     REVOKED_LOCKED,
     REVOKED_SIGNED_OUT,
     DashboardAuth,
+    SessionClaims,
     StaleSessionError,
 )
 from .avatars import AvatarImages
 from .display_api import (
-    guard_display_request,
     is_display_api,
     register_display_routes,
 )
@@ -71,6 +72,7 @@ from .keys import (
     SETTINGS_KEY,
     SNAPSHOTS_KEY,
     TILES_KEY,
+    UNLOCKED,
     DashboardPhotos,
     DashboardSnapshots,
     DashboardTiles,
@@ -85,7 +87,6 @@ from .render import DashboardRenderer
 from .views import (
     LOCKED_FRAGMENT,
     LOCKED_HEADER,
-    redirect,
     register_routes,
     render_lock_screen,
     set_session_cookie,
@@ -97,74 +98,50 @@ __all__ = [
     "DASHBOARD_CSP_DIRECTIVES",
     "DEFAULT_LOCAL_HOSTNAMES",
     "MAX_BODY_BYTES",
-    "PUBLIC_PATHS",
-    "ExtraHosts",
+    "SESSION_AUTH",
+    "allowed_hosts",
     "build_dashboard_app",
     "build_dashboard_csp",
     "host_allowed",
     "normalise_host",
 ]
 
-#: Extra host names the dashboard answers to (e.g. an admin-set address):
-#: a fixed iterable, or an async callable read per request.
-ExtraHosts = Iterable[str] | Callable[[], Awaitable[frozenset[str]]]
-
 #: Single-label names always accepted in ``Host`` (the HA OS default).
 DEFAULT_LOCAL_HOSTNAMES = frozenset({"homeassistant"})
 
 #: Home-network name suffixes always accepted in ``Host``.
 LOCAL_HOST_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa")
-_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 #: The dashboard only ever receives a login form.
 MAX_BODY_BYTES = 16 * 1024
 
-#: Reachable without a session (``/static/…`` is matched by prefix).
-#: ``/logout`` is public so a tablet whose session was revoked can still
-#: clear its stale cookie.
-PUBLIC_PATHS = frozenset({"/login", "/enter", "/logout", "/healthz"})
 _STATIC_PREFIX = "/static/"
 _FRAGMENT_PREFIX = "/fragment/"
 _AVATAR_PREFIX = "/avatar/"
 _TILES_PREFIX = "/tiles/"
 _PHOTO_PREFIX = "/photo/"
-#: Loaded by ``<img>`` / page JS: a missing session is a plain 401, never
-#: the login redirect, and a locked tablet gets 423 / the marker.
+#: Loaded by ``<img>`` / page JS: a locked tablet gets 423, not the page.
 _ASSET_PREFIXES = (_AVATAR_PREFIX, _TILES_PREFIX, _PHOTO_PREFIX)
-#: The only non-public routes a privacy-locked tablet reaches.
-_LOCK_PATHS = frozenset({"/lock", "/unlock"})
+_DEFAULT_CSP = build_dashboard_csp()
 
-_PAGE_HEADERS: dict[str, str] = {
-    "X-Frame-Options": "DENY",
+#: On every response, the errors the server answers itself included. A page
+#: that needs another CSP sets its own.
+_SECURITY_HEADERS = web.SecurityHeadersConfig(
+    frame_options=web.FrameOptions.DENY,
     # Not ``no-referrer``: under it browsers send ``Origin: null`` on our
     # own form POSTs, which the same-origin check must refuse. Nothing
     # leaves the origin either way — the dashboard links nowhere else.
-    "Referrer-Policy": "same-origin",
+    referrer_policy=web.ReferrerPolicy.SAME_ORIGIN,
     # Wake lock keeps the wall tablet's screen on (dashboard.js).
-    "Permissions-Policy": (
+    permissions_policy=(
         "camera=(), microphone=(), geolocation=(), screen-wake-lock=(self)"
     ),
-}
+    content_security_policy=_DEFAULT_CSP,
+    extra={"X-XSS-Protection": "0"},
+)
 
 
-_DEFAULT_CSP = build_dashboard_csp()
-
-#: On the errors the server answers itself, which never reach
-#: :func:`_dashboard_headers`: what that hook gives any other error.
-_ERROR_HEADERS: dict[str, str] = {
-    **SECURITY_HEADERS,
-    **_PAGE_HEADERS,
-    "Content-Security-Policy": _DEFAULT_CSP,
-    "Cache-Control": "no-store",
-}
-
-
-async def _dashboard_headers(
-    request: web.Request, response: web.StreamResponse
-) -> None:
-    for name, value in _PAGE_HEADERS.items():
-        response.headers[name] = value
-    response.headers.setdefault("Content-Security-Policy", _DEFAULT_CSP)
+async def _no_store(request: web.Request, response: web.StreamResponse) -> None:
     if request.path.startswith(_STATIC_PREFIX):
         return
     if (
@@ -186,7 +163,8 @@ def normalise_host(name: str) -> str:
 
 
 def host_allowed(host: str, extra: frozenset[str]) -> bool:
-    """May the dashboard answer a request whose ``Host`` is ``host``?
+    """Will the dashboard answer a request whose ``Host`` is ``host``? The
+    server decides (:func:`allowed_hosts`); this tells the admin beforehand.
 
     The port is ignored. Accepted: IP literals (IPv6 bracketed),
     ``localhost``, home-network suffixes (:data:`LOCAL_HOST_SUFFIXES`) and
@@ -198,7 +176,7 @@ def host_allowed(host: str, extra: frozenset[str]) -> bool:
     with the victim browser's cookie.
     """
     text = host.strip().lower()
-    if text.startswith("["):
+    if text.startswith("[") and "%" not in text:  # browsers send no zone
         end = text.find("]")
         rest = text[end + 1 :]
         if end == -1 or (rest and re.fullmatch(r":\d{1,5}", rest) is None):
@@ -224,37 +202,31 @@ def host_allowed(host: str, extra: frozenset[str]) -> bool:
         pass
     else:
         return True
-    labels = name.split(".")
-    if not all(_LABEL.fullmatch(label) for label in labels):
-        return False
-    return len(labels) > 1 and name.endswith(LOCAL_HOST_SUFFIXES)
+    return name.endswith(LOCAL_HOST_SUFFIXES)
 
 
-def _build_host_middleware(extra_hosts: ExtraHosts, local_hostnames: Iterable[str]):
-    local = frozenset(normalise_host(h) for h in local_hostnames)
-    if callable(extra_hosts):
-        dynamic = extra_hosts
+def allowed_hosts(names: Iterable[str]) -> tuple[str | web.HostGroup, ...]:
+    """``ServerConfig(allowed_hosts=...)`` of the dashboard: what
+    :func:`host_allowed` accepts with ``names`` as its ``extra``.
 
-        async def allowed_extra() -> frozenset[str]:
-            return local | frozenset(normalise_host(h) for h in await dynamic())
-
-    else:
-        fixed = local | frozenset(normalise_host(h) for h in extra_hosts)
-
-        async def allowed_extra() -> frozenset[str]:
-            return fixed
-
-    async def middleware(request: web.AsyncRequest, handler) -> web.StreamResponse:
-        if not host_allowed(request.host, await allowed_extra()):
-            log.info("household dashboard: refused request for a foreign Host")
-            return web.Response(status=421, text="Misdirected Request")
-        return await handler(request)
-
-    return middleware
-
-
-def _is_public(path: str) -> bool:
-    return path in PUBLIC_PATHS or path.startswith(_STATIC_PREFIX)
+    A name no browser could send (a machine called ``my box``) is left out, so
+    it can't keep the dashboard from starting.
+    """
+    usable = []
+    for name in sorted({normalise_host(n) for n in names}):
+        try:
+            web.ServerConfig(allowed_hosts=[name])
+        except ValueError:
+            log.warning("household dashboard: %r is not a usable host name", name)
+        else:
+            usable.append(name)
+    return (
+        web.HostGroup.IP_ADDRESSES,
+        "localhost",
+        *sorted(DEFAULT_LOCAL_HOSTNAMES),
+        *(f"*{suffix}" for suffix in LOCAL_HOST_SUFFIXES),
+        *usable,
+    )
 
 
 def _same_origin(request: web.AsyncRequest) -> bool:
@@ -286,52 +258,76 @@ async def _csrf_middleware(request: web.AsyncRequest, handler) -> web.StreamResp
     return await handler(request)
 
 
-async def _session_guard(request: web.AsyncRequest, handler) -> web.StreamResponse:
-    if is_display_api(request.path):
-        # Bearer token only — the tablet cookie is never consulted here.
-        return await guard_display_request(request, handler)
-    if _is_public(request.path):
-        return await handler(request)
+async def _verify_session(request: web.AsyncRequest) -> SessionClaims | None:
+    """The session of the tablet's cookie."""
     auth = request.app[AUTH_KEY]
     claims = await auth.verify(request.cookies.get(COOKIE_NAME))
     if claims is None:
-        # Only a page view (GET) is sent to the login form; HEAD, POST and
-        # ``/fragment/`` requests (fetched by page JS) get a plain 401.
-        if request.method == "GET" and not request.path.startswith(
-            (_FRAGMENT_PREFIX, _TILES_PREFIX)
-        ):
-            return redirect(
-                "/login?next=" + quote(request.path_qs, safe=""), status=302
-            )
-        return web.Response(status=401, text="Unauthorized")
+        return None
     auth.touch()
     if claims.locked and not (await request.app[SETTINGS_KEY].get()).pin_set:
         # The PIN was removed: nothing could unlock this tablet any more.
         claims = replace(claims, locked=False)
-    request[CLAIMS_KEY] = claims
-    if claims.locked and request.path not in _LOCK_PATHS:
-        response = await _locked_response(request)
-    else:
-        response = await handler(request)
-    if _may_renew(request, response) and auth.needs_renewal(claims):
-        # Re-checked now, not at the top: a ``/lock`` (or a PIN sign-out)
-        # may have revoked this cookie while the request was in flight.
-        reason = auth.revocation(claims)
-        if reason != REVOKED_SIGNED_OUT:
-            try:
-                renewed = await auth.issue(
-                    claims.keep,
-                    locked=claims.locked or reason == REVOKED_LOCKED,
-                    # Same session: same revocation entry, same PIN bucket.
-                    session_id=claims.session_id,
-                    continuing=claims,
-                )
-            except StaleSessionError:
-                # The cookie key was replaced while this was in flight:
-                # the session is signed out — nothing to renew.
-                return response
-            await set_session_cookie(response, request, renewed, keep=claims.keep)
-    return response
+    return claims
+
+
+async def _authorize(
+    request: web.AsyncRequest, claims: SessionClaims, permissions: frozenset[str]
+) -> bool:
+    """:data:`~.keys.UNLOCKED` for a tablet that isn't privacy-locked; a locked
+    one gets :func:`_locked_response` instead of the route."""
+    if permissions != {UNLOCKED}:
+        return False  # a permission nobody checks opens nothing
+    if claims.locked:
+        raise Answer(await _locked_response(request))
+    return True
+
+
+def _ask_to_sign_in(request: web.AsyncRequest) -> list[str]:
+    # Only a page view (GET) is sent to the login form; HEAD, POST and
+    # ``/fragment/`` requests (fetched by page JS) get a plain 401.
+    if request.method == "GET" and not request.path.startswith(
+        (_FRAGMENT_PREFIX, _TILES_PREFIX)
+    ):
+        raise web.HTTPFound("/login?next=" + quote(request.path_qs, safe=""))
+    raise web.HTTPUnauthorized(text="Unauthorized")
+
+
+#: The tablets' sign-in: the session cookie.
+SESSION_AUTH = web.AuthConfig(
+    principal=CLAIMS_KEY,
+    verify=_verify_session,
+    authorize=_authorize,
+    challenges=_ask_to_sign_in,
+)
+
+
+async def _renew_session(request: web.Request, response: web.StreamResponse) -> None:
+    """A new cookie for a tablet in use, with the page it loads."""
+    claims = request.get(CLAIMS_KEY)
+    if claims is None or not _may_renew(request, response):
+        return
+    auth = request.app[AUTH_KEY]
+    if not auth.needs_renewal(claims):
+        return
+    # Re-checked now, not at the sign-in: a ``/lock`` (or a PIN sign-out)
+    # may have revoked this cookie while the request was in flight.
+    reason = auth.revocation(claims)
+    if reason == REVOKED_SIGNED_OUT:
+        return
+    try:
+        renewed = await auth.issue(
+            claims.keep,
+            locked=claims.locked or reason == REVOKED_LOCKED,
+            # Same session: same revocation entry, same PIN bucket.
+            session_id=claims.session_id,
+            continuing=claims,
+        )
+    except StaleSessionError:
+        # The cookie key was replaced while this was in flight: the session
+        # is signed out — nothing to renew.
+        return
+    await set_session_cookie(response, request, renewed, keep=claims.keep)
 
 
 #: The page routes whose loads renew the cookie (an allow-list): Home,
@@ -339,7 +335,7 @@ async def _session_guard(request: web.AsyncRequest, handler) -> web.StreamRespon
 _RENEWING_PATH = re.compile(r"/(?:p/[^/]+|messages|notes|map)?")
 
 
-def _may_renew(request: web.AsyncRequest, response: web.StreamResponse) -> bool:
+def _may_renew(request: web.Request, response: web.StreamResponse) -> bool:
     """Only a ``200`` page load (``GET`` / ``HEAD`` of ``/``,
     ``/messages``, ``/notes``, ``/map`` or ``/p/{id}``) renews the cookie
     — an allow-list by path and status. Never a ``/fragment/`` fetch, an
@@ -350,10 +346,10 @@ def _may_renew(request: web.AsyncRequest, response: web.StreamResponse) -> bool:
     tab's 303 (at night; Map also with nobody located). And never over a
     cookie the view set itself.
 
-    A *locked* tablet is answered by the guard with the lock screen, a
+    A *locked* tablet is answered with the lock screen, a
     ``200`` on any of these paths (even ``/p/<unknown>`` or a tab that is
     off) — so it does renew, into a cookie that is still locked
-    (:func:`_session_guard` re-issues ``locked``). Harmless: it only
+    (:func:`_renew_session` re-issues ``locked``). Harmless: it only
     keeps the locked session alive."""
     return (
         request.method in ("GET", "HEAD")
@@ -363,7 +359,7 @@ def _may_renew(request: web.AsyncRequest, response: web.StreamResponse) -> bool:
     )
 
 
-async def _locked_response(request: web.AsyncRequest) -> web.StreamResponse:
+async def _locked_response(request: web.AsyncRequest) -> web.Response:
     """What a privacy-locked tablet gets instead of any content route."""
     if request.path.startswith(_FRAGMENT_PREFIX):
         return web.Response(
@@ -392,15 +388,13 @@ def build_dashboard_app(
     snapshots: DashboardSnapshots,
     tiles: DashboardTiles | None = None,
     photos: DashboardPhotos | None = None,
-    extra_hosts: ExtraHosts = (),
-    local_hostnames: frozenset[str] = frozenset(),
+    hosts: Iterable[str] = (),
 ) -> web.Application:
     """A fresh dashboard application (one per :meth:`DashboardServer.start`).
 
-    ``local_hostnames`` are this machine's own names (the caller resolves
-    them once, e.g. from :func:`socket.gethostname`); with ``homeassistant``
-    and ``extra_hosts`` they are the only single-label ``Host`` values the
-    dashboard answers.
+    ``hosts`` are the names it answers to besides the home-network ones
+    (:func:`allowed_hosts`): this machine's own and that of the admin-set
+    address.
 
     Its ``config`` holds the server settings but the address, which
     :class:`~.server.DashboardServer` decides.
@@ -412,16 +406,17 @@ def build_dashboard_app(
     app = web.Application(
         config=household_server_config(
             max_body_size=MAX_BODY_BYTES,
-            error_headers=_ERROR_HEADERS,
+            security_headers=_SECURITY_HEADERS,
+            error_headers={"Cache-Control": "no-store"},
+            allowed_hosts=allowed_hosts(hosts),
         ),
         middlewares=[
-            _build_host_middleware(extra_hosts, local_hostnames),
             build_body_size_middleware(
                 json_max_bytes=MAX_BODY_BYTES, media_max_bytes=MAX_BODY_BYTES
             ),
             _csrf_middleware,
-            _session_guard,
         ],
+        auth=SESSION_AUTH,
     )
     app[SETTINGS_KEY] = settings_service
     app[AUTH_KEY] = auth
@@ -444,9 +439,8 @@ def build_dashboard_app(
     if photos is not None:
         app[PHOTOS_KEY] = photos
         app[PHOTO_PICTURES_KEY] = PhotoPictures()
-    install_security_headers(app)
-    # After the shared hook (which only ``setdefault``s), so these win.
-    app.on_response_prepare.append(_dashboard_headers)
+    app.on_response_prepare.append(_no_store)
+    app.on_response_prepare.append(_renew_session)
     register_routes(app)
     register_display_routes(app)
     return app

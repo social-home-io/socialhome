@@ -40,6 +40,8 @@ from ...gfs_proof import PROOF_ROUTE
 from .. import admin as admin_mod
 from ..link_preview import SPACE_IMAGE_ROUTE
 from ..public import handle_invite_page, handle_landing, handle_space_page
+from ..route_limits import GfsRouteLimits
+from ..viewer_cors import VIEWER_POST, VIEWER_READ
 from .admin import (
     AdminAppealCollectionView,
     AdminAppealDecideView,
@@ -162,6 +164,7 @@ from .ws import GfsWebSocketView
 def register_routes(
     app: web.Application,
     *,
+    limits: GfsRouteLimits,
     admin_ui_dir: Path,
     public_static_dir: Path | None = None,
 ) -> None:
@@ -179,14 +182,14 @@ def register_routes(
     # then POST to ``/gfs/register`` with ``{token, instance_id,
     # public_key}``.
     app.router.add_view("/gfs/info", GfsInfoView)
-    app.router.add_view("/gfs/register", RegisterView)
+    app.router.add_view("/gfs/register", RegisterView, rate_limit=limits.register)
     # Proof of possession: the GFS signs a household's fresh nonce, bound to
     # its own base_url, so a host replaying ``/gfs/info`` elsewhere can't pass
     # for it. Unauthenticated, identity-free, rate-limited per IP.
-    app.router.add_view(PROOF_ROUTE, GfsProofView)
+    app.router.add_view(PROOF_ROUTE, GfsProofView, rate_limit=limits.proof)
     # Open sign-up (operator opt-in): a fresh pairing token over JSON, so
     # household onboarding can connect without scanning the QR code.
-    app.router.add_view("/gfs/signup-token", SignupTokenView)
+    app.router.add_view("/gfs/signup-token", SignupTokenView, rate_limit=limits.signup)
     # Signed self-service rename for an already-registered instance — the
     # pairing token is single-use, so re-registering to change the name
     # isn't possible (verify-then-mutate against the registered pubkey).
@@ -198,39 +201,65 @@ def register_routes(
     # Opaque household-to-household relay (§D2b invite bootstrap). Anonymous
     # by design: the body names only the recipient, the payload is sealed
     # end-to-end, and every well-formed request gets the same 202.
-    app.router.add_view("/gfs/envelope", EnvelopeRelayView)
+    app.router.add_view("/gfs/envelope", EnvelopeRelayView, rate_limit=limits.envelope)
     # ONE sealed frame for many mailboxes (v_91): the body is stored once and
     # pushed byte-identical to each; the same uniform 202.
-    app.router.add_view(ENVELOPE_MULTI_PATH, EnvelopeMultiRelayView)
+    app.router.add_view(
+        ENVELOPE_MULTI_PATH, EnvelopeMultiRelayView, rate_limit=limits.envelope_multi
+    )
     # Anonymous per-space mailboxes (GFS redesign PR 1): register a mailbox
     # key with proof of possession, claim its frames on a socket of its own.
-    app.router.add_view(MAILBOX_REGISTER_ROUTE, MailboxRegisterView)
-    app.router.add_view(MAILBOX_WS_ROUTE, MailboxWebSocketView)
+    app.router.add_view(
+        MAILBOX_REGISTER_ROUTE, MailboxRegisterView, rate_limit=limits.mailbox_register
+    )
+    app.router.add_view(
+        MAILBOX_WS_ROUTE, MailboxWebSocketView, rate_limit=limits.mailbox_claim
+    )
     # Drop a mailbox when the household leaves its space (redesign PR 2):
     # signed by the mailbox key, the same answer whatever happened.
-    app.router.add_view(MAILBOX_UNREGISTER_ROUTE, MailboxUnregisterView)
+    app.router.add_view(
+        MAILBOX_UNREGISTER_ROUTE,
+        MailboxUnregisterView,
+        rate_limit=limits.mailbox_unregister,
+    )
     # A registered household's daily batch of anonymous registration
     # tickets (Privacy Pass): signed by the household, blind-signed here.
-    app.router.add_view(MAILBOX_TICKETS_ROUTE, MailboxTicketsView)
+    app.router.add_view(
+        MAILBOX_TICKETS_ROUTE, MailboxTicketsView, rate_limit=limits.mailbox_tickets
+    )
     # The encrypted, short-lived space media cache: ONE scope-free path —
     # upload (PUT) and fetch (GET) by address, and a delete. The scope (a
     # space's opaque channel) rides only inside the signed claim / delete
     # body, never in the URL.
     app.router.add_view(SPACE_MEDIA_ROUTE, GfsMediaView)
-    app.router.add_view(SPACE_MEDIA_DELETE_ROUTE, GfsMediaDeleteView)
+    # The upload alone is limited, not the fetch: a CDN serves most of those.
+    app.add_route(
+        "PUT", SPACE_MEDIA_ROUTE, GfsMediaView, rate_limit=limits.space_media_writes
+    )
+    app.router.add_view(
+        SPACE_MEDIA_DELETE_ROUTE,
+        GfsMediaDeleteView,
+        rate_limit=limits.space_media_writes,
+    )
     # v_83 — on demand: a reader asks for a blob it missed (scope in the
     # body); the asked holder serves it to a ticket naming this node (the
     # balancer routes it here, like a highlight relay) or declines.
-    app.router.add_view(SPACE_MEDIA_WANTED_ROUTE, GfsMediaWantedView)
+    app.router.add_view(
+        SPACE_MEDIA_WANTED_ROUTE,
+        GfsMediaWantedView,
+        rate_limit=limits.space_media_wanted,
+    )
     app.router.add_view(SPACE_MEDIA_SERVE_ROUTE, GfsMediaServeView)
     app.router.add_view(SPACE_MEDIA_DECLINE_ROUTE, GfsMediaDeclineView)
     # Opaque channels (v_51 private, v_96 global) — every id in the body.
-    app.router.add_view(CHANNEL_REGISTER_ROUTE, ChannelRegisterView)
-    app.router.add_view(CHANNEL_EPOCH_ROUTE, ChannelEpochView)
-    app.router.add_view(CHANNEL_UNREGISTER_ROUTE, ChannelUnregisterView)
-    app.router.add_view(CHANNEL_SUBSCRIBE_ROUTE, ChannelSubscribeView)
-    app.router.add_view(CHANNEL_UNSUBSCRIBE_ROUTE, ChannelUnsubscribeView)
-    app.router.add_view(CHANNEL_PUBLISH_ANON_ROUTE, ChannelPublishAnonView)
+    channels = web.RouteTableDef(rate_limit=limits.channels)
+    channels.add_view(CHANNEL_REGISTER_ROUTE, ChannelRegisterView)
+    channels.add_view(CHANNEL_EPOCH_ROUTE, ChannelEpochView)
+    channels.add_view(CHANNEL_UNREGISTER_ROUTE, ChannelUnregisterView)
+    channels.add_view(CHANNEL_SUBSCRIBE_ROUTE, ChannelSubscribeView)
+    channels.add_view(CHANNEL_UNSUBSCRIBE_ROUTE, ChannelUnsubscribeView)
+    channels.add_view(CHANNEL_PUBLISH_ANON_ROUTE, ChannelPublishAnonView)
+    app.add_routes(channels)
     app.router.add_view("/gfs/report", ReportView)
     app.router.add_view("/gfs/appeal", AppealView)
     app.router.add_view("/gfs/spaces", SpacesListView)
@@ -249,16 +278,36 @@ def register_routes(
 
     # Public SSR pages (spec §24.7 / §24.8) — staying procedural since
     # they only implement GET and need no auth / body parsing.
-    app.add_route("GET", "/", handle_landing)
-    app.add_route("GET", "/spaces/{slug}", handle_space_page)
-    app.add_route("GET", "/join/{gfs_token}", handle_invite_page)
+    app.add_route("GET", "/", handle_landing, rate_limit=limits.pages)
+    app.add_route("GET", "/spaces/{slug}", handle_space_page, rate_limit=limits.pages)
+    app.add_route(
+        "GET", "/join/{gfs_token}", handle_invite_page, rate_limit=limits.pages
+    )
     # Their content as JSON for the pinned viewer (``..public_viewer``), which
     # the pages above redirect to when one is configured. Anonymous,
     # cross-origin (``..viewer_cors``), rate limited with the pages.
-    app.router.add_view("/gfs/pages/spaces/{space_id}", SpacePageDataView)
-    app.router.add_view(SPACE_IMAGE_ROUTE, SpacePageImageView)
-    app.router.add_view("/gfs/pages/invite", InvitePageDataView)
-    app.router.add_view("/gfs/pages/people/{user_id}", PersonPageDataView)
+    app.router.add_view(
+        "/gfs/pages/spaces/{space_id}",
+        SpacePageDataView,
+        cors=VIEWER_READ,
+        rate_limit=limits.viewer_pages,
+    )
+    app.router.add_view(
+        SPACE_IMAGE_ROUTE, SpacePageImageView, rate_limit=limits.viewer_pages
+    )
+    app.router.add_view(
+        "/gfs/pages/invite",
+        InvitePageDataView,
+        rate_limit=limits.viewer_pages,
+        cors=VIEWER_POST,
+        cross_site=web.CrossSite.ALLOW,
+    )
+    app.router.add_view(
+        "/gfs/pages/people/{user_id}",
+        PersonPageDataView,
+        cors=VIEWER_READ,
+        rate_limit=limits.viewer_pages,
+    )
 
     # Cluster (spec §24.10).
     app.router.add_view("/cluster/sync", ClusterSyncView)
@@ -294,24 +343,44 @@ def register_routes(
     app.router.add_view(
         "/highlight/{instance_id}/{highlight_id}/{token}",
         HighlightPublicLandingView,
+        rate_limit=limits.pages,
     )
 
     # Public-viewer signalling for the public-highlight flow. The offer
     # endpoint is anonymous (token-gated); the answer endpoints are
     # Ed25519-signed by the author SH (``routes.rtc._rtc_authenticate``).
-    app.router.add_view("/gfs/highlights/ice-servers", HighlightIceServersView)
-    app.router.add_view("/gfs/highlight_rtc/offer", HighlightRtcOfferView)
+    app.router.add_view(
+        "/gfs/highlights/ice-servers",
+        HighlightIceServersView,
+        cors=VIEWER_READ,
+        rate_limit=limits.ice_servers,
+    )
+    app.router.add_view(
+        "/gfs/highlight_rtc/offer",
+        HighlightRtcOfferView,
+        rate_limit=limits.public_rtc,
+        cors=VIEWER_POST,
+        cross_site=web.CrossSite.ALLOW,
+    )
     app.router.add_view(
         "/gfs/highlight_rtc/session/{session_id}",
         HighlightRtcSessionView,
+        cors=VIEWER_READ,
     )
-    app.router.add_view("/gfs/highlight_rtc/ice/viewer", HighlightRtcViewerIceView)
+    app.router.add_view(
+        "/gfs/highlight_rtc/ice/viewer",
+        HighlightRtcViewerIceView,
+        cors=VIEWER_POST,
+        cross_site=web.CrossSite.ALLOW,
+    )
     app.router.add_view("/gfs/highlight_rtc/answer", HighlightRtcAnswerView)
     app.router.add_view("/gfs/highlight_rtc/ice/author", HighlightRtcAuthorIceView)
     # GFS-relay fallback: anon guest stream (token-gated) + signed author upload.
     app.router.add_view(
         "/gfs/highlight_rtc/relay/{instance_id}/{highlight_id}",
         HighlightRelayStreamView,
+        rate_limit=limits.public_rtc,
+        cors=VIEWER_READ,
     )
     app.router.add_view(
         "/gfs/highlight_rtc/relay-stream/{relay_id}",
@@ -371,49 +440,51 @@ def register_routes(
         # The landing page references ``/static/highlight_public_viewer.js``.
         app.add_static("/static/", public_static_dir, index=None)
 
-    # Admin JSON API (all behind admin_auth_middleware).
-    app.router.add_view("/admin/api/overview", AdminOverviewView)
-    app.router.add_view("/admin/api/clients", AdminClientCollectionView)
-    app.router.add_view(
+    # Admin JSON API: each route asks for the operator's session.
+    admin = web.RouteTableDef(auth=admin_mod.ADMIN_AUTH)
+    admin.add_view("/admin/api/overview", AdminOverviewView)
+    admin.add_view("/admin/api/clients", AdminClientCollectionView)
+    admin.add_view(
         "/admin/api/clients/{instance_id}/{action}",
         AdminClientActionView,
     )
-    app.router.add_view("/admin/api/spaces", AdminSpaceCollectionView)
-    app.router.add_view(
+    admin.add_view("/admin/api/spaces", AdminSpaceCollectionView)
+    admin.add_view(
         "/admin/api/spaces/{space_id}/{action}",
         AdminSpaceActionView,
     )
-    app.router.add_view("/admin/api/policy", AdminPolicyView)
-    app.router.add_view("/admin/api/branding", AdminBrandingView)
-    app.router.add_view(
+    admin.add_view("/admin/api/policy", AdminPolicyView)
+    admin.add_view("/admin/api/branding", AdminBrandingView)
+    admin.add_view(
         "/admin/api/branding/header-image",
         AdminBrandingHeaderImageView,
     )
-    app.router.add_view("/admin/api/reports", AdminReportCollectionView)
-    app.router.add_view(
+    admin.add_view("/admin/api/reports", AdminReportCollectionView)
+    admin.add_view(
         "/admin/api/reports/{report_id}/review",
         AdminReportReviewView,
     )
-    app.router.add_view("/admin/api/appeals", AdminAppealCollectionView)
-    app.router.add_view(
+    admin.add_view("/admin/api/appeals", AdminAppealCollectionView)
+    admin.add_view(
         "/admin/api/appeals/{appeal_id}/decide",
         AdminAppealDecideView,
     )
-    app.router.add_view("/admin/api/audit", AdminAuditView)
+    admin.add_view("/admin/api/audit", AdminAuditView)
 
-    app.router.add_view("/admin/api/cluster", AdminClusterCollectionView)
-    app.router.add_view(
+    admin.add_view("/admin/api/cluster", AdminClusterCollectionView)
+    admin.add_view(
         "/admin/api/cluster/peers",
         AdminClusterPeerCollectionView,
     )
-    app.router.add_view(
+    admin.add_view(
         "/admin/api/cluster/peers/{node_id}",
         AdminClusterPeerDetailView,
     )
-    app.router.add_view(
+    admin.add_view(
         "/admin/api/cluster/peers/{node_id}/ping",
         AdminClusterPeerPingView,
     )
+    app.add_routes(admin)
 
 
 __all__ = ["register_routes"]

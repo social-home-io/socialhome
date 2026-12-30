@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from dataclasses import replace
 
 import pytest
 from wirehawk import web
@@ -13,10 +14,10 @@ from socialhome.domain.errors import PayloadTooLargeError
 from socialhome.hardening import (
     DEFAULT_JSON_MAX_BYTES,
     DEFAULT_MEDIA_MAX_BYTES,
+    SECURITY_HEADERS,
     build_body_size_middleware,
     build_cors_deny_middleware,
     expect_upload,
-    install_security_headers,
     iter_part_chunks,
     open_multipart,
     read_body_capped,
@@ -162,7 +163,7 @@ async def test_large_upload_route_has_its_own_declared_cap():
 
 #: The household's ceiling on any body read.
 _ONE_MIB = household_server_config(
-    max_body_size=DEFAULT_JSON_MAX_BYTES, error_headers={}
+    max_body_size=DEFAULT_JSON_MAX_BYTES, security_headers=SECURITY_HEADERS
 )
 
 
@@ -340,6 +341,32 @@ async def test_only_an_upload_may_stall_for_five_minutes(app_client):
     assert (await client.post("/form", files=_form(b"x"))).json() == 300
 
 
+async def test_only_an_upload_may_take_as_long_as_it_takes(app_client):
+    """A trickled body never stalls: the server's total ends it, unless the
+    route said it takes an upload."""
+
+    async def capped(request: web.AsyncRequest) -> web.Response:
+        return web.json_response(len(await read_body_capped(request, 4096)))
+
+    async def upload(request: web.AsyncRequest) -> web.Response:
+        expect_upload(request, 4096)
+        return web.json_response(len(await read_body_capped(request, 4096)))
+
+    async def trickle():
+        for _ in range(8):
+            yield b"x"
+            await asyncio.sleep(0.1)
+
+    app = web.Application(
+        config=replace(_ONE_MIB, timeouts=web.ServerTimeouts(body_total=0.3))
+    )
+    app.router.add_route("POST", "/capped", capped)
+    app.router.add_route("POST", "/upload", upload)
+    client = await app_client(app)
+    assert (await client.post("/capped", content=trickle())).status_code == 408
+    assert (await client.post("/upload", content=trickle())).json() == 8
+
+
 # ─── CORS-deny middleware ────────────────────────────────────────────────
 
 
@@ -380,6 +407,28 @@ async def test_allowed_origin_passes_with_acao(cors_client):
     assert r.status_code == 200
     assert r.headers["Access-Control-Allow-Origin"] == "https://allowed.example"
     assert r.headers["Access-Control-Allow-Credentials"] == "true"
+
+
+async def test_an_allowed_origin_can_read_a_raised_refusal(app_client):
+    """The server's 401 and 403 are raised: without the headers the browser
+    hides them, and the app can't tell that its session has ended."""
+
+    async def refuse(_request: web.AsyncRequest) -> web.Response:
+        raise web.HTTPUnauthorized
+
+    app = web.Application(
+        middlewares=[
+            build_cors_deny_middleware(allowed_origins=("https://allowed.example",))
+        ]
+    )
+    app.add_route("GET", "/", refuse)
+    client = await app_client(app)
+    r = await client.get("/", headers={"Origin": "https://allowed.example"})
+    assert r.status_code == 401
+    assert r.headers["Access-Control-Allow-Origin"] == "https://allowed.example"
+    assert r.headers["Access-Control-Allow-Credentials"] == "true"
+    r = await client.get("/")
+    assert "Access-Control-Allow-Origin" not in r.headers
 
 
 async def test_a_websocket_from_an_allowed_origin_ends_cleanly(app_client, caplog):
@@ -549,8 +598,7 @@ async def test_permissions_policy_allows_same_origin_camera_and_microphone(
     async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
-    app = web.Application()
-    install_security_headers(app)
+    app = web.Application(config=web.ServerConfig(security_headers=SECURITY_HEADERS))
     app.router.add_route("GET", "/", echo)
     tc = await app_client(app)
     r = await tc.get("/")
@@ -574,8 +622,7 @@ async def test_security_headers_let_the_ha_ingress_panel_frame_the_spa(app_clien
     async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
-    app = web.Application()
-    install_security_headers(app)
+    app = web.Application(config=web.ServerConfig(security_headers=SECURITY_HEADERS))
     app.router.add_route("GET", "/", echo)
     tc = await app_client(app)
     r = await tc.get("/")
@@ -596,8 +643,7 @@ async def test_security_headers_reach_streamed_responses(app_client):
         await resp.write_eof()
         return resp
 
-    app = web.Application()
-    install_security_headers(app)
+    app = web.Application(config=web.ServerConfig(security_headers=SECURITY_HEADERS))
     app.router.add_route("GET", "/", stream)
     tc = await app_client(app)
     r = await tc.get("/")

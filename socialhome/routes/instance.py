@@ -5,7 +5,7 @@ response carries the deployment mode, the adapter's capability set, and
 the first-boot setup flag so the SPA knows whether to route the user
 to `/setup` instead of `/login`.
 
-Public path — no auth required, intentionally. The SPA needs this
+Public route — no auth required, intentionally. The SPA needs this
 *before* it has a token.
 """
 

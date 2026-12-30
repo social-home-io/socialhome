@@ -321,7 +321,7 @@ async def test_bundle_path_traversal_blocked(client):
 
     1. URL-path ``..`` sequences — the client normalises these before sending,
        so ``/api/apps/{id}/bundle/../../secret`` resolves to ``/api/apps/secret``,
-       which doesn't match the bundle public-path pattern and the auth middleware
+       which is no public route: the server
        returns 401 before the handler is reached.  Safe: the outside file is never
        served.
 

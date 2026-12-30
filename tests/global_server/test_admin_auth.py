@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import threading
 from dataclasses import replace
 from urllib.parse import urlsplit
 
 import pytest
+from wirehawk import web
 
+from socialhome.global_server import admin as admin_mod
 from socialhome.global_server.admin import (
+    ADMIN_AUTH,
     BRUTE_FORCE_MAX_ATTEMPTS,
     LOGIN_MAX_BODY_BYTES,
     SESSION_COOKIE,
@@ -141,6 +146,49 @@ async def test_admin_api_requires_cookie(client):
     assert resp.status_code == 401
 
 
+@pytest.mark.security
+async def test_every_admin_api_route_asks_for_the_session(client):
+    """The routes registered outside the ``admin`` table are the login and
+    the page that holds its form."""
+    routes = [
+        r
+        for r in client.app.protection_report().routes
+        if r.path.startswith(("/admin", "/cluster/admin"))
+    ]
+    assert {r.path for r in routes if r.auth is not ADMIN_AUTH} == {
+        "/admin",
+        "/admin/login",
+        "/admin/logout",
+        "/admin/static/{tail}",
+    }
+    checked = 0
+    for r in routes:
+        if r.auth is not ADMIN_AUTH:
+            continue
+        assert r.auth_policy is web.AuthPolicy.REQUIRED, r.path
+        path = re.sub(r"\{[^{}]*\}", "x1", r.path)
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            for cookie in (None, f"{SESSION_COOKIE}=made-up"):
+                headers = {} if cookie is None else {"Cookie": cookie}
+                resp = await client.request(method, path, headers=headers)
+                assert resp.status_code == 401, (method, r.path)
+                assert resp.json() == {"error": "unauthorized"}
+                assert "WWW-Authenticate" not in resp.headers
+        checked += 1
+    assert checked > 10
+
+
+@pytest.mark.security
+async def test_an_expired_session_is_refused_and_forgotten(client):
+    repo = client.app[gfs_admin_repo_key]
+    await repo.create_session("old", expires_at=1)
+    resp = await client.get(
+        "/admin/api/overview", headers={"Cookie": f"{SESSION_COOKIE}=old"}
+    )
+    assert resp.status_code == 401
+    assert await repo.get_session("old") is None
+
+
 async def test_admin_api_accessible_after_login(client):
     ok = await client.post("/admin/login", json={"password": "test-pw-123"})
     assert ok.status_code == 200
@@ -192,3 +240,50 @@ async def test_a_locked_out_client_gets_429_before_sending_its_body(client):
     finally:
         writer.close()
     assert status_line.split()[1] == b"429"
+
+
+async def test_parallel_guesses_do_not_get_past_the_lockout(client):
+    """Guesses sent at once count one after the other, so no more passwords
+    are checked than when they come in turn."""
+    answers = await asyncio.gather(
+        *(
+            client.post("/admin/login", json={"password": f"guess-{i}"})
+            for i in range(BRUTE_FORCE_MAX_ATTEMPTS * 4)
+        )
+    )
+    statuses = [r.status_code for r in answers]
+    assert statuses.count(401) == BRUTE_FORCE_MAX_ATTEMPTS
+    assert statuses.count(429) == BRUTE_FORCE_MAX_ATTEMPTS * 3
+
+
+async def test_right_passwords_do_not_use_up_attempts(client):
+    for _ in range(BRUTE_FORCE_MAX_ATTEMPTS + 1):
+        resp = await client.post("/admin/login", json={"password": "test-pw-123"})
+        assert resp.status_code == 200
+
+
+async def test_a_right_password_gives_back_only_its_own_attempt(client):
+    for _ in range(BRUTE_FORCE_MAX_ATTEMPTS - 1):
+        await client.post("/admin/login", json={"password": "nope"})
+    for password, status in (("test-pw-123", 200), ("nope", 401), ("nope", 429)):
+        resp = await client.post("/admin/login", json={"password": password})
+        assert resp.status_code == status
+
+
+async def test_the_server_answers_while_a_password_is_checked(client, monkeypatch):
+    checking, done = threading.Event(), threading.Event()
+
+    def slow(_password: str, _stored: str) -> bool:
+        checking.set()
+        return done.wait(10) and False
+
+    monkeypatch.setattr(admin_mod, "verify_password", slow)
+    login = asyncio.create_task(client.post("/admin/login", json={"password": "x"}))
+    try:
+        assert await asyncio.to_thread(checking.wait, 5)
+        resp = await asyncio.wait_for(client.get("/healthz"), timeout=5)
+        assert resp.status_code == 200
+        assert not login.done()
+    finally:
+        done.set()
+    assert (await login).status_code == 401

@@ -8,7 +8,7 @@ wirehawk application factory for the GFS relay process. Wires together:
 * Federation service — instance registration, publish, subscribe.
 * Admin service — accept / reject / ban clients + spaces, policy,
   branding, fraud reports, audit log.
-* Admin auth — bcrypt password + session cookie + middleware
+* Admin auth — bcrypt password + session cookie
   (gates every ``/admin/api/*`` route).
 * Public HTTP routes — mounted via :func:`.routes.register_routes`.
 
@@ -41,17 +41,17 @@ from ..db import AsyncDatabase
 from ..hardening import (
     DEFAULT_JSON_MAX_BYTES,
     SECURITY_HEADERS,
-    install_security_headers,
 )
 from ..http_client import JSON_CODEC, new_client
+from ..http_server import BODY_TOTAL_TIMEOUT_S
 from ..pinned_viewer import load_pinned_viewer
 from . import app_keys as K
 from .addressee import GfsAddressee
-from .admin import AdminAuth, build_admin_middleware, hash_password
+from .admin import AdminAuth, hash_password
 from .admin_service import GfsAdminService
 from .blob_store import FsBlobFiles
 from .channel_ring import GfsChannelRing
-from .channels import GfsChannelService, build_channel_rate_limit
+from .channels import GfsChannelService
 from .client_spread import build_client_spread_watch
 from .cluster import ClusterService
 from .cluster_relay import (
@@ -69,9 +69,6 @@ from .config import (
 )
 from .envelope_relay import (
     GfsEnvelopeRelay,
-    build_envelope_multi_rate_limit,
-    build_envelope_rate_limit,
-    build_mailbox_rate_limits,
 )
 from .fan_out_workers import GfsFanOutWorkers
 from .federation import GfsFederationService
@@ -86,13 +83,6 @@ from .moment_public_registry import MomentPublicRegistry
 from .node_route import MisrouteWarning
 from .public import (
     PairingTokenService,
-    build_ice_servers_rate_limit,
-    build_listing_rate_limit,
-    build_proof_rate_limit,
-    build_public_rtc_rate_limit,
-    build_register_rate_limit,
-    build_signup_rate_limit,
-    build_viewer_pages_rate_limit,
     minute_limiter,
 )
 from .public_viewer import build_public_viewer_links
@@ -118,15 +108,15 @@ from .repositories import (
     SqliteGfsUserPictureRepo,
     SqliteGfsUserRegistrationRepo,
 )
+from .route_limits import GfsRouteLimits
 from .routes import register_routes
 from .rtc_transport import GfsRtcSession
 from .space_media import GfsSpaceMediaStore, SpaceMediaLimits
-from .space_media_auth import GfsSpaceMediaAuth, build_space_media_rate_limit
+from .space_media_auth import GfsSpaceMediaAuth
 from .space_media_on_demand import (
     GfsSpaceMediaOnDemand,
-    build_space_media_wanted_rate_limit,
 )
-from .viewer_cors import install_viewer_cors
+from .viewer_cors import cross_site_config
 from .ws_registry import GfsWebSocketRegistry
 
 log = logging.getLogger(__name__)
@@ -268,9 +258,8 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
       bucket in the admin stats).
     * the redacting access log (:mod:`socialhome.access_log`): invite,
       share and revoke tokens never reach an operator's log verbatim.
-    * ``error_headers`` — the security headers on the errors the server
-      answers itself (400 / 413 / 431 …), which skip
-      ``on_response_prepare``.
+    * ``security_headers`` — on every response, the errors the server
+      answers itself (400 / 413 / 431 …) included.
 
     * ``[http]`` (:class:`~.config.HttpServerConfig`) — the connection caps,
       listen backlog, threads, timeouts, HTTP/2 and the access-log switch;
@@ -287,7 +276,7 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
 
     Fixed here, never from the config: one worker process (the in-memory
     registries), the body cap, no compression (BREACH), no debug
-    tracebacks, the error headers and the JSON codec.
+    tracebacks, the security headers and the JSON codec.
     """
     http = config.http
     tls = config.tls
@@ -307,12 +296,15 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
             inline_body_limit=0,
             max_connections=http.max_connections,
             max_connections_per_client=http.max_connections_per_client,
+            max_websockets=http.max_websockets,
             exempt_clients=(*_LOOPBACK, *proxies),
         ),
         timeouts=web.ServerTimeouts(
             keepalive=http.keepalive_timeout,
             request_header=http.request_header_timeout,
             body_read=http.body_read_timeout,
+            # Never shorter than the stall the operator allows.
+            body_total=max(BODY_TOTAL_TIMEOUT_S, http.body_read_timeout),
             write=http.write_timeout,
             shutdown_grace=http.shutdown_grace,
         ),
@@ -338,7 +330,10 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
         access_log=web.AccessLogConfig(
             enabled=http.access_log, formatter=redacting_access_log_formatter
         ),
-        error_headers=SECURITY_HEADERS,
+        # On every response. No Content-Security-Policy: the public HTML pages
+        # carry the strict public-page policy (``html_page.html_response``) and
+        # the picture proxy the media one (``csp.media_response_headers``).
+        security_headers=SECURITY_HEADERS,
     )
 
 
@@ -740,48 +735,18 @@ class GfsApp:
         )
 
     def _build_app(self) -> web.Application:
-        cluster = self.services.cluster
-
-        def live_nodes() -> int:
-            return cluster.live_node_count()
-
         middlewares = [
-            # Outermost, so it sees every request ``strict_paths`` lets
-            # through, those refused further in included: a WARNING when one
+            # It sees every request ``strict_paths`` lets through, those a
+            # route's sign-in or limit refuses included: a WARNING when one
             # client bucket takes most of the traffic (a CDN / proxy the
             # GFS can't see through).
             build_client_spread_watch(),
-            build_admin_middleware(self.services.admin_auth),
-            # The anonymous public limits are cluster-wide: each node allows
-            # its share of the budget over the live nodes (``node_share``).
-            build_listing_rate_limit(nodes=live_nodes),
-            build_viewer_pages_rate_limit(nodes=live_nodes),
-            build_public_rtc_rate_limit(nodes=live_nodes),
-            build_ice_servers_rate_limit(nodes=live_nodes),
-            build_signup_rate_limit(),
-            build_register_rate_limit(),
-            build_proof_rate_limit(),
-            build_envelope_rate_limit(),
-            build_envelope_multi_rate_limit(),
-            *build_mailbox_rate_limits(nodes=live_nodes),
-            build_channel_rate_limit(nodes=live_nodes),
-            build_space_media_rate_limit(nodes=live_nodes),
-            build_space_media_wanted_rate_limit(nodes=live_nodes),
         ]
         app = web.Application(
-            config=gfs_server_config(self.config), middlewares=middlewares
+            config=gfs_server_config(self.config),
+            middlewares=middlewares,
+            cross_site=cross_site_config(self.config),
         )
-        # ``nosniff``, ``X-Frame-Options: SAMEORIGIN``, ``Referrer-Policy``
-        # and ``Permissions-Policy`` on every response — the same hook as
-        # the household app. It sets no Content-Security-Policy itself:
-        # the public HTML pages carry the strict public-page policy
-        # (``html_page.html_response``) and the picture proxy the media
-        # one (``csp.media_response_headers``); ``setdefault`` keeps both.
-        install_security_headers(app)
-        # ``Access-Control-Allow-Origin: *`` + preflight on the anonymous
-        # public-highlight viewer routes only: the pinned viewer page lives
-        # on another origin (``viewer_cors``).
-        install_viewer_cors(app)
         # The traceback of a failed request may hold a token from its path.
         logging.getLogger("wirehawk.web").addFilter(SECRETS_LOG_FILTER)
         return app
@@ -840,6 +805,7 @@ class GfsApp:
         """Mount relay / cluster / rtc / admin / public / static routes."""
         register_routes(
             self.app,
+            limits=GfsRouteLimits(self.services.cluster.live_node_count),
             admin_ui_dir=_ADMIN_UI_DIR,
             public_static_dir=_PUBLIC_STATIC_DIR,
         )

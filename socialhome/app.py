@@ -8,10 +8,10 @@
 4. Create ``EventBus``
 5. Instantiate services (inject repos + bus)
 6. Wire ``NotificationService``
-7. Build auth middleware (``ChainedStrategy``: HA ingress + bearer token)
-8. Build rate-limit middleware
-9. Create ``wirehawk.web.Application`` with middlewares
-10. Mount routes
+7. Build the sign-in (``ChainedStrategy``: HA ingress + bearer token)
+8. Build the rate limits (``RouteLimits``)
+9. Create ``wirehawk.web.Application`` with both and the middlewares
+10. Mount routes, each with who may call it and how often
 11. Register ``on_startup`` (db.startup, ha_bootstrap) and ``on_cleanup`` (db.shutdown)
 
 Entry point: ``python -m socialhome.app`` (or via ``socialhome/__main__.py``).
@@ -41,7 +41,7 @@ from .auth import (
     ChainedStrategy,
     HaIngressStrategy,
     SignedMediaStrategy,
-    require_auth,
+    build_auth_config,
 )
 from .config import Config
 from .crypto import REPLAY_CACHE_WINDOW
@@ -147,7 +147,6 @@ from .hardening import (
     SECURITY_HEADERS,
     build_body_size_middleware,
     build_cors_deny_middleware,
-    install_security_headers,
 )
 from .http_client import new_client, read_capped, total_timeout
 from .http_server import household_server_config
@@ -207,7 +206,7 @@ from .infrastructure.task_deadline_scheduler import TaskDeadlineScheduler
 from .infrastructure.task_recurrence_scheduler import TaskRecurrenceScheduler
 from .infrastructure.user_identity import ensure_user_identities
 from .infrastructure.user_status_expiry_scheduler import UserStatusExpiryScheduler
-from .login_throttle import LoginThrottle
+from .login_throttle import LoginThrottle, derive_known_device_key
 from .media.image_processor import ImageProcessor
 from .media.profile_picture import PublicPictureCache
 from .media.video_processor import VideoProcessor
@@ -220,7 +219,6 @@ from .platform.adapter import Capability, PlatformAdapter
 from .rate_limiter import (
     RateLimiter,
     address_client_key,
-    build_rate_limit_middleware,
     ingress_client_key,
 )
 from .repositories import (
@@ -304,9 +302,10 @@ from .repositories.timetable_repo import (
     SqliteSpaceTimetableRepo,
     SqliteTimetableRepo,
 )
+from .route_limits import RouteLimits
 from .routes import setup_routes
 from .routes.gallery import GALLERY_LARGE_UPLOAD
-from .routes.space_seat_gate import build_space_seat_gate_middleware
+from .routes.space_seat_gate import authorize
 from .services import (
     DmService,
     FeedService,
@@ -3336,10 +3335,7 @@ def _build_household_dashboard(
     async def household_tz() -> str:
         return (await preferences_service.get_household()).tz
 
-    async def extra_hosts() -> frozenset[str]:
-        return address_hosts(await settings.get())
-
-    def build_app() -> web.Application:
+    def build_app(address: str | None) -> web.Application:
         return build_dashboard_app(
             settings_service=settings,
             auth=auth,
@@ -3351,8 +3347,7 @@ def _build_household_dashboard(
             snapshots=snapshots,
             tiles=map_tile_service,
             photos=photos,
-            extra_hosts=extra_hosts,
-            local_hostnames=own_names,
+            hosts=own_names | address_hosts(address),
         )
 
     # Wall panels find the dashboard over mDNS — only where an announcement
@@ -3448,226 +3443,16 @@ def _build_space_moderation(
     return moderation
 
 
-#: Browser-loaded media (``<img src>`` / ``<video src>``) served from this
-#: household's own storage. These GETs authenticate with a signed URL, i.e.
-#: as the constant ``SIGNED_URL_PRINCIPAL``, so they used to land in one
-#: household-wide bucket per first two path segments at the 60/min default:
-#: one Friends page (22+ avatars) 429'd on its third load and the avatars
-#: fell back to initials. Each gets its own looser rule, bucketed per
-#: client address (``per_client_signed_rules``) so one busy browser — or a
-#: leaked URL — can't drain everyone's budget. 600/min still caps what a
-#: single client can pull; the bytes are local, nothing goes upstream.
-#: Behind HA ingress (``Capability.INGRESS``) every browser has the
-#: Supervisor's address, so the client is the Supervisor-stamped HA user
-#: instead (:func:`~socialhome.rate_limiter.ingress_client_key`).
-SIGNED_MEDIA_GET_LIMIT: tuple[int, int] = (600, 60)
-SIGNED_MEDIA_GET_RULES: tuple[str, ...] = (
-    "GET /api/media/*",
-    "GET /api/users/*/picture",
-    "GET /api/spaces/*/members/*/picture",
-    # A space post's author picture (a remote author's, by space-scoped id).
-    "GET /api/spaces/*/authors/*/picture",
-    "GET /api/spaces/*/cover",
-    "GET /api/spaces/*/icon",
-)
-
-
-def _build_middleware(
-    config: Config,
-    limiter: RateLimiter,
-    *,
-    capabilities: frozenset[Capability] = frozenset(),
-):
-    """Compose the HTTP middleware stack.
-
-    Order matters: hardening runs first (cheap rejects), then auth,
-    then per-route rate limiting. This mirrors the §25.7 hardening
-    section in the spec.
-    """
-    # A household gallery video (5 minutes of phone video) is bigger than
-    # the generic media cap; its route streams it to disk under its own.
-    body_size_middleware = build_body_size_middleware(
-        large_uploads=(GALLERY_LARGE_UPLOAD,),
-    )
-    cors_middleware = build_cors_deny_middleware(
-        allowed_origins=config.cors_allowed_origins,
-    )
-    rate_middleware = build_rate_limit_middleware(
-        limiter,
-        default_limit=60,
-        default_window_s=60,
-        # Order matters: the most-specific patterns must come first so
-        # they short-circuit the broader prefix matches that follow.
-        per_client_signed_rules=frozenset(SIGNED_MEDIA_GET_RULES),
-        signed_client_key=(
-            ingress_client_key
-            if Capability.INGRESS in capabilities
-            else address_client_key
-        ),
-        limits={
-            **dict.fromkeys(SIGNED_MEDIA_GET_RULES, SIGNED_MEDIA_GET_LIMIT),
-            # Discover-tab avatars proxied from a GFS: every hit is an
-            # upstream fetch, so — like map tiles — the bucket stays
-            # household-wide (not in ``per_client_signed_rules``) to cap
-            # what a leaked URL can drive at the GFS. Its own rule so it
-            # no longer shares the 60/min ``api/gfs`` default bucket.
-            "GET /api/gfs/*/moments/users/*/picture": (300, 60),
-            # Action endpoints (use ``*`` glob so the {id} segment matches).
-            "/api/spaces/*/ban": (5, 60),  # moderation
-            "/api/calls/*/decline": (10, 60),
-            "/api/calls/*/hangup": (30, 60),
-            # Trickle ICE: every leg of a group-call mesh posts its own
-            # candidates within seconds (5 legs × several candidates), and
-            # the broad ``/api/calls`` limit below would 429 them.
-            "/api/calls/*/ice": (300, 60),
-            # The rest of an in-call browser's traffic gets its own buckets
-            # too: under the broad 10/min ``/api/calls`` limit a callee who
-            # had been in a call within the last minute (``quality`` is
-            # sampled every 10 s) got 429 on ``POST /join`` and its
-            # callee-to-callee leg was never offered. A group callee
-            # answers the ring plus one leg per other callee (≤ 4) and
-            # offers its own legs in one ``join``.
-            "/api/calls/*/answer": (60, 60),
-            "/api/calls/*/join": (30, 60),
-            "/api/calls/*/quality": (30, 60),
-            "/api/calls/ice-servers": (30, 60),
-            # Map tiles — *looser* than the default, and listed ahead of
-            # any broader prefix because ``_pick`` returns the first
-            # match in insertion order. Leaflet's ``<img>`` loads all
-            # authenticate as the constant ``SIGNED_URL_PRINCIPAL``, so
-            # one bucket is shared by every member of the household and
-            # every map on the page; a desktop viewport is ~20 tiles, so
-            # the 60/min default turned the map grey after one pan.
-            # 1200/min covers several members panning several maps while
-            # still capping what a leaked signed URL can drive upstream —
-            # unbounded traffic from the household IP risks an OSMF ban.
-            "/api/map/tiles": (1200, 60),
-            # Conversations — *looser* than the default. Every
-            # ``/api/conversations/...`` path shares one bucket per user,
-            # and opening a single thread costs about 8 requests (list,
-            # item, members, messages, delivery states, gaps, read, …),
-            # so the 60/min default 429'd the 8th thread opened in a
-            # minute and the thread rendered empty. 600/min covers fast
-            # switching between chats and the embedded household chat.
-            "/api/conversations": (600, 60),
-            # Spaces — *looser* than the default for the same reason:
-            # opening one space costs ~10 requests (detail, members, feed,
-            # theme, moderation, proposals, notif-prefs, compat, chat, …),
-            # so the 60/min default 429'd the ~6th space opened in a minute.
-            # The writes worth keeping tight get method rules (they match
-            # the method and whole path, and win over every path rule):
-            # create shares its path with the list, so it needs one.
-            "POST /api/spaces": (20, 60),  # create
-            "POST /api/spaces/join": (20, 60),  # redeem an invite code
-            "POST /api/spaces/*/join-requests": (20, 60),
-            "POST /api/spaces/*/invite-tokens": (30, 60),
-            "POST /api/spaces/*/remote-invites": (30, 60),
-            "POST|DELETE /api/spaces/*/subscribe": (20, 60),
-            "/api/spaces": (600, 60),
-            # Sensitive surfaces — tighter than the 60/min default.
-            "/api/me/tokens": (10, 60),  # API token create
-            # Household posting. A method rule: as a path prefix it also
-            # capped reading a post's comments, reactions and permalink at
-            # 30/min. Those, and commenting / reacting, use the 60/min
-            # default ``api/feed`` bucket.
-            "POST /api/feed/posts": (30, 60),
-            # The home page's corner bundle: refreshed (throttled, ≤ 1 per
-            # 10 s per open page) on live frames, so it gets its own bucket
-            # instead of sharing the 60/min ``api/me`` one with profile
-            # writes. 120/min covers a few open tabs and devices.
-            "GET /api/me/corner": (120, 60),
-            # Bazaar reads: each listing card reads its listing (bids,
-            # offers and saved flag ride along), so a feed of 20 listings
-            # plus the Bazaar page 429'd under the 60/min default. Reads are
-            # local and cheap: 300/min per person. Bids, offers, questions
-            # and saves stay in the 60/min default ``api/bazaar`` bucket.
-            # One rule (one bucket) for the list and every read under it.
-            "GET /api/bazaar*": (300, 60),
-            # Changing who sees today's highlight: each change can send the
-            # day's frames (≤ 30) to every household it adds, so at most 6
-            # changes an hour per author — ≤ 6 × 30 envelopes per added
-            # household an hour, one author's own action.
-            "PATCH /api/highlights/*/audience": (6, 3600),
-            # Composer live link card — each call may make the household
-            # fetch a page (the service adds its own per-member and
-            # household fetch budget on top).
-            "/api/link-preview": (30, 60),
-            # Resolving a scanned / pasted GFS invite link: each call makes
-            # the household ask that GFS once (an anonymous request).
-            "POST /api/spaces/invite-link": (10, 60),
-            # App messages (moves) get their own bucket (C#31): a game's
-            # move is a store write plus a send, and every app call shared
-            # the 60/min ``/api/apps`` default, so a quick game 429'd. Each
-            # send is one envelope to one household (never a fan-out):
-            # ≤ 300 a minute per person.
-            # fnmatch's ``*`` crosses ``/``: messages at a group table
-            # (``POST …/groups/{sid}/messages``, v_76) share this bucket;
-            # the table's hub adds its own send budget (600 envelopes a
-            # minute per table).
-            "POST /api/apps/*/messages": (300, 60),
-            # An app's saved data (``store`` list / get / set / delete) gets
-            # its own bucket too: a fast game saves around each move (a
-            # Battleships shot, the board), so writes paired 1:1 with moves
-            # hit the 60/min default. Sized like the moves it goes with: each
-            # call touches one key of the caller's own data, at most
-            # ``APP_KV_MAX_VALUE_BYTES`` (64 KiB) — ≤ 300 × 64 KiB ≈ 19 MiB a
-            # minute per person at the worst, inside the 500-key quota, local
-            # only (never federated). Method rules on the store's own verbs:
-            # fnmatch's ``*`` crosses ``/``, so a path rule would also take
-            # ``POST …/sessions/store…/accept`` out of the default bucket.
-            "GET|PUT|DELETE /api/apps/*/store/*": (300, 60),
-            "GET /api/apps/*/store": (300, 60),
-            # Gallery uploads get their own bucket: picking a holiday's 80
-            # photos sent 80 POSTs through the 60/min default, which the
-            # album and item lists shared — 79 were refused and the album
-            # read "empty". The SPA sends one file at a time, so a batch is
-            # bounded by upload time anyway; each file is ≤ 100 MiB, checked
-            # against the household storage quota, and stored here (a space
-            # album's items federate per item to member households only).
-            # Browsing (lists, album detail) gets a loose bucket of its own,
-            # like Spaces, so a big upload never locks the gallery.
-            "POST /api/gallery/albums/*/items": (300, 60),
-            # One share copies up to 50 photos to a space's member
-            # households (≈ 50 × 0.55 MB × households − 1): ten a minute
-            # is plenty for a person and bounds what a script could send.
-            "POST /api/gallery/share": (10, 60),
-            "/api/gallery": (600, 60),
-            # GPS pings: 10 a minute per PERSON is enforced by the view
-            # (``routes/presence.py``) — Home Assistant posts the whole
-            # household's with one token. This is only the ceiling for that
-            # token: a household of 30 at the full rate.
-            "/api/presence/location": (300, 60),
-            "/api/calls": (10, 60),  # initiate / signal
-            # Connection management — per-peer reads (visible users,
-            # transport detail), admin toggles (home sharing, GFS fallback)
-            # and unpair. Opening one Manage panel spends two requests, so
-            # the old 5/min handshake bucket 429'd after two opens and a
-            # toggle. The longest matching prefix wins.
-            "/api/pairing/connections": (30, 60),
-            # Cancelling pending pairings — an admin clearing a few stale
-            # cards in a row; the same cadence as connection management.
-            "/api/pairing/pending": (30, 60),
-            # The read-only inboxes (auto-pair and relay requests), which the
-            # Connections page refetches on WS events: one bucket of their
-            # own, so neither they nor the handshakes starve the other. A
-            # method rule: the approve / decline POSTs under the same paths
-            # stay handshakes (``*-requests`` matches only the list paths).
-            "GET /api/pairing/*-requests": (30, 60),
-            # Pairing handshakes (initiate / accept / confirm / introduce,
-            # auto-pair, inbox approve / decline). Admin-only and
-            # authenticated; at 5/min an admin pairing a room of households
-            # (a community event) 429'd mid-handshake from the third one.
-            # One pairing spends 2–3 calls per side, so 30/min is ~10 a
-            # minute; each pairing's federation cost is one handshake with
-            # one peer, never a fan-out.
-            "/api/pairing": (30, 60),
-        },
-    )
+def _build_middleware(config: Config):
+    """The HTTP middlewares: cheap rejects before anybody is asked to sign in
+    (§25.7). The sign-in, the rate limits and the space seat gate are options
+    of the routes (:func:`~socialhome.routes.setup_routes`) and follow, in this
+    order, right before the handler."""
     return (
-        body_size_middleware,
-        cors_middleware,
-        rate_middleware,
-        build_space_seat_gate_middleware(),
+        # A household gallery video (5 minutes of phone video) is bigger than
+        # the generic media cap; its route streams it to disk under its own.
+        build_body_size_middleware(large_uploads=(GALLERY_LARGE_UPLOAD,)),
+        build_cors_deny_middleware(allowed_origins=config.cors_allowed_origins),
     )
 
 
@@ -3762,11 +3547,15 @@ def create_app(config: Config | None = None) -> web.Application:
     # we pass a sentinel and patch in the startup hook.
     _sentinel_pk: bytes = bytes(32)
 
+    # What runs under each sign-in: the auth strategies fill it, a revocation
+    # in ``UserService`` ends it.
+    active_requests = web.ActiveRequests()
     user_service = UserService(
         user_repo,
         bus,
         own_instance_public_key=_sentinel_pk,
         profile_picture_repo=profile_picture_repo,
+        active_requests=active_requests,
     )
     feed_service = FeedService(
         post_repo,
@@ -4621,7 +4410,7 @@ def create_app(config: Config | None = None) -> web.Application:
     # redirect to `/setup` until the operator completes the flow.
     setup_service = SetupService(repos.instance_config)
 
-    # ── Auth middleware ───────────────────────────────────────────────────
+    # ── Sign-in ───────────────────────────────────────────────────────────
     # Order matters: signed-URL checks first so browser-loaded media (img,
     # video, download links) authenticate via ``?exp=&sig=`` without ever
     # surfacing the bearer token. Bearer + HA ingress remain as fallbacks
@@ -4636,7 +4425,7 @@ def create_app(config: Config | None = None) -> web.Application:
     # ``X-Remote-User-Name`` past a non-ingress reverse proxy could bypass
     # bearer auth. Gate on the capability and the strategy disappears
     # entirely outside HAOS.
-    bearer_strategy = BearerTokenStrategy(user_repo)
+    bearer_strategy = BearerTokenStrategy(user_repo, active_requests)
     signed_media_strategy = SignedMediaStrategy()
     strategies: list = [signed_media_strategy]
     if Capability.INGRESS in platform_adapter.capabilities:
@@ -4647,24 +4436,17 @@ def create_app(config: Config | None = None) -> web.Application:
         # vscode, file-editor, ESPHome…). Capability gating keeps the
         # strategy off in ``standalone`` / ``ha`` modes where there is
         # no Supervisor in front of us.
-        strategies.append(HaIngressStrategy(user_repo))
+        strategies.append(HaIngressStrategy(user_repo, active_requests))
     strategies.append(bearer_strategy)
-    chained_strategy = ChainedStrategy(*strategies)
-    auth_middleware = require_auth(chained_strategy)
-
-    # ── Rate-limit + hardening middleware (§25.7) ────────────────────────
-    limiter = RateLimiter()
-    (
-        body_size_middleware,
-        cors_middleware,
-        rate_middleware,
-        space_seat_gate_middleware,
-    ) = _build_middleware(config, limiter, capabilities=platform_adapter.capabilities)
+    route_limits = RouteLimits(
+        client_key=(
+            ingress_client_key
+            if Capability.INGRESS in platform_adapter.capabilities
+            else address_client_key
+        )
+    )
 
     # ── Application ───────────────────────────────────────────────────────
-    # Order matters: hardening runs first (cheap rejects), then auth,
-    # then per-route rate limiting.
-    #
     # Every body read, whole or streamed, is capped at the server's
     # ``max_body_size``, pinned at the JSON cap; routes that take larger
     # bodies raise it on their own request through the capped readers in
@@ -4674,21 +4456,12 @@ def create_app(config: Config | None = None) -> web.Application:
             host=config.listen_host,
             port=config.listen_port,
             max_body_size=DEFAULT_JSON_MAX_BYTES,
-            error_headers=SECURITY_HEADERS,
+            security_headers=SECURITY_HEADERS,
         ),
-        middlewares=[
-            body_size_middleware,
-            cors_middleware,
-            auth_middleware,
-            rate_middleware,
-            # After auth + rate limiting: no seat in the path space → the
-            # read gate's 403, so no space route is an existence oracle.
-            space_seat_gate_middleware,
-        ],
+        middlewares=_build_middleware(config),
+        auth=build_auth_config(ChainedStrategy(*strategies), authorize),
+        rate_limit=route_limits.default,
     )
-    # Security headers go on at prepare time, so streamed responses
-    # (``/api/media/*``) and early rejects carry them too.
-    install_security_headers(app)
 
     # ── Federation infrastructure (KEK + federation + outbox processor) ──
     # The KEK protects the Ed25519 identity seed at rest; the seed is needed
@@ -4731,11 +4504,10 @@ def create_app(config: Config | None = None) -> web.Application:
 
     # Store services / repos in app using typed AppKeys (no warnings)
     app[K.config_key] = config
-    # Expose the same limiter so public endpoints (e.g. the federation
-    # inbox) can implement IP-bucket limits without a second instance.
+    # For public endpoints (e.g. the federation inbox) and services that count
+    # by keys of their own.
+    limiter = RateLimiter()
     app[K.rate_limiter_key] = limiter
-    # Wrong passwords / reset links only (§25.7): /api/auth/token, reset.
-    app[K.login_throttle_key] = LoginThrottle()
     app[K.db_key] = db
     app[K.instance_config_repo_key] = repos.instance_config
     app[K.event_bus_key] = bus
@@ -4919,7 +4691,7 @@ def create_app(config: Config | None = None) -> web.Application:
     app[K.moment_public_inbound_key] = moment_public_inbound
 
     # ── Mount routes ─────────────────────────────────────────────────────
-    setup_routes(app)
+    setup_routes(app, route_limits)
 
     # ── Startup / cleanup hooks ───────────────────────────────────────────
 
@@ -5039,6 +4811,11 @@ def create_app(config: Config | None = None) -> web.Application:
         # because the seed only becomes available after this bootstrap.
         media_signer = MediaUrlSigner(key=derive_signing_key(identity_seed))
         app[K.media_signer_key] = media_signer
+        # Wrong passwords / reset links only (§25.7): /api/auth/token, reset.
+        # Here for the same reason: its known-device cookies are signed.
+        app[K.login_throttle_key] = LoginThrottle(
+            known_device_key=derive_known_device_key(identity_seed)
+        )
         # WebSocket frames for ``post.created`` / ``comment.added`` etc.
         # need the same signed URL shape as the REST responses, so the
         # SPA can render `<img src={post.media_url}>` straight from the
@@ -5130,6 +4907,7 @@ def create_app(config: Config | None = None) -> web.Application:
             own_instance_public_key=identity_pk,
             profile_picture_repo=profile_picture_repo,
             key_manager=key_manager,
+            active_requests=active_requests,
         )
         real_user_service.attach_child_protection(child_protection_service)
         app[K.user_service_key] = real_user_service

@@ -3,11 +3,11 @@
 Two endpoints, two auth models:
 
 * ``POST /api/bot-bridge/spaces/{id}`` — authenticated by a per-bot
-  Bearer token. The route is listed in :data:`auth._DEFAULT_PUBLIC_PATHS`
-  so the normal user-token middleware skips it; auth happens inline by
+  Bearer token. The route is public (:func:`socialhome.routes.setup_routes`),
+  so nobody has to sign in as a person; auth happens inline by
   hashing the incoming token and looking it up in ``space_bots``.
 * ``POST /api/bot-bridge/conversations/{id}`` — authenticated by the
-  caller's regular user API token (standard middleware path).
+  caller's regular user API token (the normal sign-in).
 
 Both reject requests carrying ``X-Remote-User-Name`` so a locally-authenticated
 UI user can't impersonate the HA integration through this path.
@@ -58,8 +58,8 @@ def _reject_ingress_user(request: web.AsyncRequest) -> None:
 class BotBridgeSpacePostView(StrictMethodView):
     """``POST /api/bot-bridge/spaces/{id}`` — post as a SpaceBot.
 
-    This view does NOT extend :class:`BaseView` because it is listed as
-    a public path (normal auth middleware is skipped). Auth happens
+    This view does NOT extend :class:`BaseView` because it is a
+    public route (nobody signs in as a person). Auth happens
     inline by resolving the Bearer token via the space_bot_repo.
     """
 
@@ -112,7 +112,7 @@ class BotBridgeSpacePostView(StrictMethodView):
                 403, "FORBIDDEN", "This bot may not post in this space."
             )
         except KeyError:
-            # Not a BaseView (a public path, bearer resolved inline), so the
+            # Not a BaseView (a public route, bearer resolved inline), so the
             # 404 is mapped here — with the fixed detail, never the id.
             return error_response(404, "NOT_FOUND", "Resource not found.")
         except ValueError as exc:

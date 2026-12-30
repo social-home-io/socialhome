@@ -77,6 +77,7 @@ from .keys import (
     SETTINGS_KEY,
     SNAPSHOTS_KEY,
     TILES_KEY,
+    UNLOCKED,
 )
 from .messages import MentionCard
 from .policy import build_dashboard_csp
@@ -199,7 +200,7 @@ def redirect(location: str, *, status: int = 303) -> web.Response:
     return web.Response(status=status, headers={"Location": location})
 
 
-async def cookie_secure(request: web.AsyncRequest) -> bool:
+async def cookie_secure(request: web.Request) -> bool:
     """Mark the cookie ``Secure``? Yes over TLS — and also for a request
     to the admin-set ``https://`` address: behind a TLS-terminating reverse
     proxy (which keeps ``Host``) the request reaches us as plain HTTP, but
@@ -224,7 +225,7 @@ def _hostname(netloc: str) -> str:
 
 
 async def set_session_cookie(
-    response: web.StreamResponse, request: web.AsyncRequest, value: str, *, keep: bool
+    response: web.StreamResponse, request: web.Request, value: str, *, keep: bool
 ) -> None:
     """Attach the session cookie: persistent (one year) only when ``keep``."""
     response.set_cookie(
@@ -1216,25 +1217,32 @@ class StaticView(_DashboardView):
 
 
 def register_routes(app: web.Application) -> None:
-    app.router.add_view("/", HomeView)
-    app.router.add_view(f"/{{tab:{TAB_MESSAGES}|{TAB_NOTES}}}", HomeTabView)
-    app.router.add_view(f"/{TAB_MAP}", HomeMapView)
-    app.router.add_view("/p/{user_id}", PersonView)
-    app.router.add_view("/fragment/home", HomeFragmentView)
-    app.router.add_view(
+    """The tablets' routes. A route on ``app`` itself is open to a locked
+    tablet; whatever shows or changes something belongs to ``unlocked``."""
+    public = web.RouteTableDef(auth_policy=web.AuthPolicy.PUBLIC)
+    unlocked = web.RouteTableDef(permissions={UNLOCKED})
+    unlocked.add_view("/", HomeView)
+    unlocked.add_view(f"/{{tab:{TAB_MESSAGES}|{TAB_NOTES}}}", HomeTabView)
+    unlocked.add_view(f"/{TAB_MAP}", HomeMapView)
+    unlocked.add_view("/p/{user_id}", PersonView)
+    unlocked.add_view("/fragment/home", HomeFragmentView)
+    unlocked.add_view(
         f"/fragment/home/{{tab:{TAB_MESSAGES}|{TAB_NOTES}}}", HomeTabFragmentView
     )
-    app.router.add_view(f"/fragment/home/{TAB_MAP}", HomeMapFragmentView)
-    app.router.add_view("/fragment/p/{user_id}", PersonFragmentView)
-    app.router.add_view(r"/tiles/{z:\d{1,2}}/{x:\d{1,7}}/{y:\d{1,7}}", TileView)
-    app.router.add_view("/avatar/{user_id}", AvatarView)
-    app.router.add_view("/fragment/frame", FrameFragmentView)
-    app.router.add_view("/photo/{item_id:[A-Za-z0-9_-]{1,64}}", PhotoView)
-    app.router.add_view("/login", LoginView)
-    app.router.add_view("/enter", EnterView)
-    app.router.add_view("/logout", LogoutView)
-    app.router.add_view("/lock", LockView)
-    app.router.add_view("/unlock", UnlockView)
-    app.router.add_view("/ack", AckView)
-    app.router.add_view("/healthz", HealthView)
-    app.router.add_view("/static/{name}", StaticView)
+    unlocked.add_view(f"/fragment/home/{TAB_MAP}", HomeMapFragmentView)
+    unlocked.add_view("/fragment/p/{user_id}", PersonFragmentView)
+    unlocked.add_view(r"/tiles/{z:\d{1,2}}/{x:\d{1,7}}/{y:\d{1,7}}", TileView)
+    unlocked.add_view("/avatar/{user_id}", AvatarView)
+    unlocked.add_view("/fragment/frame", FrameFragmentView)
+    unlocked.add_view("/photo/{item_id:[A-Za-z0-9_-]{1,64}}", PhotoView)
+    public.add_view("/login", LoginView)
+    public.add_view("/enter", EnterView)
+    # Public, so a tablet whose session was revoked can still clear its cookie.
+    public.add_view("/logout", LogoutView)
+    app.add_view("/lock", LockView)
+    app.add_view("/unlock", UnlockView)
+    unlocked.add_view("/ack", AckView)
+    public.add_view("/healthz", HealthView)
+    public.add_view("/static/{name}", StaticView)
+    app.add_routes(public)
+    app.add_routes(unlocked)

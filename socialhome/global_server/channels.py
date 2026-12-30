@@ -65,7 +65,6 @@ from typing import TYPE_CHECKING
 from wirehawk import web
 
 from ..domain.gfs_channel import (
-    CHANNEL_ROUTES,
     MEMBER_PUBLISH_MAX_PAYLOAD_CHARS,
     ChannelEpochNotice,
     ChannelPublishAnonRequest,
@@ -94,7 +93,6 @@ from .domain import GfsChannel
 from .envelope_relay import ENVELOPE_QUEUE_TTL_SECONDS
 from .federation import SeenPayloadCache
 from .public import (
-    build_window_limiter,
     minute_limiter,
     node_share,
 )
@@ -832,16 +830,3 @@ class GfsChannelService:
         # fetch it, and a retry's copy is dropped by its item id.
         self._submit(req.channel_id, "", frame)
         await self._channels.touch(req.channel_id, now=now)
-
-
-def _is_channel_path(path: str) -> bool:
-    return path in CHANNEL_ROUTES
-
-
-def build_channel_rate_limit(*, nodes: Callable[[], int] | None = None):
-    """Per-IP limiter on every ``/gfs/channels/*`` route, shedding a flood
-    before any signature work. With *nodes* (the cluster's live node count)
-    it is cluster-wide: each node allows its :func:`~.public.node_share`."""
-    return build_window_limiter(
-        CHANNEL_ROUTE_MAX_PER_MINUTE_PER_IP, _is_channel_path, nodes=nodes
-    )

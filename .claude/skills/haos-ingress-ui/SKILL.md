@@ -62,7 +62,7 @@ What `verify` does:
    - `run_backend.py` — `python -m socialhome` in `SH_MODE=haos` with a
      fresh temp data dir. Patches two things from *outside* the
      package: `HaClient`'s hard-coded `http://supervisor/core` →
-     the fake, and the per-user rate limiter → off (the walk reloads
+     the fake, and the per-user rate limits → off (the walk reloads
      the SPA far faster than a person would).
    - `ingress_proxy.py` — the HA Core + Supervisor ingress hop:
      `/api/hassio_ingress/<token>/<path>` → backend `/<path>`, with

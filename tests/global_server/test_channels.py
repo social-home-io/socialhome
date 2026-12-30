@@ -67,7 +67,6 @@ from socialhome.global_server.channels import (
     ByteBudget,
     ChannelBusy,
     ChannelRateLimited,
-    _is_channel_path,
 )
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
@@ -265,8 +264,6 @@ async def _refused(resp) -> None:
 def test_every_channel_route_keeps_ids_out_of_the_url() -> None:
     for route in CHANNEL_ROUTES:
         assert "{" not in route
-        assert _is_channel_path(route)
-    assert not _is_channel_path("/gfs/member-publish")
 
 
 async def test_gfs_info_advertises_private_channels(gfs) -> None:
@@ -978,11 +975,7 @@ async def test_the_route_answers_429_past_the_address_bound(gfs) -> None:
 
 @pytest.mark.security
 async def test_the_per_ip_route_limiter_covers_every_channel_route(gfs) -> None:
-    assert CHANNEL_ROUTES
-    for path in CHANNEL_ROUTES:
-        assert _is_channel_path(path), path
-    assert _is_channel_path("/gfs/channels/publish-anon")
-    # Wired into the real app: past the per-IP budget the route sheds a
+    # One window for all of them (``test_route_limits``): past the per-IP budget the route sheds a
     # flood with 429 before any signature work.
     last = 0
     for _ in range(CHANNEL_ROUTE_MAX_PER_MINUTE_PER_IP + 1):

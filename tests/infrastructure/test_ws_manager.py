@@ -232,13 +232,20 @@ async def test_set_active_on_unregistered_session_is_noop():
     assert mgr.is_user_active_in_conversation("alice", "c-1") is False
 
 
-async def test_close_user_closes_only_that_users_sockets():
+async def test_a_frame_for_many_people_is_encoded_once():
     mgr = WebSocketManager()
-    a1, a2, b = _FakeWS(), _FakeWS(), _FakeWS()
-    await mgr.register("alice", a1)
-    await mgr.register("alice", a2)
-    await mgr.register("bob", b)
-    assert await mgr.close_user("alice") == 2
-    assert a1.closed and a2.closed and not b.closed
-    assert a1.close_calls[0][0] == 1008  # policy violation: signed out
-    assert await mgr.close_user("nobody") == 0
+    alice, bob = _FakeWS(), _FakeWS()
+    await mgr.register("alice", alice)
+    await mgr.register("bob", bob)
+    assert await mgr.broadcast_to_users(["alice", "bob", "nobody"], {"a": "ü"}) == 2
+    assert alice.sent == ['{"a":"ü"}'.encode()]
+    assert bob.sent[0] is alice.sent[0]
+
+
+async def test_a_frame_that_cannot_be_encoded_is_logged_not_raised(caplog):
+    mgr = WebSocketManager()
+    ws = _FakeWS()
+    await mgr.register("alice", ws)
+    assert await mgr.broadcast_to_users(["alice"], {"type": "x", "a": {1: 2}}) == 0
+    assert ws.sent == []
+    assert "'x' frame can't be encoded" in caplog.text

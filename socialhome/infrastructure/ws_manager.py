@@ -138,18 +138,29 @@ class WebSocketManager:
         sessions = list(self._by_user.get(user_id, set()))
         if not sessions:
             return 0
-        return await self._send_many(user_id, sessions, payload)
+        return await self._send_many(user_id, sessions, _encode(payload))
 
     async def broadcast_to_users(
         self,
         user_ids: list[str] | set[str],
         payload: dict[str, Any],
     ) -> int:
-        """Fan a frame to many users in parallel."""
-        if not user_ids:
+        """Fan a frame, encoded once, to many users in parallel."""
+        targets = [
+            (uid, list(sessions))
+            for uid in user_ids
+            if (sessions := self._by_user.get(uid))
+        ]
+        if not targets:
+            return 0
+        try:
+            frame = _encode(payload)
+        except TypeError:
+            # What the caller did is done: it must not fail over the frame.
+            log.exception("ws: a %r frame can't be encoded", payload.get("type"))
             return 0
         results = await asyncio.gather(
-            *(self.broadcast_to_user(uid, payload) for uid in user_ids),
+            *(self._send_many(uid, sessions, frame) for uid, sessions in targets),
             return_exceptions=True,
         )
         return sum(r for r in results if isinstance(r, int))
@@ -182,32 +193,14 @@ class WebSocketManager:
             sockets, CloseCode.GOING_AWAY, "server shutting down", timeout
         )
 
-    async def close_user(self, user_id: str, *, timeout: float = 5.0) -> int:
-        """Close every live session of *user_id* — a deprovisioned person's
-        open tab must not keep receiving frames after their token stopped
-        signing in. The handlers' ``finally`` unregisters them. Returns how
-        many sockets were closed."""
-        async with self._lock:
-            sockets = list(self._by_user.get(user_id, set()))
-        if sockets:
-            await _close_sockets(
-                sockets, CloseCode.POLICY_VIOLATION, "signed out", timeout
-            )
-        return len(sockets)
-
     # ─── Internal ─────────────────────────────────────────────────────────
 
     async def _send_many(
         self,
         user_id: str,
         sessions: list[web.AsyncWebSocket],
-        payload: dict[str, Any],
+        frame: bytes,
     ) -> int:
-        msg = nbjson.dumps(
-            sanitise_for_api(payload),
-            default=str,
-            option=nbjson.OPT_PASSTHROUGH_DATETIME,
-        ).decode()
         delivered = 0
         dead: list[web.AsyncWebSocket] = []
         for ws in sessions:
@@ -215,7 +208,7 @@ class WebSocketManager:
                 dead.append(ws)
                 continue
             try:
-                await ws.send_text(msg)
+                await ws.send_text(frame)
                 delivered += 1
             except WebSocketClosed, RuntimeError, asyncio.CancelledError:
                 dead.append(ws)
@@ -230,6 +223,15 @@ class WebSocketManager:
                 if not live:
                     self._by_user.pop(user_id, None)
         return delivered
+
+
+def _encode(payload: dict[str, Any]) -> bytes:
+    """*payload* as a text frame: its UTF-8 JSON, sent as it is."""
+    return nbjson.dumps(
+        sanitise_for_api(payload),
+        default=str,
+        option=nbjson.OPT_PASSTHROUGH_DATETIME,
+    )
 
 
 async def _close_sockets(

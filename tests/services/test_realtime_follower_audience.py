@@ -53,7 +53,7 @@ class _FakeWS:
         self.closed = False
 
     async def send_text(self, msg):
-        self.sent.append(msg)
+        self.sent.append(msg.decode())
 
 
 _ROLES = {

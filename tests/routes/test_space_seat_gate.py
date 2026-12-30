@@ -109,6 +109,22 @@ async def test_no_seat_gets_the_read_gates_403(seeded, method, path):
         }
 
 
+async def test_the_seat_is_asked_in_the_paths_own_space(seeded):
+    """``/api/spaces/{space_id}/timetables/{id}``: the second id is not the
+    space. Naming a space of one's own there opens nothing, and a seat in the
+    path's space is enough."""
+    client, hdr = seeded
+    await _seed_space(client, "sp-own", "private")
+    await _seat(client, "sp-own", "uid-guest", "owner")
+    url = "/api/spaces/{}/timetables/{}"
+    r = await client.get(url.format(_PRIVATE, "sp-own"), headers=hdr["guest"])
+    assert r.status_code == 403
+    assert r.json()["error"]["detail"] == "Not a space member."
+    r = await client.get(url.format("sp-own", _PRIVATE), headers=hdr["guest"])
+    assert r.status_code != 401
+    assert r.json()["error"]["detail"] != "Not a space member."
+
+
 async def test_a_seat_reaches_the_routes_own_check(seeded):
     """A follower holds a seat: the gate lets them through, and the route's
     own admin check answers."""

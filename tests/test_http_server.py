@@ -15,9 +15,11 @@ from wirehawk.exceptions import BindError, ConnectionClosedError
 from wirehawk.testing import make_mocked_async_request
 
 from socialhome.http_server import (
+    BODY_TOTAL_TIMEOUT_S,
     JSON_CODEC,
     MAX_HEADER_BYTES,
     PAUSED_WRITE_TIMEOUT_S,
+    Answer,
     StrictMethodView,
     household_server_config,
     keep_while_paused,
@@ -26,13 +28,13 @@ from socialhome.http_server import (
 )
 from tests.http_harness import raw_exchange
 
-_ERROR_HEADERS = {"X-Frame-Options": "SAMEORIGIN", "X-Content-Type-Options": "nosniff"}
+_SECURITY_HEADERS = web.SecurityHeadersConfig(frame_options=web.FrameOptions.SAMEORIGIN)
 
 
 def _app(*middlewares, max_body_size: int = 4096) -> web.Application:
     return web.Application(
         config=household_server_config(
-            max_body_size=max_body_size, error_headers=_ERROR_HEADERS
+            max_body_size=max_body_size, security_headers=_SECURITY_HEADERS
         ),
         middlewares=middlewares,
     )
@@ -42,11 +44,14 @@ def _app(*middlewares, max_body_size: int = 4096) -> web.Application:
 
 
 def test_the_config():
-    config = household_server_config(max_body_size=1024, error_headers=_ERROR_HEADERS)
+    config = household_server_config(
+        max_body_size=1024, security_headers=_SECURITY_HEADERS
+    )
     assert config.limits.max_body_size == 1024
     assert config.limits.inline_body_limit == 0
     assert config.limits.max_header_size == MAX_HEADER_BYTES == 65536
     assert (config.timeouts.body_read, config.timeouts.write) == (60, 60)
+    assert config.timeouts.body_total == BODY_TOTAL_TIMEOUT_S == 300
     # Twice (app + dashboard) within the 10 s a container gets to stop.
     assert config.timeouts.shutdown_grace * 2 < 10
     assert not config.http2.enabled
@@ -59,7 +64,7 @@ async def test_a_host_that_covers_ipv4_serves_it(host):
     if host == "::" and not socket.has_dualstack_ipv6():
         pytest.skip("no IPv6 here")
     config = household_server_config(
-        max_body_size=1024, error_headers=_ERROR_HEADERS, host=host
+        max_body_size=1024, security_headers=_SECURITY_HEADERS, host=host
     )
     server = web.AsyncServer(web.Application(), config)
     await server.start()
@@ -73,7 +78,7 @@ async def test_a_host_that_covers_ipv4_serves_it(host):
 
 async def test_a_host_name_nobody_knows_fails_the_start():
     config = household_server_config(
-        max_body_size=1024, error_headers=_ERROR_HEADERS, host="nowhere.invalid"
+        max_body_size=1024, security_headers=_SECURITY_HEADERS, host="nowhere.invalid"
     )
     with pytest.raises(BindError, match="nowhere.invalid"):
         await web.AsyncServer(web.Application(), config).start()
@@ -433,3 +438,33 @@ async def test_only_a_pausable_response_outlasts_the_write_timeout(app_client):
 )
 def test_segmented_path_keeps_an_encoded_slash_in_its_segment(raw_path, path):
     assert segmented_path(make_mocked_async_request("GET", raw_path)) == path
+
+
+async def test_an_answer_is_sent_as_it_is(app_client):
+    """Whatever the check wants to say: also a 200 page, a 423, headers."""
+
+    async def handler(request: web.AsyncRequest) -> web.Response:
+        raise Answer(
+            web.Response(
+                status=int(request.match_info["status"]),
+                text="<p>locked</p>",
+                content_type="text/html",
+                headers={"X-Locked": "1"},
+            )
+        )
+
+    app = web.Application()
+    app.add_route("GET", "/{status}", handler)
+    client = await app_client(app)
+    for status in (200, 423, 429):
+        got = await client.get(f"/{status}")
+        assert (got.status_code, got.text) == (status, "<p>locked</p>")
+        assert got.headers["Content-Type"].startswith("text/html")
+        assert got.headers["X-Locked"] == "1"
+
+
+def test_an_answer_does_not_lose_a_cookie_silently():
+    response = web.Response()
+    response.set_cookie("a", "b")
+    with pytest.raises(ValueError, match="cookies"):
+        Answer(response)

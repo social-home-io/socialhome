@@ -292,7 +292,7 @@ class PairingAcceptView(BaseView):
     household from the SPA. It is not a peer-to-peer endpoint: the peer's
     reply (``PAIRING_PEER_ACCEPT`` / ``_CONFIRM``) arrives through the
     envelope-signed federation inbox. It therefore goes through the normal
-    auth middleware (bearer token, or ingress headers under haos) and is
+    sign-in (bearer token, or ingress headers under haos) and is
     admin-only — it creates pairing state and makes this household POST a
     signed body to the scanned inbox URL.
 

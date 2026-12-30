@@ -1022,3 +1022,61 @@ async def test_a_redo_over_an_inline_transport_keeps_rounds_in_order(net, monkey
             if t == inst and p.get("step") in ("reveals", "start")
         ]
         assert seen.index(("reveals", 1)) < seen.index(("start", 2)), (inst, seen)
+
+
+async def test_the_hubs_own_steps_run_in_the_order_they_were_sent(net, monkeypatch):
+    """A slow database read of the hub's own ``reveals`` let the next round's
+    ``start`` overtake it: the hub's household dropped that ``start``, and the
+    draw never finished."""
+
+    def hit_then_fit(names, i):
+        if i % 2:
+            return place(names, ["anna", None, "olaf", "ben", None, "bea"])
+        return place(names, ["anna", "olaf", None, "ben", "bea"])
+
+    force_circle(monkeypatch, hit_then_fit)
+    sid = await draw_table(net, PEOPLE)
+    hub = net.homes["hub"]
+    await hub.draw.configure(
+        app_id=APP,
+        session_id=sid,
+        actor_user_id=hub.uid("anna"),
+        settings={"pairs": [[3, 4]]},
+    )
+    net.inline()
+    own: dict[asyncio.Task, tuple[str, int]] = {}
+    ran: list[tuple[str, int]] = []
+    real_local, real_step = AppDrawService._local, AppDrawService._step
+
+    async def local(self, session_id, payload):
+        if self is hub.draw:
+            own[asyncio.current_task()] = (payload["step"], payload["round"])
+        await real_local(self, session_id, payload)
+
+    async def step(self, table, sender, payload):
+        if self is hub.draw and sender == hub.instance:
+            ran.append((payload["step"], payload["round"]))
+        await real_step(self, table, sender, payload)
+
+    class SlowRepo:
+        """The hub's tables, slow to read for its own ``reveals``."""
+
+        async def get(self, session_id):
+            if own.get(asyncio.current_task()) == ("reveals", 1):
+                await asyncio.sleep(0.3)
+            return await hub.group_repo.get(session_id)
+
+        def __getattr__(self, name):
+            return getattr(hub.group_repo, name)
+
+    monkeypatch.setattr(AppDrawService, "_local", local)
+    monkeypatch.setattr(AppDrawService, "_step", step)
+    hub.draw._repo = SlowRepo()
+
+    async def run() -> None:
+        await hub.draw.start(app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"))
+        await settle(net)
+
+    await asyncio.wait_for(run(), timeout=60)
+    assert ran.index(("reveals", 1)) < ran.index(("start", 2)), ran
+    _circle_ok(await _results(net, sid))

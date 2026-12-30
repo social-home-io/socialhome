@@ -145,5 +145,5 @@ class HaUserProvisionView(BaseView):
             return resp
         username = self.match("username")
         user_service = self.svc(user_service_key)
-        await user_service.deprovision_ha_user(username)
+        await user_service.deprovision_ha_user(username, keep=self.request)
         return web.json_response({"username": username, "synced": False})

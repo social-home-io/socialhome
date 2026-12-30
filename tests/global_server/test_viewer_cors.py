@@ -9,70 +9,34 @@ with no credentials, and the ``OPTIONS`` preflight of the JSON POSTs.
 from __future__ import annotations
 
 import pytest
+from wirehawk import web
 
 from socialhome.global_server import public as gfs_public
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
-from socialhome.global_server.viewer_cors import is_viewer_cors_path
+from socialhome.global_server.viewer_cors import cross_site_config
 from tests.http_harness import AsyncTestClient
 
 ORIGIN = "https://social-home-io.github.io"
 
-VIEWER_PATHS = [
+#: The anonymous viewer routes, all of them.
+VIEWER_ROUTES = {
     "/gfs/highlights/ice-servers",
     "/gfs/highlight_rtc/offer",
-    "/gfs/highlight_rtc/session/abc",
+    "/gfs/highlight_rtc/session/{session_id}",
     "/gfs/highlight_rtc/ice/viewer",
-    "/gfs/highlight_rtc/relay/inst/s-1",
+    "/gfs/highlight_rtc/relay/{instance_id}/{highlight_id}",
     # The public pages the viewer renders.
-    "/gfs/pages/spaces/sp-1",
+    "/gfs/pages/spaces/{space_id}",
     "/gfs/pages/invite",
-    "/gfs/pages/people/u-1",
-]
-
-OTHER_PATHS = [
-    # Signed author routes of the same feature.
-    "/gfs/highlight_rtc/answer",
-    "/gfs/highlight_rtc/ice/author",
-    "/gfs/highlight_rtc/relay-stream/r-1",
-    "/gfs/highlights/s-1/publish",
-    "/gfs/highlights/s-1/tokens",
-    "/gfs/highlights/s-1/unpublish",
-    "/gfs/highlight_tokens/t/revoke",
-    # The GFS-served landing page and everything household / admin.
-    "/highlight/inst/s-1/tok",
-    "/gfs/info",
-    "/gfs/register",
-    # The pages themselves (a 302 or this server's HTML), the household
-    # JSON they mirror, and anything past the page routes.
-    "/spaces/sp-1",
-    "/join/tok",
-    "/moments/u-1",
-    "/gfs/spaces/sp-1",
-    "/gfs/moments/users/u-1",
-    "/gfs/moments/users/u-1/picture",
-    "/gfs/pages/spaces/",
-    "/gfs/pages/spaces/sp-1/x",
-    "/gfs/pages/people/u-1/picture",
-    "/gfs/pages/invite/x",
-    "/gfs/publish",
-    "/gfs/rtc/offer",
-    "/gfs/moment_rtc/offer",
-    "/admin",
-    "/admin/api/stats",
-    "/",
-    # Look-alikes.
-    "/gfs/highlight_rtc/offer/x",
-    "/gfs/highlight_rtc/session",
-    "/gfs/highlights/ice-servers/x",
-]
-
-
-def test_is_viewer_cors_path_exactly_the_viewer_routes():
-    for path in VIEWER_PATHS:
-        assert is_viewer_cors_path(path), path
-    for path in OTHER_PATHS:
-        assert not is_viewer_cors_path(path), path
+    "/gfs/pages/people/{user_id}",
+}
+#: Those another site's page may POST to.
+VIEWER_POSTS = {
+    "/gfs/highlight_rtc/offer",
+    "/gfs/highlight_rtc/ice/viewer",
+    "/gfs/pages/invite",
+}
 
 
 @pytest.fixture
@@ -122,9 +86,29 @@ async def test_preflight_for_the_json_posts(client, path):
     )
     assert resp.status_code == 204
     _assert_cors(resp)
-    assert resp.headers["Access-Control-Allow-Methods"] == "GET, POST, OPTIONS"
+    assert resp.headers["Access-Control-Allow-Methods"] == "POST"
     assert resp.headers["Access-Control-Allow-Headers"] == "content-type"
     assert resp.headers["Access-Control-Max-Age"] == "600"
+
+
+@pytest.mark.parametrize(
+    ("path", "method", "header"),
+    [
+        ("/gfs/highlight_rtc/offer", "PUT", "content-type"),
+        ("/gfs/pages/spaces/sp-1", "POST", "content-type"),
+        ("/gfs/highlight_rtc/offer", "POST", "authorization"),
+    ],
+)
+async def test_a_preflight_for_more_is_refused(client, path, method, header):
+    resp = await client.options(
+        path,
+        headers={
+            "Origin": ORIGIN,
+            "Access-Control-Request-Method": method,
+            "Access-Control-Request-Headers": header,
+        },
+    )
+    assert resp.status_code == 403
 
 
 async def test_uniform_unavailable_is_readable_cross_origin(client):
@@ -213,5 +197,57 @@ async def test_the_viewer_can_read_retry_after_on_a_busy_page(client):
     resp = await client.get("/gfs/pages/spaces/nope", headers={"Origin": ORIGIN})
     assert resp.status_code == 429
     _assert_cors(resp)
-    assert resp.headers["Access-Control-Expose-Headers"] == "Retry-After"
+    assert resp.headers["Access-Control-Expose-Headers"] == "retry-after"
     assert 1 <= int(resp.headers["Retry-After"]) <= 60
+
+
+async def test_only_the_viewer_routes_are_open_to_other_sites(client):
+    """The server's own report of every route: a new one is closed unless it
+    is added here too."""
+    routes = client._app.protection_report().routes
+    assert {r.path for r in routes if r.cors is not None} == VIEWER_ROUTES
+    assert {
+        r.path for r in routes if r.cross_site is not web.CrossSite.CHECK
+    } == VIEWER_POSTS
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+        # A sibling subdomain gets the SameSite cookie.
+        {"Origin": "https://blog.gfs.test", "Sec-Fetch-Site": "same-site"},
+        {"Origin": "null"},
+    ],
+)
+async def test_another_sites_page_cannot_change_anything(client, headers):
+    for path in ("/admin/login", "/admin/logout", "/admin/api/policies", "/nope"):
+        resp = await client.post(path, json={}, headers=headers)
+        assert resp.status_code == 403, path
+
+
+async def test_the_gfs_own_pages_and_households_pass(client):
+    for headers in (
+        {},  # a household, a cluster peer
+        {"Origin": "http://gfs.test"},  # base_url, behind a proxy
+        {"Origin": "https://x.example", "Sec-Fetch-Site": "same-origin"},
+    ):
+        resp = await client.post(
+            "/admin/login", json={"password": "wrong"}, headers=headers
+        )
+        assert resp.status_code != 403
+
+
+@pytest.mark.parametrize(
+    ("base_url", "trusted"),
+    [
+        ("https://GFS.example:443/", ("https://gfs.example",)),
+        ("http://gfs.example:8765/x", ("http://gfs.example:8765",)),
+        ("", ()),
+        ("gfs.example", ()),
+        ("ftp://gfs.example", ()),
+    ],
+)
+def test_cross_site_config_trusts_the_base_url(base_url, trusted):
+    config = cross_site_config(GfsConfig(base_url=base_url))
+    assert config.trusted_origins == trusted

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+from dataclasses import replace
 
 import pytest
 from wirehawk import web
@@ -24,7 +25,7 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _build() -> web.Application:
+def _build(_address: str | None = None) -> web.Application:
     async def hello(_request: web.AsyncRequest) -> web.Response:
         return web.Response(text="hi")
 
@@ -226,3 +227,28 @@ async def test_restart_on_same_port_reannounces():
         ("advertise", p1),
         ("withdraw", None),
     ]
+
+
+async def test_a_new_address_restarts_it_on_the_same_port():
+    """The hosts a server answers to are fixed while it runs."""
+    built: list[str | None] = []
+
+    def build(address: str | None) -> web.Application:
+        built.append(address)
+        return _build()
+
+    srv = DashboardServer(build, HOST)
+    port = _free_port()
+    settings = DashboardSettings(enabled=True, port=port)
+    try:
+        await srv.apply(settings)
+        await srv.apply(settings)  # nothing new: it keeps running
+        assert built == [None]
+        moved = replace(settings, address="https://dash.example.com")
+        await srv.apply(moved)
+        await srv.apply(moved)
+        assert built == [None, "https://dash.example.com"]
+        assert srv.running_port == port
+        assert await _get(port) == "hi"
+    finally:
+        await srv.stop()

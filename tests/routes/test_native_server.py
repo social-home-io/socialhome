@@ -16,11 +16,10 @@ from wirehawk.client import AsyncClient
 from wirehawk.exceptions import ConnectionClosedError, ReadTimeout
 
 from socialhome.app_keys import shopping_service_key, ws_manager_key
-from socialhome.hardening import SECURITY_HEADERS
 from socialhome.http_server import household_server_config
 from socialhome.routes import spa as spa_module
 from socialhome.routes.users import MeView
-from tests.http_harness import mime, raw_exchange
+from tests.http_harness import SENT_SECURITY_HEADERS, mime, raw_exchange
 
 from .conftest import _auth
 
@@ -54,9 +53,9 @@ async def test_a_store_called_7_11_can_be_renamed_and_removed(client):
     ["/api%2Fme", "/api/spaces%2Fsp-1", "/api/spaces/sp-1%2Fposts", "/api/admin%2Fx"],
 )
 async def test_an_encoded_slash_opens_no_side_door(client, path):
-    """The path as sent names no such resource. Signed out it is 401 like
-    any API path; signed in it is at most the SPA shell, never the data."""
-    assert (await client.get(path)).status_code == 401
+    """The path as sent names no such resource: signed out it is a 404 like
+    any unknown path, or a 401 where a route matches; never the data."""
+    assert (await client.get(path)).status_code in (401, 404)
     r = await client.get(path, headers=_auth(client._tok))
     assert r.status_code in (200, 403, 404)
     if r.status_code == 200:
@@ -134,7 +133,7 @@ async def test_a_chunked_oversize_json_body_is_413(client):
     )
     assert r.status_code == 413
     assert r.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
-    for name, value in SECURITY_HEADERS.items():
+    for name, value in SENT_SECURITY_HEADERS.items():
         assert r.headers[name] == value
 
 
@@ -359,7 +358,7 @@ async def test_a_malformed_request_gets_the_security_headers(client):
         client, b"GET / HTTP/1.1\r\nHost: h\r\nbroken\r\n\r\n", wait=1.0
     )
     assert got.startswith(b"HTTP/1.1 400 ")
-    for name, value in SECURITY_HEADERS.items():
+    for name, value in SENT_SECURITY_HEADERS.items():
         assert f"{name}: {value}".lower().encode() in got.lower()
 
 

@@ -1340,7 +1340,7 @@ class SpaceMemberMePictureView(BaseView):
 async def _require_picture_reader(view: BaseView, space_id: str) -> None:
     """The read gate for a space's pictures (member and author pictures,
     cover, icon): a bearer caller must be able to read the space
-    (``require_reader``) — the seat-gate middleware lets a household admin
+    (``require_reader``) — the seat gate lets a household admin
     through without a seat, so each picture route runs the gate itself.
 
     A signed URL carries no user and passes: it is a per-file capability

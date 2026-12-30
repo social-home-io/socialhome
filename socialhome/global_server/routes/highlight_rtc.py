@@ -329,9 +329,10 @@ class HighlightRelayUploadView(GfsBaseView):
             # its bytes into the guest's stream.
             return web.json_response({"error": "already_streaming"}, status=409)
         # A live passthrough with no byte cap of its own (it is paced by the
-        # guest reading it; the channel's lifetime bounds it): exempt from
-        # the server's 1 MiB body cap, as the stream always was.
+        # guest reading it, and ends when that guest leaves): exempt from
+        # the server's 1 MiB body cap and its limit on a body's total time.
         self.request.set_max_body_size(0)
+        self.request.set_body_total_timeout(None)
         try:
             async for chunk in self.request.content.iter_chunked(
                 RELAY_READ_CHUNK_BYTES
@@ -415,10 +416,10 @@ class HighlightIceServersView(GfsBaseView):
     ``turn_ttl_seconds``. The secret never leaves the server, the random id
     links no two answers, and a scraped credential dies at its expiry — the
     page is CORS-readable from the pinned viewer's origin
-    (:mod:`..viewer_cors`), so a static credential here would be an open
+    (``..viewer_cors``), so a static credential here would be an open
     relay for anyone. ``ttl`` (seconds) tells the viewer how long the TURN
     entry stays usable: it fetches a fresh one for each connection.
-    Per-IP rate-limited (:func:`..public.build_ice_servers_rate_limit`) and
+    Per-IP rate-limited (``GfsRouteLimits.ice_servers``) and
     never cached (``Cache-Control: no-store``).
     """
 
