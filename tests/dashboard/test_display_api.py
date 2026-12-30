@@ -39,7 +39,6 @@ from socialhome.dashboard.display_api import (
     DISPLAY_API_PREFIX,
     bearer_token,
     is_display_api,
-    is_public_display_path,
 )
 from socialhome.dashboard.display_json import STRING_KEYS
 from socialhome.dashboard.render import DashboardRenderer
@@ -259,13 +258,6 @@ def test_path_helpers():
     assert is_display_api("/api/display/v1/whoami")
     assert not is_display_api("/api/display/v2/whoami")
     assert not is_display_api("/api/display/v1")
-    assert is_public_display_path(PAIR)
-    assert is_public_display_path(f"{PAIR}/abc")
-    # Only the pairing routes themselves — never anything nested below.
-    assert not is_public_display_path(f"{PAIR}/abc/def")
-    assert not is_public_display_path(f"{PAIR}/")
-    assert not is_public_display_path(f"{PAIR}x")
-    assert not is_public_display_path(WHOAMI)
 
 
 @pytest.mark.parametrize(
@@ -469,7 +461,6 @@ async def test_expired_claim_is_404(client, displays, directory, clock):
 async def test_claim_needs_no_token_and_is_not_the_poll_route(client):
     # Public (one segment below /pair) and routed to the claim view: a GET
     # is 405, not the pair-status 404.
-    assert is_public_display_path(CLAIM)
     assert (await client.get(CLAIM)).status_code == 405
 
 
@@ -563,16 +554,13 @@ async def test_display_token_opens_no_tablet_page(client, displays):
     assert resp.status_code == 401
 
 
-async def test_unknown_display_path_with_token_is_404(client, displays):
+async def test_an_unknown_display_path_is_404_with_and_without_a_token(
+    client, displays
+):
     _, token = await _paired(client, displays)
-    resp = await client.get("/api/display/v1/nope", headers=_bearer(token))
-    assert resp.status_code == 404
-
-
-async def test_unknown_display_path_without_token_is_401(client):
-    """Authenticated first: nothing about the API's shape leaks."""
-    resp = await client.get("/api/display/v1/nope")
-    assert resp.status_code == 401
+    for headers in ({}, _bearer(token)):
+        resp = await client.get("/api/display/v1/nope", headers=headers)
+        assert resp.status_code == 404
 
 
 async def test_removed_display_is_refused(client, displays):
@@ -829,7 +817,7 @@ async def test_locked_display_still_gets_the_lock_emoji(
     assert (await _get(client, "/api/display/v1/emoji/1f3ca", token)).status_code == 423
     assert (
         await _get(client, "/api/display/v1/emoji/1f512x", token)
-    ).status_code == 423
+    ).status_code == 404
 
 
 async def test_locked_display_in_the_night_window_is_told_so(
@@ -998,17 +986,22 @@ async def test_emoji_png_and_fallback(client, displays):
 # ── Rate limits ──────────────────────────────────────────────────────────
 
 
-async def test_reads_are_rate_limited_per_display(client, displays, auth):
-    display_id, token = await _paired(client, displays)
-    for _ in range(DISPLAY_READ_MAX):
-        assert auth.begin_display_read(display_id) == 0
+async def _use_up(client, path: str, token: str, limit: int) -> None:
+    for _ in range(limit):
+        assert (await _get(client, path, token)).status_code != 429
+
+
+async def test_reads_are_rate_limited_per_display(client, displays):
+    _, token = await _paired(client, displays)
+    await _use_up(client, "/api/display/v1/theme", token, DISPLAY_READ_MAX)
     resp = await _get(client, "/api/display/v1/home", token)
     assert resp.status_code == 429 and int(resp.headers["Retry-After"]) > 0
-    # Images have their own budget.
-    assert (await _get(client, "/api/display/v1/emoji/1f3ca", token)).status_code == 200
-    for _ in range(DISPLAY_IMAGE_MAX):
-        auth.begin_display_read(display_id, image=True)
-    assert (await _get(client, "/api/display/v1/emoji/1f3ca", token)).status_code == 429
+    assert resp.json()["error"]["code"] == "RATE_LIMITED"
+    # Images have their own budget, the lock screen's picture included.
+    emoji = "/api/display/v1/emoji/1f3ca"
+    await _use_up(client, emoji, token, DISPLAY_IMAGE_MAX)
+    assert (await _get(client, emoji, token)).status_code == 429
+    assert (await _get(client, "/api/display/v1/emoji/1f512", token)).status_code == 429
     # Another panel is unaffected.
     _, other = await _paired(client, displays, name="Hall")
     assert (await _get(client, "/api/display/v1/home", other)).status_code == 200
@@ -1063,12 +1056,10 @@ async def test_json_wording_matches_the_html_board(client, displays, snapshots, 
         assert spot["place"] in page and spot["when"] in page
 
 
-async def test_locked_display_is_rate_limited_too(
-    client, displays, auth, settings_service
-):
-    display_id, token = await _locked(client, displays, settings_service)
-    for _ in range(DISPLAY_READ_MAX):
-        auth.begin_display_read(display_id)
+async def test_locked_display_is_rate_limited_too(client, displays, settings_service):
+    _, token = await _locked(client, displays, settings_service)
+    # One went into locking it.
+    await _use_up(client, "/api/display/v1/home", token, DISPLAY_READ_MAX - 1)
     assert (await _get(client, "/api/display/v1/home", token)).status_code == 429
 
 
@@ -1669,21 +1660,10 @@ async def test_map_png_without_a_tile_source(
     assert (await _map_png(bare, token)).status_code == 503
 
 
-async def test_map_png_counts_as_an_image_and_painting_is_throttled(
-    client, displays, snapshots, auth, monkeypatch
-):
+async def test_painting_a_map_png_is_throttled(client, displays, snapshots):
     _seed(snapshots)
     _display_id, token = await _paired(client, displays)
-    kinds: list[bool] = []
-    real = DashboardAuth.begin_display_read
-
-    def spy(self, display: str, *, image: bool = False) -> int:
-        kinds.append(image)
-        return real(self, display, image=image)
-
-    monkeypatch.setattr(DashboardAuth, "begin_display_read", spy)
     assert (await _map_png(client, token, "?w=300&h=300")).status_code == 200
-    assert kinds == [True]
     # Each new size is a new painting: the budget runs out…
     for k in range(1, MAP_RENDER_MAX):
         assert (await _map_png(client, token, f"?w={300 + k}&h=300")).status_code == 200

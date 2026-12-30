@@ -1112,9 +1112,7 @@ async def test_locked_avatar_is_423(pin_client, auth):
 
 
 async def test_locked_fragment_is_a_marker(pin_client, auth):
-    resp = await pin_client.get(
-        f"/fragment/person/{MEMBER}", headers=await _locked(auth)
-    )
+    resp = await pin_client.get(f"/fragment/p/{MEMBER}", headers=await _locked(auth))
     assert resp.status_code == 200
     assert resp.headers["X-Dashboard-Locked"] == "1"
     assert resp.text == '<div data-dashboard-locked="1"></div>'
@@ -1122,7 +1120,7 @@ async def test_locked_fragment_is_a_marker(pin_client, auth):
 
 async def test_locked_other_post_is_423(pin_client, auth):
     resp = await pin_client.post(
-        "/somewhere",
+        "/ack",
         headers={**await _locked(auth), **_origin(pin_client, "/")},
         follow_redirects=False,
     )

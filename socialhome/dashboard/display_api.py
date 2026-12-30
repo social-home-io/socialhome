@@ -57,12 +57,13 @@ short code and then authenticates every request with
 A panel that is locked (its record's ``locked``, while a PIN is set) gets
 ``423`` with the lock payload (household name, clock, PIN strings — never
 a person) for everything but pairing, ``/unlock`` and ``/unlock/ha``. Requests are
-budgeted per panel (:meth:`DashboardAuth.begin_display_read`, ``429`` +
+budgeted per panel (:func:`register_display_routes`, ``429`` +
 ``Retry-After``).
 
-The two credentials never cross: under this prefix the session guard
-reads only the bearer token (a tablet cookie opens nothing here), and on
-every other path only the cookie (a panel token opens no page). With no
+The two credentials never cross: these routes have a sign-in of their own
+(:data:`PANEL_AUTH`), which reads only the bearer token (a tablet cookie opens
+nothing here), and every other route only the cookie (a panel token opens no
+page). With no
 cookie authority under the prefix there is nothing for a cross-site
 request to ride on, so the same-origin ``POST`` check skips it.
 """
@@ -73,18 +74,23 @@ import asyncio
 import hashlib
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 
 import nbjson
 from wirehawk import web
 
 from ..domain.errors import CodedError
-from ..domain.household_dashboard import DashboardSettings, DisplayPairingStatus
+from ..domain.household_dashboard import (
+    DashboardDisplay,
+    DashboardSettings,
+    DisplayPairingStatus,
+)
 from ..domain.theme import HouseholdTheme
-from ..http_server import StrictMethodView
+from ..http_server import Answer, StrictMethodView
 from ..rate_limiter import client_bucket
 from ..security import error_response
 from ..services.map_tile_service import MAP_ATTRIBUTION_TEXT
+from .auth import DISPLAY_IMAGE_MAX, DISPLAY_READ_MAX, DISPLAY_WINDOW_S
 from .avatars import AVATAR_SIZES, DEFAULT_AVATAR_SIZE
 from .boards import BoardBase, HomeBoard, board_base, home_board, person_board
 from .clock import resolve_zone
@@ -118,6 +124,7 @@ from .keys import (
     RENDERER_KEY,
     SETTINGS_KEY,
     SNAPSHOTS_KEY,
+    UNLOCKED,
 )
 from .map_png import DEFAULT_SIZE, SCHEMES, MapTilesUnavailable, clamp_size
 from .map_scene import (
@@ -149,17 +156,14 @@ __all__ = [
     "DISPLAY_CACHE",
     "FRAME_PATH",
     "HA_UNLOCK_PATH",
-    "IMAGE_PREFIXES",
-    "LOCK_EMOJI_PATH",
     "LOCK_PATH",
     "MAP_PNG_PATH",
     "PAIR_PATH",
+    "PANEL_AUTH",
     "PHOTO_PREFIX",
     "UNLOCK_PATH",
     "bearer_token",
-    "guard_display_request",
     "is_display_api",
-    "is_public_display_path",
     "register_display_routes",
 ]
 
@@ -186,38 +190,13 @@ MAP_PNG_PATH = DISPLAY_API_PREFIX + "map.png"
 #: The photo screensaver's round and its pictures.
 FRAME_PATH = DISPLAY_API_PREFIX + "frame"
 PHOTO_PREFIX = DISPLAY_API_PREFIX + "photo/"
-#: Image routes — their own, larger read budget.
-IMAGE_PREFIXES = (
-    DISPLAY_API_PREFIX + "avatar/",
-    DISPLAY_API_PREFIX + "emoji/",
-    MAP_PNG_PATH,
-    PHOTO_PREFIX,
-)
-#: The 🔒 the lock screen's PIN button shows, as on the tablet: a bundled
-#: Twemoji (no household data), so a locked panel — even one rebooted
-#: while locked, its image cache empty — may still fetch it.
-LOCK_EMOJI_PATH = DISPLAY_API_PREFIX + "emoji/1f512"
-#: What a locked panel reaches: the ways out (the PIN, and Home
-#: Assistant when an admin allows it) and the 🔒.
-_LOCKED_PASS = frozenset({UNLOCK_PATH, HA_UNLOCK_PATH, LOCK_EMOJI_PATH})
 #: How long a panel waits before asking again for a map with no tiles.
 TILES_RETRY_S = 60
 _SAFE_TAG = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 
-Handler = Callable[[web.AsyncRequest], Awaitable[web.StreamResponse]]
-
 
 def is_display_api(path: str) -> bool:
     return path.startswith(DISPLAY_API_PREFIX)
-
-
-def is_public_display_path(path: str) -> bool:
-    """The pairing endpoints — a panel has no token yet."""
-    if path == PAIR_PATH:
-        return True
-    rest = path.removeprefix(PAIR_PATH + "/")
-    # Exactly one non-empty segment — nothing nested below is public.
-    return rest != path and bool(rest) and "/" not in rest
 
 
 def bearer_token(headers: Mapping[str, str]) -> str | None:
@@ -267,37 +246,57 @@ def _bad_request() -> web.Response:
     return error_response(400, "BAD_REQUEST", "Expected a JSON object.")
 
 
-async def guard_display_request(
-    request: web.AsyncRequest, handler: Handler
-) -> web.StreamResponse:
-    """The session guard's branch for ``/api/display/v1/…``: the pairing
-    endpoints are public, everything else needs a paired panel's token."""
-    if is_public_display_path(request.path):
-        return await handler(request)
+async def _verify_panel(request: web.AsyncRequest) -> DashboardDisplay | None:
+    """The paired panel of the request's bearer token."""
     displays = request.app[DISPLAYS_KEY]
     display = await displays.authenticate(bearer_token(request.headers))
-    if display is None:
-        response = error_response(401, "UNAUTHORIZED", "A display token is required.")
-        response.headers["WWW-Authenticate"] = "Bearer"
-        return response
-    request[DISPLAY_KEY] = display
-    await displays.seen(
-        display,
-        firmware=request.headers.get(FIRMWARE_HEADER),
-        model=request.headers.get(MODEL_HEADER),
-        mac=request.headers.get(MAC_HEADER),
+    if display is not None:
+        await displays.seen(
+            display,
+            firmware=request.headers.get(FIRMWARE_HEADER),
+            model=request.headers.get(MODEL_HEADER),
+            mac=request.headers.get(MAC_HEADER),
+        )
+    return display
+
+
+async def _authorize(
+    request: web.AsyncRequest, display: DashboardDisplay, permissions: frozenset[str]
+) -> bool:
+    """:data:`~.keys.UNLOCKED` for a panel that isn't privacy-locked."""
+    if permissions != {UNLOCKED}:
+        return False  # a permission nobody checks opens nothing
+    if await request.app[DISPLAYS_KEY].is_locked(display):
+        raise Answer(await _locked(request))
+    return True
+
+
+def _ask_for_token(_request: web.AsyncRequest) -> list[str]:
+    refusal = error_response(401, "UNAUTHORIZED", "A display token is required.")
+    refusal.headers["WWW-Authenticate"] = "Bearer"
+    raise Answer(refusal)
+
+
+#: The wall panels' sign-in: the bearer token of a paired panel.
+PANEL_AUTH = web.AuthConfig(
+    principal=DISPLAY_KEY,
+    verify=_verify_panel,
+    authorize=_authorize,
+    challenges=_ask_for_token,
+)
+
+
+async def _too_many(_request: web.AsyncRequest, retry_after: int) -> web.Response:
+    return _rate_limited(retry_after)
+
+
+def _per_panel(limit: int) -> web.RateLimit:
+    return web.RateLimit(
+        limit,
+        DISPLAY_WINDOW_S,
+        key=lambda request: request[DISPLAY_KEY].id,
+        refusal=_too_many,
     )
-    # Budgeted first, so a locked panel's 423s are capped too.
-    wait = request.app[AUTH_KEY].begin_display_read(
-        display.id, image=request.path.startswith(IMAGE_PREFIXES)
-    )
-    if wait:
-        return _rate_limited(wait)
-    # The ways out of the lock (``/unlock``, ``/unlock/ha``) pass — and
-    # the lock screen's own 🔒 picture.
-    if request.path not in _LOCKED_PASS and await displays.is_locked(display):
-        return await _locked(request)
-    return await handler(request)
 
 
 async def _locked(request: web.AsyncRequest, *, status: int = 423) -> web.Response:
@@ -440,7 +439,7 @@ class DisplayLockView(StrictMethodView):
     with the lock screen (:func:`~.display_json.lock_payload`), stored
     on the panel's record so a reboot keeps it. ``409
     DASHBOARD_PIN_REQUIRED`` while no PIN is set (nothing could unlock
-    it); a locked panel gets the guard's ``423``."""
+    it); a locked panel gets a ``423``."""
 
     async def post(self) -> web.Response:
         try:
@@ -506,7 +505,7 @@ class DisplayAckView(StrictMethodView):
     wall shows exactly that mention right now (opt-in, chat on, not
     night, shown sender, really ``@here`` / really naming that shown
     person); anything else is ``404 NOT_FOUND``, never saying why. A
-    locked panel gets the guard's ``423``. Capped per panel
+    locked panel gets a ``423``. Capped per panel
     (:meth:`DashboardAuth.begin_display_ack`, ``429`` + ``Retry-After``).
     """
 
@@ -692,7 +691,7 @@ class DisplayMapPictureView(_DisplayBoardView):
     (default: the firmware's map area), ``scheme`` ``light`` / ``dark``.
 
     The same rules as ``/map``: ``409 NIGHT``, ``404 TAB_OFF`` (nobody
-    located, presence off), ``423`` when locked (the guard); hidden people
+    located, presence off), ``423`` when locked; hidden people
     are never in the read model. ``ETag`` → ``304`` without painting; a
     picture is painted only when nothing kept matches, at most
     :data:`~.auth.MAP_RENDER_MAX` a minute per panel (``429``). ``503``
@@ -763,7 +762,7 @@ class DisplayFrameView(StrictMethodView):
     """``GET /api/display/v1/frame`` — the photo screensaver's round, the
     same photos the tablet plays (:func:`~.views.frame_round`): ``404
     FRAME_OFF`` while it's off, ``409 NIGHT`` at night, ``423`` when
-    locked (the guard). Each photo's ``url`` is sized for the default
+    locked. Each photo's ``url`` is sized for the default
     1280 × 800 screen."""
 
     async def get(self) -> web.Response:
@@ -954,30 +953,53 @@ class DisplayEmojiView(StrictMethodView):
 
 
 def register_display_routes(app: web.Application) -> None:
-    app.router.add_view(PAIR_PATH, DisplayPairView)
+    """The wall-panel API. Its requests count between the sign-in and the lock,
+    so a locked panel's 423s are capped too: JSON and images each have a budget
+    per panel."""
+    json_budget = _per_panel(DISPLAY_READ_MAX)
+    image_budget = _per_panel(DISPLAY_IMAGE_MAX)
+    # A panel has no token yet.
+    pairing = web.RouteTableDef(auth_policy=web.AuthPolicy.PUBLIC)
+    # The ways out of the lock, and what the lock screen shows.
+    locked = web.RouteTableDef(auth=PANEL_AUTH, rate_limit=json_budget)
+    unlocked = web.RouteTableDef(
+        auth=PANEL_AUTH, rate_limit=json_budget, permissions={UNLOCKED}
+    )
+
+    pairing.add_view(PAIR_PATH, DisplayPairView)
     # Before ``pair/{pair_id}``, which would otherwise match ``claim``.
-    app.router.add_view(CLAIM_PATH, DisplayClaimView)
-    app.router.add_view(
+    pairing.add_view(CLAIM_PATH, DisplayClaimView)
+    pairing.add_view(
         PAIR_PATH + "/{pair_id:[A-Za-z0-9_-]{1,64}}", DisplayPairStatusView
     )
-    app.router.add_view(DISPLAY_API_PREFIX + "whoami", DisplayWhoamiView)
-    app.router.add_view(LOCK_PATH, DisplayLockView)
-    app.router.add_view(UNLOCK_PATH, DisplayUnlockView)
-    app.router.add_view(HA_UNLOCK_PATH, DisplayHaUnlockView)
-    app.router.add_view(DISPLAY_API_PREFIX + "ack", DisplayAckView)
-    app.router.add_view(DISPLAY_API_PREFIX + "home", DisplayHomeView)
-    app.router.add_view(
+    locked.add_view(UNLOCK_PATH, DisplayUnlockView)
+    # Home Assistant, when an admin allows it.
+    locked.add_view(HA_UNLOCK_PATH, DisplayHaUnlockView)
+    # The 🔒 the lock screen's PIN button shows, as on the tablet: a bundled
+    # Twemoji (no household data), so a locked panel — even one rebooted
+    # while locked, its image cache empty — may still fetch it.
+    locked.add_view(
+        DISPLAY_API_PREFIX + "emoji/{code:1f512}",
+        DisplayEmojiView,
+        rate_limit=image_budget,
+    )
+    unlocked.add_view(DISPLAY_API_PREFIX + "whoami", DisplayWhoamiView)
+    unlocked.add_view(LOCK_PATH, DisplayLockView)
+    unlocked.add_view(DISPLAY_API_PREFIX + "ack", DisplayAckView)
+    unlocked.add_view(DISPLAY_API_PREFIX + "home", DisplayHomeView)
+    unlocked.add_view(
         DISPLAY_API_PREFIX + f"{{tab:{TAB_MESSAGES}|{TAB_NOTES}|{TAB_MAP}}}",
         DisplayTabView,
     )
-    app.router.add_view(MAP_PNG_PATH, DisplayMapPictureView)
-    app.router.add_view(FRAME_PATH, DisplayFrameView)
-    app.router.add_view(
-        PHOTO_PREFIX + "{item_id:[A-Za-z0-9_-]{1,64}}.png", DisplayPhotoView
-    )
-    app.router.add_view(DISPLAY_API_PREFIX + "person/{user_id}", DisplayPersonView)
-    app.router.add_view(DISPLAY_API_PREFIX + "theme", DisplayThemeView)
-    app.router.add_view(DISPLAY_API_PREFIX + "avatar/{user_id}", DisplayAvatarView)
-    app.router.add_view(
-        DISPLAY_API_PREFIX + f"emoji/{{code:{CODE_PATTERN}}}", DisplayEmojiView
-    )
+    unlocked.add_view(FRAME_PATH, DisplayFrameView)
+    unlocked.add_view(DISPLAY_API_PREFIX + "person/{user_id}", DisplayPersonView)
+    unlocked.add_view(DISPLAY_API_PREFIX + "theme", DisplayThemeView)
+    for path, view in (
+        (MAP_PNG_PATH, DisplayMapPictureView),
+        (PHOTO_PREFIX + "{item_id:[A-Za-z0-9_-]{1,64}}.png", DisplayPhotoView),
+        (DISPLAY_API_PREFIX + "avatar/{user_id}", DisplayAvatarView),
+        (DISPLAY_API_PREFIX + f"emoji/{{code:{CODE_PATTERN}}}", DisplayEmojiView),
+    ):
+        unlocked.add_view(path, view, rate_limit=image_budget)
+    for table in (pairing, locked, unlocked):
+        app.add_routes(table)

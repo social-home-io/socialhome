@@ -2143,7 +2143,8 @@ drives it) and is then served by a **separate web application on its own port**
   so does removing (or a PIN sign-out of) the display it would take over;
   a taken-over privacy lock carries over. The 20-panel cap counts what
   stays once every pending takeover is done.
-  The session guard keeps the two
+  Each group of routes has a sign-in of its own
+  (`SESSION_AUTH`, `PANEL_AUTH`), which keeps the two
   credentials apart: under the prefix only the bearer token is read
   (cookies are ignored, so the same-origin `POST` check is skipped — no
   ambient credential), everywhere else only the cookie. A panel's
@@ -2281,7 +2282,8 @@ drives it) and is then served by a **separate web application on its own port**
   unlocked; only `{v,e,i,k}`, `{v,e,i,k,l}` and `{v,e,i,k,l,n}` are
   accepted. For a locked session the session guard answers every
   content route itself (lock page / `X-Dashboard-Locked` fragment
-  marker / 423), so no view has to remember to check. Deleting the PIN
+  marker / 423), so no view has to remember to check: such a route has the
+  permission `UNLOCKED`, and a test lists the few that don't. Deleting the PIN
   makes locked cookies count as unlocked (nothing could unlock them
   otherwise).
   - **Races.** Only page loads renew the cookie — an allow-list of `GET` /

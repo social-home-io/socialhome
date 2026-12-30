@@ -6,15 +6,26 @@ import re
 from pathlib import Path
 
 import pytest
+from wirehawk import web
 
 import socialhome.i18n as i18n_pkg
 from socialhome.dashboard.app import (
     DASHBOARD_CSP_DIRECTIVES,
+    SESSION_AUTH,
     build_dashboard_app,
     build_dashboard_csp,
     host_allowed,
 )
-from socialhome.dashboard.auth import COOKIE_NAME, RENEW_AFTER_S, DashboardAuth
+from socialhome.dashboard.auth import (
+    COOKIE_NAME,
+    DISPLAY_IMAGE_MAX,
+    DISPLAY_READ_MAX,
+    DISPLAY_WINDOW_S,
+    RENEW_AFTER_S,
+    DashboardAuth,
+)
+from socialhome.dashboard.display_api import DISPLAY_API_PREFIX, PANEL_AUTH
+from socialhome.dashboard.keys import UNLOCKED
 from socialhome.dashboard.render import DashboardRenderer
 from socialhome.i18n import Catalog
 from socialhome.services.dashboard_display_service import DashboardDisplayService
@@ -80,21 +91,26 @@ async def test_unauthenticated_get_redirects_to_login(client):
     assert resp.headers["Location"] == "/login?next=%2F"
 
 
-async def test_unauthenticated_unknown_path_redirects(client):
-    resp = await client.get("/people/x?a=1", follow_redirects=False)
+async def test_the_login_redirect_keeps_the_whole_address(client):
+    resp = await client.get("/p/x?a=1", follow_redirects=False)
     assert resp.status_code == 302
-    assert resp.headers["Location"] == "/login?next=%2Fpeople%2Fx%3Fa%3D1"
+    assert resp.headers["Location"] == "/login?next=%2Fp%2Fx%3Fa%3D1"
+
+
+async def test_an_unknown_path_is_a_404(client, auth):
+    """Signed in or not: no page is there to come back to."""
+    for headers in ({}, await _cookie(auth)):
+        resp = await client.get("/people/x", headers=headers, follow_redirects=False)
+        assert resp.status_code == 404
 
 
 async def test_unauthenticated_fragment_is_401(client):
-    resp = await client.get("/fragment/x", follow_redirects=False)
+    resp = await client.get("/fragment/home", follow_redirects=False)
     assert resp.status_code == 401
 
 
 async def test_unauthenticated_post_is_401(client):
-    resp = await client.post(
-        "/anything", headers=_browser(client), follow_redirects=False
-    )
+    resp = await client.post("/ack", headers=_browser(client), follow_redirects=False)
     assert resp.status_code == 401
 
 
@@ -522,3 +538,70 @@ async def test_the_admin_page_predicts_what_the_server_does(client, host):
     )
     status = int(answer.split(b" ", 2)[1])
     assert status in ((200,) if host_allowed(host, frozenset()) else (400, 421))
+
+
+# ─── What protects the routes ─────────────────────────────────────────────
+
+#: Reached without a session or token. Adding one is a decision: it needs a
+#: check of its own, or nothing to protect.
+PUBLIC = {
+    "/login",
+    "/enter",
+    "/logout",
+    "/healthz",
+    "/static/{name}",
+    "/api/display/v1/pair",
+    "/api/display/v1/pair/claim",
+    "/api/display/v1/pair/{pair_id:[A-Za-z0-9_-]{1,64}}",
+}
+
+#: Reached while locked: the ways out, and the 🔒 of the lock screen.
+WHILE_LOCKED = {
+    "/lock",
+    "/unlock",
+    "/api/display/v1/unlock",
+    "/api/display/v1/unlock/ha",
+    "/api/display/v1/emoji/{code:1f512}",
+}
+
+_IMAGES = ("map.png", "photo/", "avatar/", "emoji/")
+
+
+def _protected(client) -> list[web.RouteProtection]:
+    routes = client.app.protection_report().routes
+    public = {r.path for r in routes if r.auth_policy is web.AuthPolicy.PUBLIC}
+    assert public == PUBLIC
+    return [r for r in routes if r.path not in PUBLIC]
+
+
+@pytest.mark.security
+async def test_each_credential_opens_only_its_own_routes(client):
+    for r in _protected(client):
+        assert r.auth_policy is web.AuthPolicy.REQUIRED, r.path
+        panel = r.path.startswith(DISPLAY_API_PREFIX)
+        assert r.auth is (PANEL_AUTH if panel else SESSION_AUTH), r.path
+
+
+@pytest.mark.security
+async def test_a_lock_closes_every_route_but_the_ways_out(client):
+    """A route registered without the permission would show a person on a
+    locked wall."""
+    routes = _protected(client)
+    assert {r.path for r in routes if not r.permissions} == WHILE_LOCKED
+    assert {r.permissions for r in routes if r.permissions} == {(UNLOCKED,)}
+
+
+@pytest.mark.security
+async def test_every_panel_request_has_a_budget(client):
+    budgets = {}
+    for r in _protected(client):
+        name = r.path.removeprefix(DISPLAY_API_PREFIX)
+        if name == r.path:
+            assert not r.rate_limits, r.path
+            continue
+        (limit,) = r.rate_limits
+        image = name.startswith(_IMAGES)
+        assert limit.window == DISPLAY_WINDOW_S
+        assert limit.limit == (DISPLAY_IMAGE_MAX if image else DISPLAY_READ_MAX), name
+        budgets.setdefault(image, set()).add(id(limit))
+    assert {kind: len(ids) for kind, ids in budgets.items()} == {True: 1, False: 1}

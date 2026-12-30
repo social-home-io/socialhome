@@ -135,6 +135,19 @@ class StrictMethodView(web.AsyncView):
         return await super().dispatch()
 
 
+class Answer(web.HTTPException):
+    """``response`` as the outcome of a check that answers by raising (the
+    ``authorize`` and ``challenges`` of a :class:`web.AuthConfig`).
+
+    An exception carries no cookies: set them in a response hook."""
+
+    def __init__(self, response: web.Response) -> None:
+        if response.cookies:
+            raise ValueError("an Answer can't set cookies")
+        self.status = response.status  # type: ignore[misc]
+        super().__init__(body=bytes(response.body or b""), headers=response.headers)
+
+
 # ─── Paths ───────────────────────────────────────────────────────────────
 
 #: A ``{name:regex}`` route parameter (the regex may hold one ``{m,n}``).
