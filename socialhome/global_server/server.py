@@ -40,7 +40,7 @@ from ..access_log import SECRETS_LOG_FILTER, redacting_access_log_formatter
 from ..db import AsyncDatabase
 from ..hardening import (
     DEFAULT_JSON_MAX_BYTES,
-    SECURITY_HEADERS,
+    GFS_SECURITY_HEADERS,
 )
 from ..http_client import JSON_CODEC, new_client
 from ..http_server import BODY_TOTAL_TIMEOUT_S
@@ -333,7 +333,7 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
         # On every response. No Content-Security-Policy: the public HTML pages
         # carry the strict public-page policy (``html_page.html_response``) and
         # the picture proxy the media one (``csp.media_response_headers``).
-        security_headers=SECURITY_HEADERS,
+        security_headers=GFS_SECURITY_HEADERS,
     )
 
 
