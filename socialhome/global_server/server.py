@@ -8,7 +8,7 @@ wirehawk application factory for the GFS relay process. Wires together:
 * Federation service — instance registration, publish, subscribe.
 * Admin service — accept / reject / ban clients + spaces, policy,
   branding, fraud reports, audit log.
-* Admin auth — bcrypt password + session cookie + middleware
+* Admin auth — bcrypt password + session cookie
   (gates every ``/admin/api/*`` route).
 * Public HTTP routes — mounted via :func:`.routes.register_routes`.
 
@@ -47,11 +47,11 @@ from ..http_server import BODY_TOTAL_TIMEOUT_S
 from ..pinned_viewer import load_pinned_viewer
 from . import app_keys as K
 from .addressee import GfsAddressee
-from .admin import AdminAuth, build_admin_middleware, hash_password
+from .admin import AdminAuth, hash_password
 from .admin_service import GfsAdminService
 from .blob_store import FsBlobFiles
 from .channel_ring import GfsChannelRing
-from .channels import GfsChannelService, build_channel_rate_limit
+from .channels import GfsChannelService
 from .client_spread import build_client_spread_watch
 from .cluster import ClusterService
 from .cluster_relay import (
@@ -69,9 +69,6 @@ from .config import (
 )
 from .envelope_relay import (
     GfsEnvelopeRelay,
-    build_envelope_multi_rate_limit,
-    build_envelope_rate_limit,
-    build_mailbox_rate_limits,
 )
 from .fan_out_workers import GfsFanOutWorkers
 from .federation import GfsFederationService
@@ -86,13 +83,6 @@ from .moment_public_registry import MomentPublicRegistry
 from .node_route import MisrouteWarning
 from .public import (
     PairingTokenService,
-    build_ice_servers_rate_limit,
-    build_listing_rate_limit,
-    build_proof_rate_limit,
-    build_public_rtc_rate_limit,
-    build_register_rate_limit,
-    build_signup_rate_limit,
-    build_viewer_pages_rate_limit,
     minute_limiter,
 )
 from .public_viewer import build_public_viewer_links
@@ -118,13 +108,13 @@ from .repositories import (
     SqliteGfsUserPictureRepo,
     SqliteGfsUserRegistrationRepo,
 )
+from .route_limits import GfsRouteLimits
 from .routes import register_routes
 from .rtc_transport import GfsRtcSession
 from .space_media import GfsSpaceMediaStore, SpaceMediaLimits
-from .space_media_auth import GfsSpaceMediaAuth, build_space_media_rate_limit
+from .space_media_auth import GfsSpaceMediaAuth
 from .space_media_on_demand import (
     GfsSpaceMediaOnDemand,
-    build_space_media_wanted_rate_limit,
 )
 from .viewer_cors import cross_site_config
 from .ws_registry import GfsWebSocketRegistry
@@ -745,33 +735,12 @@ class GfsApp:
         )
 
     def _build_app(self) -> web.Application:
-        cluster = self.services.cluster
-
-        def live_nodes() -> int:
-            return cluster.live_node_count()
-
         middlewares = [
-            # Outermost, so it sees every request ``strict_paths`` lets
-            # through, those refused further in included: a WARNING when one
+            # It sees every request ``strict_paths`` lets through, those a
+            # route's sign-in or limit refuses included: a WARNING when one
             # client bucket takes most of the traffic (a CDN / proxy the
             # GFS can't see through).
             build_client_spread_watch(),
-            build_admin_middleware(self.services.admin_auth),
-            # The anonymous public limits are cluster-wide: each node allows
-            # its share of the budget over the live nodes (``node_share``).
-            build_listing_rate_limit(nodes=live_nodes),
-            build_viewer_pages_rate_limit(nodes=live_nodes),
-            build_public_rtc_rate_limit(nodes=live_nodes),
-            build_ice_servers_rate_limit(nodes=live_nodes),
-            build_signup_rate_limit(),
-            build_register_rate_limit(),
-            build_proof_rate_limit(),
-            build_envelope_rate_limit(),
-            build_envelope_multi_rate_limit(),
-            *build_mailbox_rate_limits(nodes=live_nodes),
-            build_channel_rate_limit(nodes=live_nodes),
-            build_space_media_rate_limit(nodes=live_nodes),
-            build_space_media_wanted_rate_limit(nodes=live_nodes),
         ]
         app = web.Application(
             config=gfs_server_config(self.config),
@@ -836,6 +805,7 @@ class GfsApp:
         """Mount relay / cluster / rtc / admin / public / static routes."""
         register_routes(
             self.app,
+            limits=GfsRouteLimits(self.services.cluster.live_node_count),
             admin_ui_dir=_ADMIN_UI_DIR,
             public_static_dir=_PUBLIC_STATIC_DIR,
         )

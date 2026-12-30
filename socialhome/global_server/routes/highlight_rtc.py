@@ -419,7 +419,7 @@ class HighlightIceServersView(GfsBaseView):
     (``..viewer_cors``), so a static credential here would be an open
     relay for anyone. ``ttl`` (seconds) tells the viewer how long the TURN
     entry stays usable: it fetches a fresh one for each connection.
-    Per-IP rate-limited (:func:`..public.build_ice_servers_rate_limit`) and
+    Per-IP rate-limited (``GfsRouteLimits.ice_servers``) and
     never cached (``Cache-Control: no-store``).
     """
 

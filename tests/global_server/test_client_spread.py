@@ -154,5 +154,5 @@ def test_gfs_app_runs_the_watch_before_the_limits(tmp_dir):
             instance_id="gfs-test",
         )
     )
-    names = [m.__name__ for m in app.middlewares]
-    assert names.index("_spread_watch") < names.index("_rate_limit")
+    # The routes' limits count after every middleware.
+    assert [m.__name__ for m in app.middlewares] == ["_spread_watch"]

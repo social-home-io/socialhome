@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from wirehawk import web
 
 from socialhome.domain.gfs_space_media_on_demand import MODE_CACHE, MODE_STREAM
 from socialhome.global_server import space_media_on_demand as mod
@@ -16,9 +15,7 @@ from socialhome.global_server.space_media_on_demand import (
     GfsSpaceMediaOnDemand,
     MediaSession,
     StreamFailed,
-    build_space_media_wanted_rate_limit,
 )
-from tests.http_harness import AsyncTestClient
 
 
 class _Store:
@@ -121,27 +118,6 @@ async def test_a_late_joiner_gets_the_whole_blob():
     s.feed(b"xyz")
     s.finish(ok=True)
     assert await _drain(s) == b"xyz"
-
-
-async def test_the_wanted_limiter_sheds_per_client():
-    app = web.Application(
-        middlewares=[build_space_media_wanted_rate_limit(nodes=lambda: 1)]
-    )
-
-    async def ok(_request):
-        return web.Response(text="ok")
-
-    app.add_route("POST", "/gfs/media/{blob_id:[0-9a-f]{64}}/wanted", ok)
-    app.add_route("POST", "/other", ok)
-    async with AsyncTestClient(app) as tc:
-        url = f"/gfs/media/{'a' * 64}/wanted"
-        codes = [
-            (await tc.post(url)).status_code
-            for _ in range(mod.WANTED_MAX_PER_MINUTE_PER_IP + 1)
-        ]
-        assert codes[:-1] == [200] * mod.WANTED_MAX_PER_MINUTE_PER_IP
-        assert codes[-1] == 429
-        assert (await tc.post("/other")).status_code == 200
 
 
 def test_waiting_readers_are_bounded_per_client_and_prefix():
