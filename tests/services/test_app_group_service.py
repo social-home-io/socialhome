@@ -1128,7 +1128,13 @@ async def test_a_leave_a_roster_sets_off_over_an_inline_transport_does_not_deadl
         await hub.groups.send_message(
             app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"), data={"m": 1}
         )
-        await net.flush()
+        # Until both are through: ``flush`` gives work under way 50 ms, too
+        # little on a busy machine.
+        while (
+            not net.messages(to="b")
+            or (await hub.group_repo.get(sid)).entry("b", "ben").state != SEAT_LEFT
+        ):
+            await asyncio.sleep(0.01)
 
     await asyncio.wait_for(run(), timeout=30)
     assert "not sent" not in caplog.text  # no hop ran into its timeout
