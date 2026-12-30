@@ -33,6 +33,8 @@ group.
 
 from __future__ import annotations
 
+import re
+
 from wirehawk import web
 
 from ..app_keys import space_repo_key
@@ -56,6 +58,8 @@ SEATLESS_ROUTES: frozenset[tuple[str, str]] = frozenset(
 #: :func:`socialhome.routes.setup_routes`).
 SPACE_SEAT = "space:seat"
 
+_SPACE_SEGMENT = re.compile(r"/api/spaces/\{(id|space_id)\}(?:/|$)")
+
 
 async def authorize(
     request: web.AsyncRequest, ctx: AuthContext, permissions: frozenset[str]
@@ -67,9 +71,13 @@ async def authorize(
         return False  # a permission nobody checks opens nothing
     if ctx.is_admin or ctx.auth_method == "signed_url":
         return True
-    if (request.method, routed_path(request)) in SEATLESS_ROUTES:
+    route = routed_path(request) or ""
+    if (request.method, route) in SEATLESS_ROUTES:
         return True
-    space_id = request.match_info.get("id") or request.match_info.get("space_id")
+    # By its place in the path: below ``{space_id}``, ``{id}`` is something
+    # else (a timetable, …).
+    below_a_space = _SPACE_SEGMENT.match(route)
+    space_id = below_a_space and request.match_info.get(below_a_space[1])
     if not space_id:
         return False
     try:
