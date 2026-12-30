@@ -1760,7 +1760,7 @@ server_max_bytes      = 8589934592    # 8 GiB
 # max_connections_per_client = 0   # per client address (IPv6: per /64), 0 = off (16 – 1000000); e.g. 200 without a proxy in front; loopback and trusted_proxies are exempt
 # max_websockets = 0               # open WebSockets of all clients together, 0 = off (64 – 1000000); set it below max_connections to keep room for pages and requests
 # backlog = 1024                   # listen queue (16 – 65535)
-# io_threads = 0                   # native I/O threads, 0 = automatic (0 – 64)
+# io_threads = 0                   # most native I/O threads, 0 = automatic: up to 4, enough for most servers (0 – 64)
 # file_threads = 4                 # threads sending static files (1 – 64)
 # keepalive_timeout = 75           # idle keep-alive connection, seconds (1 – 3600)
 # request_header_timeout = 30      # to send the request headers, seconds (1 – 300)
