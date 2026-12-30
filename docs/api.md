@@ -365,7 +365,7 @@ capability URLs and stay outside this gate.
 **No existence oracle.** In front of every route under
 `/api/spaces/{id}/…` (and `/api/spaces/{space_id}/…`) sits the **space seat
 gate** (`routes/space_seat_gate.py`, the permission of the `spaces` route group,
-checked right after sign-in): a caller with
+checked after the sign-in and the rate limit): a caller with
 no seat in the path space gets that same `403 {"error": {"code":
 "FORBIDDEN", "detail": "Not a space member."}}` before the route runs —
 reads, writes and admin routes alike (bans, compat, invite tokens, the

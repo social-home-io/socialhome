@@ -235,9 +235,10 @@ class SpaFaviconView(_SpaFileView):
     _cache_control = "public, max-age=3600"
 
 
-#: What the SPA's router may own. ``/{name}.{ext}`` paths (e.g. a hypothetical
-#: ``/robots.txt``) are left out so a missing file is a 404.
-_SPA_PATH = r"(?!api/|healthz$|federation/|\.well-known/|assets/)[^.]+"
+#: What the SPA's router may own, by the first segment: a page's name. So a
+#: missing file at the root (``/robots.txt``) and ``/api%2Fme`` are a 404, and
+#: an id further down may have a dot (``/profile/ann.lee``).
+_SPA_PATH = r"(?!api/|healthz$|federation/|assets/)[A-Za-z0-9_-]+(?:/.*)?"
 
 
 class SpaCatchallView(SpaIndexView):

@@ -17,6 +17,7 @@ from wirehawk.client import AsyncClient
 from wirehawk.exceptions import ConnectError
 
 from socialhome import __version__
+from socialhome import app as app_module
 from socialhome import app_keys as K
 from socialhome.app import (
     GFS_CHANNEL_BUDGET_SWEEP_AT,
@@ -72,7 +73,7 @@ from socialhome.outbound_fetch import OutboundFetcher, open_pinned_session
 from socialhome.platform.adapter import Capability
 from socialhome.platform.local_credentials import hash_password
 from socialhome.platform.standalone.adapter import StandaloneAdapter
-from socialhome.rate_limiter import RateLimiter
+from socialhome.rate_limiter import RateLimiter, address_client_key, ingress_client_key
 from socialhome.repositories.federation_repo import SqliteFederationRepo
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.instance_config_repo import SqliteInstanceConfigRepo
@@ -1430,3 +1431,24 @@ async def test_a_failed_boot_marks_read_sets_none(tmp_dir, monkeypatch):
     app = create_app(cfg)
     async with AsyncTestClient(app):
         assert app[space_sync_scheduler_key]._row_marks is None
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("ingress", [True, False])
+async def test_only_ingress_counts_a_client_by_its_ha_user(cfg, monkeypatch, ingress):
+    """Without the Supervisor in front, a client writes ``X-Remote-User-Id``
+    itself and would pick its own budget."""
+    built = []
+
+    class Limits(app_module.RouteLimits):
+        def __init__(self, *, client_key):
+            built.append(client_key)
+            super().__init__(client_key=client_key)
+
+    monkeypatch.setattr(app_module, "RouteLimits", Limits)
+    adapter = type(create_app(cfg)[K.platform_adapter_key])
+    built.clear()
+    caps = {Capability.INGRESS} if ingress else set()
+    monkeypatch.setattr(adapter, "capabilities", property(lambda _: frozenset(caps)))
+    create_app(cfg)
+    assert built == [ingress_client_key if ingress else address_client_key]

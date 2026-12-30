@@ -97,6 +97,14 @@ async def test_signed_out_every_protected_route_answers_401(client):
             assert "WWW-Authenticate" not in got.headers
 
 
+@pytest.mark.parametrize(
+    "path", ["/api/apps/x%2Fbundle%2Fy/store", "/api/spaces/x%2Fcalendar%2Fexport.ics"]
+)
+async def test_an_encoded_slash_does_not_make_a_path_public(client, path):
+    """An app named ``x/bundle/y`` is no bundle."""
+    assert (await client.get(path)).status_code == 401
+
+
 async def test_an_unknown_api_path_is_a_404(client):
     """Not the SPA's page, signed in or not."""
     assert (await client.get("/api/nothing-here")).status_code == 404
@@ -168,3 +176,30 @@ async def test_reading_is_looser_than_writing(client):
     assert _limit(client, "GET", "/api/feed/posts/{id}/comments") is default
     audience = _limit(client, "PATCH", "/api/highlights/{id}/audience")
     assert (audience.limit, audience.window) == (6, 3600)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "limit"),
+    [
+        ("POST", "/api/spaces/{id}/ban", 5),
+        ("POST", "/api/spaces/join", 20),
+        ("POST", "/api/spaces/invite-link", 10),
+        ("POST", "/api/spaces/{id}/remote-invites", 30),
+        ("POST", "/api/spaces/{id}/subscribe", 20),
+        ("POST", "/api/me/tokens", 10),
+        ("POST", "/api/link-preview", 30),
+        ("POST", "/api/presence/location", 300),
+        ("POST", "/api/gallery/share", 10),
+        ("POST", "/api/gallery/albums/{album_id}/items", 300),
+        ("GET", "/api/gallery/albums", 600),
+        ("POST", "/api/apps/{app_id}/messages", 300),
+        ("GET", "/api/apps/{app_id}/store", 300),
+        ("PUT", "/api/apps/{app_id}/store/{key}", 300),
+        ("GET", "/api/conversations", 600),
+        ("POST", "/api/calls/{call_id}/hangup", 30),
+        ("GET", "/api/calls/ice-servers", 30),
+    ],
+)
+async def test_the_other_limits(client, method, path, limit):
+    got = _limit(client, method, path)
+    assert (got.limit, got.window) == (limit, 60)

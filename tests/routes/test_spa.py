@@ -143,6 +143,26 @@ async def test_unknown_top_level_path_served_as_spa_shell(spa_client):
     assert "<title>spa</title>" in body
 
 
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [
+        ("/profile/ann.lee", 200),  # an id with a dot reloads like any page
+        ("/apps/my.game/about", 200),
+        ("/robots.txt", 404),
+        ("/.well-known/x", 404),
+        ("/api/nothing-here", 404),
+        ("/api%2Fme", 404),
+        ("/assets/gone.js", 404),
+        ("/federation/x", 404),
+    ],
+)
+async def test_the_shell_is_for_pages_only(spa_client, path, status):
+    """Signed out: the shell loads before anybody has signed in."""
+    resp = await spa_client.get(path)
+    assert resp.status_code == status
+    assert (mime(resp) == "text/html") == (status == 200)
+
+
 # ── Missing-build fallback ────────────────────────────────────────────────
 
 

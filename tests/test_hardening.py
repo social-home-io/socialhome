@@ -409,6 +409,28 @@ async def test_allowed_origin_passes_with_acao(cors_client):
     assert r.headers["Access-Control-Allow-Credentials"] == "true"
 
 
+async def test_an_allowed_origin_can_read_a_raised_refusal(app_client):
+    """The server's 401 and 403 are raised: without the headers the browser
+    hides them, and the app can't tell that its session has ended."""
+
+    async def refuse(_request: web.AsyncRequest) -> web.Response:
+        raise web.HTTPUnauthorized
+
+    app = web.Application(
+        middlewares=[
+            build_cors_deny_middleware(allowed_origins=("https://allowed.example",))
+        ]
+    )
+    app.add_route("GET", "/", refuse)
+    client = await app_client(app)
+    r = await client.get("/", headers={"Origin": "https://allowed.example"})
+    assert r.status_code == 401
+    assert r.headers["Access-Control-Allow-Origin"] == "https://allowed.example"
+    assert r.headers["Access-Control-Allow-Credentials"] == "true"
+    r = await client.get("/")
+    assert "Access-Control-Allow-Origin" not in r.headers
+
+
 async def test_a_websocket_from_an_allowed_origin_ends_cleanly(app_client, caplog):
     """A WebSocket handler returns ``None``: there is no response to annotate."""
 
