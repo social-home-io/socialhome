@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+
 import pytest
 from wirehawk import web
 from wirehawk.http import Address
@@ -104,21 +106,45 @@ def test_verify_password_rejects_non_scrypt_stored():
 
 def _peer_from_header(monkeypatch) -> None:
     """Let a test pick the socket peer per request (``X-Test-Peer``)."""
+
+    def peer(request: web.AsyncRequest) -> str:
+        return request.headers.get("X-Test-Peer", "127.0.0.1")
+
     monkeypatch.setattr(
         web.AsyncRequest,
         "remote_address",
-        property(
-            lambda self: Address(self.headers.get("X-Test-Peer", "127.0.0.1"), 1234)
-        ),
+        property(lambda self: Address(peer(self), 1234)),
+    )
+    # What ``client_network`` comes from (the household app trusts no proxy).
+    monkeypatch.setattr(
+        web.AsyncRequest,
+        "client_ip",
+        property(lambda self: ipaddress.ip_address(peer(self))),
     )
 
 
-async def _login(client, username: str, password: str, peer: str = "127.0.0.1"):
+async def _login(
+    client,
+    username: str,
+    password: str,
+    peer: str = "127.0.0.1",
+    cookies: dict[str, str] | None = None,
+):
+    """Log in from *peer*, as a browser that holds just *cookies*."""
+    client.cookies.clear()
+    headers = {"X-Test-Peer": peer}
+    if cookies:
+        headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
     return await client.post(
         "/api/auth/token",
         json={"username": username, "password": password},
-        headers={"X-Test-Peer": peer},
+        headers=headers,
     )
+
+
+def _device(response) -> dict[str, str]:
+    """The cookies the browser keeps from *response*."""
+    return {name: cookie.value for name, cookie in response.cookies.items()}
 
 
 @pytest.mark.security
@@ -227,3 +253,46 @@ async def test_missing_fields_do_not_count(client):
         "/api/auth/token", json={"username": "ghost", "password": "wrong"}
     )
     assert r.status_code == 401
+
+
+@pytest.mark.security
+async def test_a_known_device_gets_in_while_address_and_name_are_locked(
+    client, monkeypatch
+):
+    """Guesses behind the family's one address, or at Anna's name, lock out
+    neither of the phones she already uses; new devices wait."""
+    _peer_from_header(monkeypatch)
+    await _seed_platform_user(client, "anna", "right-password")
+    r = await _login(client, "anna", "right-password")
+    assert r.status_code == 200
+    phone = _device(r)
+    ((name, _),) = phone.items()
+    assert name.startswith("sh_known_device_")
+    assert "httponly" in r.headers["Set-Cookie"].lower()
+    for i in range(LOGIN_IP_MAX_FAILURES):
+        name = "anna" if i < LOGIN_USER_MAX_FAILURES else f"ghost{i}"
+        assert (await _login(client, name, "wrong")).status_code == 401
+    r = await _login(client, "anna", "right-password")
+    assert r.status_code == 429
+    r = await _login(client, "anna", "right-password", cookies=phone)
+    assert r.status_code == 200
+    # The cookie is no login, and it is good for Anna only.
+    assert (await _login(client, "ghost", "wrong", cookies=phone)).status_code == 429
+    client.cookies.clear()
+    r = await client.get(
+        "/api/me", headers={"Cookie": "; ".join(f"{k}={v}" for k, v in phone.items())}
+    )
+    assert r.status_code == 401
+
+
+@pytest.mark.security
+async def test_a_known_device_has_five_guesses(client):
+    await _seed_platform_user(client, "anna", "right-password")
+    phone = _device(await _login(client, "anna", "right-password"))
+    for _ in range(LOGIN_USER_MAX_FAILURES):
+        r = await _login(client, "anna", "wrong", cookies=phone)
+        assert r.status_code == 401
+        assert "Set-Cookie" not in r.headers
+    r = await _login(client, "anna", "right-password", cookies=phone)
+    assert r.status_code == 429
+    assert int(r.headers["Retry-After"]) == r.json()["error"]["retry_after"] > 0

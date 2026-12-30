@@ -1,8 +1,7 @@
 """Health-check route — GET /healthz.
 
 Returns 200 with subsystem status when everything is healthy, 503 when
-a subsystem fails. Public — no auth required (listed in
-``_DEFAULT_PUBLIC_PATHS``). Used by the HA Supervisor + container
+a subsystem fails. Public — no auth required. Used by the HA Supervisor + container
 orchestrators for liveness probes.
 
 Subsystem checks:

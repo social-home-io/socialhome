@@ -53,7 +53,9 @@ proxy, a different host name, TLS in front), choose **Edit address**
 under **Open on the tablet** and enter the real one (for example
 `https://dashboard.example.lan`; **Use the best guess** goes back). It is
 then used for the displayed address and for sign-in QR codes, and its
-host name is added to the dashboard's `Host` allow-list. *Headless:*
+host name is added to the dashboard's `Host` allow-list. Saving a new
+address restarts the dashboard on its port, which takes a moment: tablets
+and panels stay signed in and reload by themselves. *Headless:*
 `PUT /api/admin/dashboard` with `{"address": "https://dashboard.example.lan"}`.
 
 ## Home Assistant App

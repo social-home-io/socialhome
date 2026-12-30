@@ -476,7 +476,9 @@ async def test_server_apply_is_not_held_by_the_probe(fake_zeroconf, unused_tcp_p
     probed; a stop straight after leaves nothing announced."""
     gate = _Gate()
     a = _advertiser(host="0.0.0.0")
-    server = DashboardServer(web.Application, "127.0.0.1", advertiser=a)
+    server = DashboardServer(
+        lambda _address: web.Application(), "127.0.0.1", advertiser=a
+    )
     settings = DashboardSettings(enabled=True, port=unused_tcp_port)
     with patch.object(FakeZeroconf, "async_register_service", gate.register):
         async with asyncio.timeout(1):

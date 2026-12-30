@@ -348,7 +348,7 @@ That single command runs the full sequence:
      timeouts on loopback (perfect-negotiation glare aborts one
      side mid-handshake, federation falls through to HTTPS-inbox),
      ICE candidate drops after the 30 s buffer window, and the
-     rate-limit middleware's own announcement when ``relay-pair``
+     rate limiter's own announcement when ``relay-pair``
      waits the 65 s window. If any of these patterns START coming
      with a per-step content-check failure, that's the real bug
      — the log line on its own is just the symptom.

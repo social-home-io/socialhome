@@ -589,7 +589,10 @@ class AbstractGfsAdminRepo(Protocol):
     async def purge_expired_sessions(self, now: int) -> None: ...
 
     # Brute-force tracking
-    async def record_login_attempt(self, ip: str) -> None: ...
+    async def begin_login_attempt(
+        self, ip: str, *, since: int, max_attempts: int
+    ) -> bool: ...
+    async def release_login_attempt(self, ip: str) -> None: ...
     async def count_failed_attempts(self, ip: str, since: int) -> int: ...
 
     # Audit log
@@ -741,11 +744,20 @@ class SqliteGfsAdminRepo:
 
     # ── Brute-force tracking ──────────────────────────────────────────
 
-    async def record_login_attempt(self, ip: str) -> None:
-        await self._db.enqueue(
-            "INSERT INTO admin_login_attempts(ip) VALUES(?)",
-            (ip,),
+    async def begin_login_attempt(
+        self, ip: str, *, since: int, max_attempts: int
+    ) -> bool:
+        """Count an attempt of *ip*, or return ``False`` when it already has
+        *max_attempts* since *since*. One statement, so parallel attempts
+        (on other cluster nodes too) can't all see the same count."""
+        counted = await self._db.enqueue_rowcount(
+            "INSERT INTO admin_login_attempts(ip) SELECT ? WHERE "
+            "(SELECT COUNT(*) FROM admin_login_attempts "
+            "WHERE ip=? AND attempted_at >= ?) < ?",
+            (ip, ip, since, max_attempts),
         )
+        if not counted:
+            return False
         # Prune-on-write: GFS has no recurring cleanup scheduler, and this
         # table is purely a short-window rate-limit counter, so drop rows
         # older than the retention window to keep it bounded.
@@ -753,6 +765,16 @@ class SqliteGfsAdminRepo:
         await self._db.enqueue(
             "DELETE FROM admin_login_attempts WHERE attempted_at < ?",
             (now_seconds - _ADMIN_LOGIN_ATTEMPT_RETENTION_SECONDS,),
+        )
+        return True
+
+    async def release_login_attempt(self, ip: str) -> None:
+        """Give back the latest attempt of *ip*: its password was right."""
+        await self._db.enqueue(
+            "DELETE FROM admin_login_attempts WHERE rowid = ("
+            "SELECT rowid FROM admin_login_attempts WHERE ip=? "
+            "ORDER BY attempted_at DESC LIMIT 1)",
+            (ip,),
         )
 
     async def count_failed_attempts(self, ip: str, since: int) -> int:

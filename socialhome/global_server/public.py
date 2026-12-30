@@ -28,7 +28,6 @@ import base64
 import html as _html
 import io
 import logging
-import math
 import secrets
 import time
 from collections.abc import Callable
@@ -39,7 +38,6 @@ from wirehawk import web
 
 from ..domain.media_constraints import SPACE_IMAGE_DATA_URI_MAX_CHARS
 from ..domain.space import SPACE_CATEGORIES, normalize_category
-from ..gfs_proof import PROOF_ROUTE
 from . import app_keys as K
 from .client_address import client_key
 from .html_page import css_color, html_response
@@ -93,10 +91,8 @@ LISTING_MAX_PER_MINUTE: int = 120
 #: gated here — the viewer polls them ~1/s by design.
 PUBLIC_RTC_MAX_PER_MINUTE: int = 20
 
-#: Route of the anonymous ICE-server answer (STUN + a fresh TURN credential).
-ICE_SERVERS_ROUTE: str = "/gfs/highlights/ice-servers"
-
-#: Per-IP/minute cap on :data:`ICE_SERVERS_ROUTE`. A viewer fetches it once
+#: Per-IP/minute cap on ``GET /gfs/highlights/ice-servers`` (STUN + a fresh
+#: TURN credential). A viewer fetches it once
 #: per connection attempt; each answer mints a TURN credential, so the cap
 #: bounds how many usable relay credentials one address can collect. Above
 #: :data:`PUBLIC_RTC_MAX_PER_MINUTE` so a household behind CGNAT whose
@@ -231,7 +227,7 @@ class PairingTokenService:
         return await self._admin_repo.consume_pair_token(token)
 
 
-# ─── Per-IP rate-limit middlewares ─────────────────────────────────────
+# ─── Per-IP rate limits (on the routes: ``.route_limits``) ─────────────
 
 
 def node_share(limit: int, nodes: int) -> int:
@@ -252,112 +248,6 @@ def node_share(limit: int, nodes: int) -> int:
     return max(1, -(-limit // max(1, nodes)))
 
 
-def build_window_limiter(
-    limit: int,
-    applies: Callable[[str], bool],
-    *,
-    nodes: Callable[[], int] | None = None,
-    refuse: Callable[[int], web.Response] | None = None,
-):
-    """Build a middleware that sheds >*limit* hits/minute per client IP.
-
-    One implementation for every per-IP limiter on this server (the three
-    below and ``envelope_relay``): they differ only in
-    which paths they gate (*applies*) and the *limit*. The key is
-    :func:`~.client_address.client_key`. With *nodes* (the
-    cluster's live node count) the limit is cluster-wide: each node allows
-    its :func:`node_share`.
-
-    A refused request gets ``429 {"error": "rate_limited"}`` with
-    ``Retry-After: 60`` — or, with *refuse*, whatever it builds from the
-    seconds until this address's window frees a slot (it sets the status
-    and ``Retry-After`` itself).
-    """
-    counter = minute_limiter(limit)
-
-    async def _rate_limit(request: web.AsyncRequest, handler):
-        if not applies(request.path):
-            return await handler(request)
-        share = limit if nodes is None else node_share(limit, nodes())
-        if wait := counter.hit(client_key(request), limit=share):
-            if refuse is not None:
-                return refuse(max(1, math.ceil(wait)))
-            resp = web.json_response({"error": "rate_limited"}, status=429)
-            resp.headers["Retry-After"] = "60"
-            return resp
-        return await handler(request)
-
-    return _rate_limit
-
-
-def _is_public_page(path: str) -> bool:
-    """The public HTML pages — landing, per-space, and invite-link pages.
-
-    ``/join/`` belongs here: it is the same kind of anonymous, unauthenticated
-    SSR page, and it is the one an attacker would hammer to walk the token
-    space. It writes nothing, so there is no per-household identity to key a
-    limiter on — the client address is all there is.
-    """
-    return path == "/" or path.startswith(("/spaces/", "/join/"))
-
-
-def _is_viewer_page_json(path: str) -> bool:
-    """The pages' JSON for the pinned viewer (``/gfs/pages/…``)."""
-    return path.startswith("/gfs/pages/")
-
-
-def _is_public_rtc_entry(path: str) -> bool:
-    """The anonymous, WS-amplifying RTC entry points: the offers and the
-    relay-stream GETs (not the signed author uploads at ``/relay-stream/``,
-    not the high-frequency session/ICE polls)."""
-    return path in ("/gfs/highlight_rtc/offer",) or path.startswith(
-        "/gfs/highlight_rtc/relay/"
-    )
-
-
-def build_listing_rate_limit(*, nodes: Callable[[], int] | None = None):
-    """Per-IP limiter for the public pages: :data:`LISTING_MAX_PER_MINUTE`
-    views a minute on ``/``, ``/spaces/{id}`` and ``/join/{token}``,
-    cluster-wide with *nodes* (:func:`node_share`). Past it a visitor gets
-    the readable busy page (:func:`busy_page_response`), not raw JSON.
-    """
-    return build_window_limiter(
-        LISTING_MAX_PER_MINUTE,
-        _is_public_page,
-        nodes=nodes,
-        refuse=busy_page_response,
-    )
-
-
-def build_viewer_pages_rate_limit(*, nodes: Callable[[], int] | None = None):
-    """Per-IP limiter for the viewer's page JSON (``/gfs/pages/…``): the
-    same :data:`LISTING_MAX_PER_MINUTE`, in a window of its own.
-
-    Its own window, not the pages' one: a page opened through the viewer is
-    the hand-off page here plus this JSON, and sharing one budget made each
-    visitor cost two — a room of 40 phones behind one address ran out after
-    about 15. Counting only the page instead would leave this JSON
-    unlimited for anyone who calls it directly (a viewer link opens the
-    viewer without touching ``/join/``). Two equal windows keep both bounded
-    and a visitor costs one hit of each. Its 429 stays JSON, with the real
-    ``Retry-After``, so the viewer shows its own busy state.
-    """
-    return build_window_limiter(
-        LISTING_MAX_PER_MINUTE,
-        _is_viewer_page_json,
-        nodes=nodes,
-        refuse=_rate_limited_json,
-    )
-
-
-def _rate_limited_json(retry_after: int) -> web.Response:
-    return web.json_response(
-        {"error": "rate_limited"},
-        status=429,
-        headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
-    )
-
-
 def busy_page_response(retry_after: int) -> web.Response:
     """The public pages' ``429``: a readable "busy right now" page with a
     reload link, in the invite page's shell, and ``Retry-After``. No script
@@ -375,73 +265,6 @@ def busy_page_response(retry_after: int) -> web.Response:
     resp.headers["Retry-After"] = str(retry_after)
     resp.headers["Cache-Control"] = "no-store"
     return resp
-
-
-def build_public_rtc_rate_limit(*, nodes: Callable[[], int] | None = None):
-    """Per-IP rate limiter for the anonymous public-content RTC entry
-    points. Each offer/relay request pushes a WS frame to the author, so a
-    flood is an amplification vector; cap it per IP (cluster-wide with
-    *nodes*)."""
-    return build_window_limiter(
-        PUBLIC_RTC_MAX_PER_MINUTE,
-        _is_public_rtc_entry,
-        nodes=nodes,
-    )
-
-
-def build_ice_servers_rate_limit(*, nodes: Callable[[], int] | None = None):
-    """Per-IP rate limiter for ``GET /gfs/highlights/ice-servers``
-    (:data:`ICE_SERVERS_MAX_PER_MINUTE`, cluster-wide with *nodes*)."""
-    return build_window_limiter(
-        ICE_SERVERS_MAX_PER_MINUTE,
-        lambda path: path == ICE_SERVERS_ROUTE,
-        nodes=nodes,
-    )
-
-
-SIGNUP_TOKEN_PATH = "/gfs/signup-token"
-
-
-def build_register_rate_limit():
-    """Per-IP rate limiter for ``POST /gfs/register``
-    (:data:`REGISTER_MAX_PER_MINUTE`)."""
-    return build_window_limiter(
-        REGISTER_MAX_PER_MINUTE,
-        lambda path: path == "/gfs/register",
-    )
-
-
-def build_proof_rate_limit():
-    """Per-IP rate limiter for ``POST /gfs/proof``
-    (:data:`PROOF_MAX_PER_MINUTE`)."""
-    return build_window_limiter(
-        PROOF_MAX_PER_MINUTE,
-        lambda path: path == PROOF_ROUTE,
-    )
-
-
-def build_signup_rate_limit():
-    """Per-IP AND global rate limiter for ``POST /gfs/signup-token``.
-
-    Two windows: :data:`SIGNUP_MAX_PER_MINUTE` per client address, and
-    :data:`SIGNUP_MAX_PER_MINUTE_GLOBAL` across all of them (a single
-    bucket). Either one sheds with the same ``429`` + ``Retry-After: 60``
-    every other limiter here returns. Applies whether or not open sign-up is
-    on, so the limiter's answer never depends on the setting.
-    """
-    per_ip = minute_limiter(SIGNUP_MAX_PER_MINUTE)
-    overall = minute_limiter(SIGNUP_MAX_PER_MINUTE_GLOBAL)
-
-    async def _signup_rate_limit(request: web.AsyncRequest, handler):
-        if request.path != SIGNUP_TOKEN_PATH:
-            return await handler(request)
-        if per_ip.hit(client_key(request)) or overall.hit("*"):
-            resp = web.json_response({"error": "rate_limited"}, status=429)
-            resp.headers["Retry-After"] = "60"
-            return resp
-        return await handler(request)
-
-    return _signup_rate_limit
 
 
 # ─── Helpers ────────────────────────────────────────────────────────────

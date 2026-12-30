@@ -88,7 +88,7 @@ class _HouseholdZoneView(BaseView):
         return bool(self.user.is_admin)
 
     async def _gate(self) -> None:
-        # The auth middleware already answered 401 for an anonymous call.
+        # The server already answered 401 for an anonymous call.
         await self.require_household_feature("presence")
 
 

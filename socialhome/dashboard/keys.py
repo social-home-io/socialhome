@@ -42,6 +42,7 @@ __all__ = [
     "SETTINGS_KEY",
     "SNAPSHOTS_KEY",
     "TILES_KEY",
+    "UNLOCKED",
     "DashboardPhotos",
     "DashboardSnapshots",
     "DashboardTiles",
@@ -117,13 +118,17 @@ HOUSEHOLD_THEME_KEY: web.AppKey[HouseholdThemeFn] = web.AppKey(
 SNAPSHOTS_KEY: web.AppKey[DashboardSnapshots] = web.AppKey("dashboard_snapshots")
 #: The tile source; absent (``/tiles/…`` is 404) when none is wired.
 TILES_KEY: web.AppKey[DashboardTiles] = web.AppKey("dashboard_tiles")
-#: The verified session of the current request (set by the session guard).
+#: The verified session of the current request (set by the server
+#: from its cookie, :data:`~.app.SESSION_AUTH`).
 CLAIMS_KEY: web.RequestKey[SessionClaims] = web.RequestKey("dashboard_claims")
 #: Wall-panel pairing and device tokens (``/api/display/v1/…``).
 DISPLAYS_KEY: web.AppKey[DashboardDisplayService] = web.AppKey("dashboard_displays")
 #: The paired panel of the current ``/api/display/v1/`` request (set by
-#: the session guard from its bearer token).
+#: the server from its bearer token, :data:`~.display_api.PANEL_AUTH`).
 DISPLAY_KEY: web.RequestKey[DashboardDisplay] = web.RequestKey("dashboard_display")
+#: The permission of every route a privacy-locked tablet or panel must not
+#: reach: whatever shows or changes something of the household.
+UNLOCKED = "dashboard:unlocked"
 #: Transcoded avatars for wall panels (``/api/display/v1/avatar/…``).
 AVATARS_KEY: web.AppKey[AvatarImages] = web.AppKey("dashboard_display_avatars")
 #: The bundled emoji, as PNGs for wall panels (``/api/display/v1/emoji/…``).

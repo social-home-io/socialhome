@@ -6,15 +6,26 @@ import re
 from pathlib import Path
 
 import pytest
+from wirehawk import web
 
 import socialhome.i18n as i18n_pkg
 from socialhome.dashboard.app import (
     DASHBOARD_CSP_DIRECTIVES,
+    SESSION_AUTH,
     build_dashboard_app,
     build_dashboard_csp,
     host_allowed,
 )
-from socialhome.dashboard.auth import COOKIE_NAME, RENEW_AFTER_S, DashboardAuth
+from socialhome.dashboard.auth import (
+    COOKIE_NAME,
+    DISPLAY_IMAGE_MAX,
+    DISPLAY_READ_MAX,
+    DISPLAY_WINDOW_S,
+    RENEW_AFTER_S,
+    DashboardAuth,
+)
+from socialhome.dashboard.display_api import DISPLAY_API_PREFIX, PANEL_AUTH
+from socialhome.dashboard.keys import UNLOCKED
 from socialhome.dashboard.render import DashboardRenderer
 from socialhome.i18n import Catalog
 from socialhome.services.dashboard_display_service import DashboardDisplayService
@@ -80,21 +91,26 @@ async def test_unauthenticated_get_redirects_to_login(client):
     assert resp.headers["Location"] == "/login?next=%2F"
 
 
-async def test_unauthenticated_unknown_path_redirects(client):
-    resp = await client.get("/people/x?a=1", follow_redirects=False)
+async def test_the_login_redirect_keeps_the_whole_address(client):
+    resp = await client.get("/p/x?a=1", follow_redirects=False)
     assert resp.status_code == 302
-    assert resp.headers["Location"] == "/login?next=%2Fpeople%2Fx%3Fa%3D1"
+    assert resp.headers["Location"] == "/login?next=%2Fp%2Fx%3Fa%3D1"
+
+
+async def test_an_unknown_path_is_a_404(client, auth):
+    """Signed in or not: no page is there to come back to."""
+    for headers in ({}, await _cookie(auth)):
+        resp = await client.get("/people/x", headers=headers, follow_redirects=False)
+        assert resp.status_code == 404
 
 
 async def test_unauthenticated_fragment_is_401(client):
-    resp = await client.get("/fragment/x", follow_redirects=False)
+    resp = await client.get("/fragment/home", follow_redirects=False)
     assert resp.status_code == 401
 
 
 async def test_unauthenticated_post_is_401(client):
-    resp = await client.post(
-        "/anything", headers=_browser(client), follow_redirects=False
-    )
+    resp = await client.post("/ack", headers=_browser(client), follow_redirects=False)
     assert resp.status_code == 401
 
 
@@ -371,57 +387,57 @@ async def test_redirects_are_not_cacheable(client):
 # ─── Host allow-list (DNS rebinding) ─────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "host",
-    [
-        "127.0.0.1",
-        "192.168.1.20:8100",
-        "[::1]:8100",
-        "[fe80::1]",
-        "localhost",
-        "localhost:8100",
-        "homeassistant",
-        "homeassistant:8100",
-        "HomeAssistant.Local",
-        "homeassistant.local:8100",
-        "tablet.lan",
-        "nas.home",
-        "box.internal",
-        "house.home.arpa",
-        "house.home.arpa.",
-    ],
-)
+ALLOWED_HOSTS = [
+    "127.0.0.1",
+    "192.168.1.20:8100",
+    "[::1]:8100",
+    "[fe80::1]",
+    "localhost",
+    "localhost:8100",
+    "homeassistant",
+    "homeassistant:8100",
+    "HomeAssistant.Local",
+    "homeassistant.local:8100",
+    "tablet.lan",
+    "nas.home",
+    "box.internal",
+    "house.home.arpa",
+    "house.home.arpa.",
+    "my_nas.local",
+]
+
+
+@pytest.mark.parametrize("host", ALLOWED_HOSTS)
 def test_host_allowed(host):
     assert host_allowed(host, frozenset()) is True
 
 
-@pytest.mark.parametrize(
-    "host",
-    [
-        "",
-        "evil.com",
-        "evil.com:8100",
-        "local.evil.com",
-        "evilhome.arpa",
-        "evil.local.com",
-        "[::1",
-        "[nonsense]",
-        "[::1]x",
-        "[::1]:port",
-        "host:port",
-        "a:b:c",
-        "bad_label.local",
-        "-bad.local",
-        ":8100",
-        "evil.com.",
-        # Arbitrary single-label names are no longer accepted …
-        "intranet",
-        "router:8100",
-        # … which also refuses the decimal / hex single-label IPv4 forms.
-        "2130706433",
-        "0x7f000001",
-    ],
-)
+REFUSED_HOSTS = [
+    "",
+    "evil.com",
+    "evil.com:8100",
+    "local.evil.com",
+    "evilhome.arpa",
+    "evil.local.com",
+    "[::1",
+    "[nonsense]",
+    "[::1]x",
+    "[::1]:port",
+    "[fe80::1%eth0]",
+    "host:port",
+    "a:b:c",
+    ":8100",
+    "evil.com.",
+    # Arbitrary single-label names are no longer accepted …
+    "intranet",
+    "router:8100",
+    # … which also refuses the decimal / hex single-label IPv4 forms.
+    "2130706433",
+    "0x7f000001",
+]
+
+
+@pytest.mark.parametrize("host", REFUSED_HOSTS)
 def test_host_refused(host):
     assert host_allowed(host, frozenset()) is False
 
@@ -466,27 +482,6 @@ async def test_local_hosts_are_served(client, host):
     assert resp.status_code == 200
 
 
-async def test_local_hostnames_param(app_client, settings_service, auth):
-    app = build_dashboard_app(
-        settings_service=settings_service,
-        auth=auth,
-        displays=DashboardDisplayService(settings_service, auth),
-        renderer=RENDERER,
-        household_name=_name,
-        household_tz=_tz,
-        household_theme=default_theme,
-        snapshots=FakeDashboardService(),
-        local_hostnames=frozenset({"Kitchen-Pi"}),
-    )
-    client = await app_client(app, cookie_jar=False)
-    ok = await client.get("/healthz", headers={"Host": "kitchen-pi:8100"})
-    assert ok.status_code == 200
-    ha = await client.get("/healthz", headers={"Host": "homeassistant:8100"})
-    assert ha.status_code == 200
-    bad = await client.get("/healthz", headers={"Host": "intranet"})
-    assert bad.status_code == 421
-
-
 async def test_static_head(client):
     resp = await client.head("/static/dashboard.css")
     assert resp.status_code == 200
@@ -496,11 +491,7 @@ async def test_static_head(client):
     assert (await client.head("/static/nope.css")).status_code == 404
 
 
-@pytest.mark.parametrize("kind", ["iterable", "callable"])
-async def test_extra_hosts(app_client, settings_service, auth, kind):
-    async def extra() -> frozenset[str]:
-        return frozenset({"Dash.Example.com"})
-
+def _hosts_client(app_client, settings_service, auth, *hosts: str):
     app = build_dashboard_app(
         settings_service=settings_service,
         auth=auth,
@@ -510,10 +501,107 @@ async def test_extra_hosts(app_client, settings_service, auth, kind):
         household_tz=_tz,
         household_theme=default_theme,
         snapshots=FakeDashboardService(),
-        extra_hosts=extra if kind == "callable" else ["dash.example.com."],
+        hosts=hosts,
     )
-    client = await app_client(app, cookie_jar=False)
-    ok = await client.get("/healthz", headers={"Host": "dash.example.com:8100"})
+    return app_client(app, cookie_jar=False)
+
+
+async def test_named_hosts(app_client, settings_service, auth):
+    client = await _hosts_client(
+        app_client, settings_service, auth, "Kitchen-Pi", "Dash.Example.com."
+    )
+    for host in ("kitchen-pi:8100", "homeassistant:8100", "dash.example.com:8100"):
+        ok = await client.get("/healthz", headers={"Host": host})
+        assert ok.status_code == 200, host
+    for host in ("intranet", "other.example.com"):
+        bad = await client.get("/healthz", headers={"Host": host})
+        assert bad.status_code == 421, host
+
+
+async def test_an_unusable_machine_name_does_not_stop_the_dashboard(
+    app_client, settings_service, auth, caplog
+):
+    """``socket.gethostname()`` may be anything; no browser sends such a host."""
+    client = await _hosts_client(app_client, settings_service, auth, "my box", "ok-box")
+    assert "'my box' is not a usable host name" in caplog.text
+    ok = await client.get("/healthz", headers={"Host": "ok-box"})
     assert ok.status_code == 200
-    bad = await client.get("/healthz", headers={"Host": "other.example.com"})
-    assert bad.status_code == 421
+
+
+@pytest.mark.parametrize("host", [*ALLOWED_HOSTS, *REFUSED_HOSTS])
+async def test_the_admin_page_predicts_what_the_server_does(client, host):
+    """:func:`host_allowed` (``url_host_allowed`` in the API) and the server's
+    own check agree."""
+    answer = await raw_exchange(
+        client,
+        f"GET /healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode(),
+    )
+    status = int(answer.split(b" ", 2)[1])
+    assert status in ((200,) if host_allowed(host, frozenset()) else (400, 421))
+
+
+# ─── What protects the routes ─────────────────────────────────────────────
+
+#: Reached without a session or token. Adding one is a decision: it needs a
+#: check of its own, or nothing to protect.
+PUBLIC = {
+    "/login",
+    "/enter",
+    "/logout",
+    "/healthz",
+    "/static/{name}",
+    "/api/display/v1/pair",
+    "/api/display/v1/pair/claim",
+    "/api/display/v1/pair/{pair_id:[A-Za-z0-9_-]{1,64}}",
+}
+
+#: Reached while locked: the ways out, and the 🔒 of the lock screen.
+WHILE_LOCKED = {
+    "/lock",
+    "/unlock",
+    "/api/display/v1/unlock",
+    "/api/display/v1/unlock/ha",
+    "/api/display/v1/emoji/{code:1f512}",
+}
+
+_IMAGES = ("map.png", "photo/", "avatar/", "emoji/")
+
+
+def _protected(client) -> list[web.RouteProtection]:
+    routes = client.app.protection_report().routes
+    public = {r.path for r in routes if r.auth_policy is web.AuthPolicy.PUBLIC}
+    assert public == PUBLIC
+    return [r for r in routes if r.path not in PUBLIC]
+
+
+@pytest.mark.security
+async def test_each_credential_opens_only_its_own_routes(client):
+    for r in _protected(client):
+        assert r.auth_policy is web.AuthPolicy.REQUIRED, r.path
+        panel = r.path.startswith(DISPLAY_API_PREFIX)
+        assert r.auth is (PANEL_AUTH if panel else SESSION_AUTH), r.path
+
+
+@pytest.mark.security
+async def test_a_lock_closes_every_route_but_the_ways_out(client):
+    """A route registered without the permission would show a person on a
+    locked wall."""
+    routes = _protected(client)
+    assert {r.path for r in routes if not r.permissions} == WHILE_LOCKED
+    assert {r.permissions for r in routes if r.permissions} == {(UNLOCKED,)}
+
+
+@pytest.mark.security
+async def test_every_panel_request_has_a_budget(client):
+    budgets = {}
+    for r in _protected(client):
+        name = r.path.removeprefix(DISPLAY_API_PREFIX)
+        if name == r.path:
+            assert not r.rate_limits, r.path
+            continue
+        (limit,) = r.rate_limits
+        image = name.startswith(_IMAGES)
+        assert limit.window == DISPLAY_WINDOW_S
+        assert limit.limit == (DISPLAY_IMAGE_MAX if image else DISPLAY_READ_MAX), name
+        budgets.setdefault(image, set()).add(id(limit))
+    assert {kind: len(ids) for kind, ids in budgets.items()} == {True: 1, False: 1}

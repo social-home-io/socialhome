@@ -10,7 +10,8 @@ repository root as the working directory.
    ``build_ha_client``). There is no ``supervisor`` host outside HA OS, so
    the constructor is wrapped to swap that base URL for
    ``$SH_FAKE_SUPERVISOR_CORE`` (the fake Supervisor's ``/core``).
-2. The per-user rate limiter is switched off. The route walk reloads the
+2. The rate limits are switched off: the routes' own
+   (``socialhome/route_limits.py``) and ``RateLimiter``. The route walk reloads the
    SPA dozens of times a minute (every route, desktop + mobile), which a
    real user never does and which would otherwise trip 429 on ``/api/me``
    halfway through and fail checks for a reason unrelated to ingress.
@@ -26,9 +27,11 @@ sys.path.insert(0, os.getcwd())
 
 import socialhome.platform.ha.client as ha_client  # noqa: E402
 import socialhome.rate_limiter as rate_limiter  # noqa: E402
+import socialhome.route_limits as route_limits  # noqa: E402
 
 _FAKE_CORE = os.environ["SH_FAKE_SUPERVISOR_CORE"]
 _orig_init = ha_client.HaClient.__init__
+_RateLimit = route_limits.web.RateLimit
 
 
 def _init(self, session, base_url, token):  # type: ignore[no-untyped-def]
@@ -41,8 +44,13 @@ async def _always_allowed(self, *args, **kwargs) -> bool:  # type: ignore[no-unt
     return True
 
 
+def _unreachable_limit(_limit, window, **kwargs):  # type: ignore[no-untyped-def]
+    return _RateLimit(1_000_000, window, **kwargs)
+
+
 ha_client.HaClient.__init__ = _init  # type: ignore[method-assign]
 rate_limiter.RateLimiter.check = _always_allowed  # type: ignore[method-assign]
 rate_limiter.RateLimiter.is_allowed = lambda self, *a, **k: True  # type: ignore[method-assign]
+route_limits.web.RateLimit = _unreachable_limit  # type: ignore[assignment,misc]
 
 runpy.run_module("socialhome", run_name="__main__", alter_sys=True)

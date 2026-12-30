@@ -404,6 +404,7 @@ environment variables.
 [http]
 max_connections = 10000         # open connections; 0 = unlimited
 max_connections_per_client = 0  # open connections per client address; 0 = off
+max_websockets = 0              # open WebSockets of all clients together; 0 = off
 backlog = 1024                  # listen queue
 io_threads = 0                  # native I/O threads; 0 = automatic (up to 4)
 file_threads = 4                # threads sending static files
@@ -426,12 +427,13 @@ integer or float.
 |---|---|---|
 | `max_connections` | 0, or 64 – 1 000 000 | Every connected household holds a WebSocket open, so this caps households as well as visitors. Below 64 a handful of households, the admin page and cluster peers fill it; above a million is past Linux's default per-process file limit (`nr_open`). Past the cap a new connection is closed as soon as it is accepted. |
 | `max_connections_per_client` | 0, or 16 – 1 000 000 | Off by default; see [below](#connections-per-client). Below 16, one browser and one household at the same address could already fill it. |
+| `max_websockets` | 0, or 64 – 1 000 000 | Off by default. Households hold their WebSockets open all day, so they can use up `max_connections` and leave none for the public pages and the admin page. Set it about 10 % below `max_connections` to keep some free. One more gets a 503 with `Retry-After` before its credentials are checked, and the household tries again later. With several cluster nodes each one counts for itself. |
 | `backlog` | 16 – 65 535 | The kernel also caps it at `net.core.somaxconn`; 65 535 is that setting's historical ceiling. |
-| `io_threads` | 0 – 64 | 0 picks min(4, CPUs). More threads than cores only adds switching. |
+| `io_threads` | 0 – 64 | The most threads that do the network work; 0 picks min(4, CPUs). Leave it at 0, see [below](#io-threads). |
 | `file_threads` | 1 – 64 | Static files (admin UI, public page assets) are small; wirehawk needs at least one. |
 | `keepalive_timeout` | 1 – 3600 s | 0 would close every connection after one request. An hour is long enough for any client that means to come back. |
 | `request_header_timeout` | 1 – 300 s | The slow-headers (slowloris) guard: under a second fails slow mobile links, over five minutes protects nothing. |
-| `body_read_timeout` | 1 – 3600 s | An idle timeout (no byte for that long), not a total, so long uploads that keep moving are never cut. The routes' own progress windows (space media: 64 KiB per 5 s) still apply on top. |
+| `body_read_timeout` | 1 – 3600 s | An idle timeout (no byte for that long). In all, a body has 5 minutes to arrive, or this value if it is longer; space media and highlight relay streams have no such total. The routes' own progress windows (space media: 64 KiB per 5 s) still apply on top. |
 | `write_timeout` | 1 – 3600 s | Idle, like the body read: a highlight relay stream that keeps moving is never cut. |
 | `shutdown_grace` | 0 – 600 s | 0 stops at once. Keep it **below the container's stop timeout** (Docker's default is 10 s, `docker stop -t` / `stop_grace_period` raise it) with a few seconds to spare: the database is closed after the grace, and a killed container skips that. |
 | `http2_max_concurrent_streams` | 1 – 1024 | At least one stream; past 1024 one connection could hold more requests than a household ever needs. The default is 32, below wirehawk's 128: each stream may hold a body of up to the route's cap before any handler runs, so this bounds what one connection can make the server buffer. |
@@ -440,6 +442,29 @@ integer or float.
 the file descriptor limit high enough (`ulimit -n`, Docker's
 `--ulimit nofile=…`, systemd's `LimitNOFILE=`), with room for the database
 and outbound connections.
+
+### I/O threads
+
+`io_threads` is a maximum. On Linux the GFS starts with two (one on a machine
+with two CPUs or fewer), adds one when they are busy and Python isn't, takes it
+away again when the load falls, and never uses more than the machine has CPUs.
+The automatic maximum of 4 is enough for any network a GFS usually has.
+Measured over HTTPS on a 16-thread development machine, clients on the same
+machine, a few seconds each, so read it as an order of magnitude:
+
+| At most … I/O threads | 1 | 4 | 12 |
+|---|---|---|---|
+| Messages to 2 100 open WebSockets, 3 KB each | 84 000/s | 143 000/s | 132 000/s |
+| New TLS connections | 5 900/s | 11 700/s | 11 500/s |
+| Downloads of 1 MiB | 2.4 GB/s | 9.7 GB/s | 8.2 GB/s |
+
+Messages to households are limited by Python's one thread: with a maximum of 4
+or of 12, only two I/O threads were in use. If that is what holds a GFS up,
+more I/O threads don't help; [add a node](#when-you-need-this). Downloads are
+limited by the network: one I/O thread already sends more than 10 Gbit/s. So a
+higher value is only for large files over a faster network than that. Set
+`io_threads` yourself where a container has a CPU quota (`docker --cpus`),
+which the GFS doesn't see.
 
 ### Connections per client
 
@@ -673,6 +698,11 @@ server {
     }
 }
 ```
+
+Pass `Host` on as it came. The GFS compares it with the page's address to
+refuse admin requests that other sites' pages send; with another `Host`, a
+browser on a plain HTTP address other than `base_url` gets a `403` at the
+admin login.
 
 Behind a **Cloudflare Tunnel** (`cloudflared`) the TCP peer is the local
 tunnel process, not a Cloudflare edge address, so the range check above

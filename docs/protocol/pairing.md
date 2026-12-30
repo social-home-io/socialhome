@@ -1385,7 +1385,7 @@ sequenceDiagram
 - `socialhome/routes/pairing.py` — local-only admin routes used by
   the UI (`/api/pairing/initiate`, `/accept`, `/confirm`). All three
   require a signed-in admin (bearer token, or ingress headers under haos);
-  none is on the auth middleware's public-path list — the peer's side of
+  none is a public route — the peer's side of
   the handshake only ever arrives through the federation inbox. Managing
   household connections is admin-only throughout: introductions,
   auto-pair via a trusted peer, the approve / decline queues, per-peer

@@ -761,10 +761,11 @@ async def test_a_request_reaches_the_gfs_before_its_body_does(tmp_path):
 
 def test_http_defaults_give_the_server_wirehawks_own_settings():
     """No ``[http]`` table: wirehawk's own settings, except 32 HTTP/2
-    streams per connection instead of 128 and a shorter shutdown grace."""
+    streams per connection instead of 128, a shorter shutdown grace and a
+    limit on the total time of a request body."""
     got = server.gfs_server_config(GfsConfig())
     plain = web.ServerConfig()
-    assert got.timeouts == replace(plain.timeouts, shutdown_grace=5.0)
+    assert got.timeouts == replace(plain.timeouts, shutdown_grace=5.0, body_total=300.0)
     assert got.execution == plain.execution
     assert got.http2 == replace(plain.http2, max_concurrent_streams=32)
     assert got.limits.max_connections == plain.limits.max_connections
@@ -791,6 +792,7 @@ def test_every_http_key_reaches_the_server_config():
             http2_max_concurrent_streams=64,
             access_log=False,
             max_connections_per_client=200,
+            max_websockets=9000,
         ),
     )
     got = server.gfs_server_config(cfg)
@@ -798,6 +800,7 @@ def test_every_http_key_reaches_the_server_config():
     assert (listen.host, listen.port, listen.backlog) == ("127.0.0.2", 9100, 4096)
     assert got.limits.max_connections == 0
     assert got.limits.max_connections_per_client == 200
+    assert got.limits.max_websockets == 9000
     assert (got.execution.io_threads, got.execution.file_threads) == (2, 8)
     t = got.timeouts
     assert (t.keepalive, t.request_header, t.body_read, t.write) == (
@@ -807,6 +810,9 @@ def test_every_http_key_reaches_the_server_config():
         45.5,
     )
     assert t.shutdown_grace == 0.0
+    assert t.body_total == 300.0
+    slow = replace(cfg, http=HttpServerConfig(body_read_timeout=900.0))
+    assert server.gfs_server_config(slow).timeouts.body_total == 900.0
     assert (got.http2.enabled, got.http2.max_concurrent_streams) == (False, 64)
     # Off is only off: the redacting formatter stays attached.
     assert got.access_log.enabled is False
@@ -816,7 +822,7 @@ def test_every_http_key_reaches_the_server_config():
     assert got.limits.max_body_size == DEFAULT_JSON_MAX_BYTES
     assert got.compression.enabled is False
     assert got.debug is False
-    assert dict(got.error_headers) == dict(SECURITY_HEADERS)
+    assert got.security_headers is SECURITY_HEADERS
 
 
 async def test_request_header_timeout_cuts_a_slow_client(tmp_path):

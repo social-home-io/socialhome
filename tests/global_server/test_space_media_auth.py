@@ -11,7 +11,6 @@ import os
 import time
 
 import pytest
-from wirehawk import web
 
 from socialhome.crypto import (
     b64url_encode,
@@ -38,11 +37,8 @@ from socialhome.global_server.repositories import (
     SqliteGfsFederationRepo,
 )
 from socialhome.global_server.space_media_auth import (
-    SPACE_MEDIA_MAX_PER_MINUTE_PER_IP,
     SPACE_MEDIA_TS_SKEW_S,
     GfsSpaceMediaAuth,
-    build_space_media_rate_limit,
-    is_space_media_write,
 )
 from socialhome.writer_key import sign_with_writer_key
 
@@ -318,47 +314,6 @@ async def test_delete_refusals(env, case):
         scope, sig = "room", _channel_delete_sig(NOW)
     with pytest.raises(PermissionError):
         await auth.authorize_delete(scope, scope_id, BID, ts=ts, **sig)
-
-
-def test_only_the_routed_writes_are_shed_per_ip():
-    assert is_space_media_write("PUT", "/gfs/media/{blob_id}")
-    assert is_space_media_write("POST", "/gfs/media/{blob_id}/delete")
-    assert not is_space_media_write("GET", "/gfs/media/{blob_id}")
-    assert not is_space_media_write("POST", "/gfs/media/{blob_id}")
-    assert not is_space_media_write("PUT", "/gfs/spaces/{space_id}/epoch")
-    assert not is_space_media_write("PUT", None)
-
-
-async def test_the_write_limiter_takes_a_node_share():
-    """Cluster-wide: on 2 live nodes each allows half the per-IP budget."""
-    limiter = build_space_media_rate_limit(nodes=lambda: 2)
-    allowed = 0
-    for _ in range(SPACE_MEDIA_MAX_PER_MINUTE_PER_IP):
-        resp = await limiter(_RoutedRequest("PUT", "/gfs/media/{blob_id}"), _ok)
-        allowed += resp.status == 200
-    assert allowed == SPACE_MEDIA_MAX_PER_MINUTE_PER_IP // 2
-
-
-class _Route:
-    def __init__(self, path):
-        self.path = path
-
-
-class _MatchInfo:
-    def __init__(self, path):
-        self.route = _Route(path) if path is not None else None
-
-
-class _RoutedRequest:
-    client_ip = "203.0.113.9"
-
-    def __init__(self, method, canonical):
-        self.method = method
-        self.match_info = _MatchInfo(canonical)
-
-
-async def _ok(request):
-    return web.Response(status=200)
 
 
 def test_the_real_clock_is_the_default():

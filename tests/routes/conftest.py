@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 from wirehawk import web
 
-from socialhome import hardening
 from socialhome.app import create_app
 from socialhome.app_keys import db_key as _db_key
 from socialhome.auth import sha256_token_hash
@@ -90,13 +89,16 @@ def write_timeouts(monkeypatch) -> list[float | None]:
     """The write timeout each response asks for as it goes out; ``None``
     takes the server's. Ask for it before ``client``."""
     seen: list[float | None] = []
-    apply = hardening._apply_security_headers
+    init = web.Application.__init__
 
-    async def note(request, response):
+    async def note(_request, response):
         seen.append(response.write_timeout)
-        await apply(request, response)
 
-    monkeypatch.setattr(hardening, "_apply_security_headers", note)
+    def noting(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        self.on_response_prepare.append(note)
+
+    monkeypatch.setattr(web.Application, "__init__", noting)
     return seen
 
 

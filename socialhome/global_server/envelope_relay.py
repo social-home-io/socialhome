@@ -124,11 +124,6 @@ import nbjson
 
 from ..domain.gfs_channel import RING_CLASS_FIELD
 from ..domain.gfs_mailbox import (
-    ENVELOPE_MULTI_PATH,
-    MAILBOX_REGISTER_ROUTE,
-    MAILBOX_TICKETS_ROUTE,
-    MAILBOX_UNREGISTER_ROUTE,
-    MAILBOX_WS_ROUTE,
     MULTI_BODY_KEYS,
     MULTI_ENTRY_KEYS,
     MULTI_MAX_RECIPIENTS,
@@ -140,7 +135,7 @@ from ..moment_public_seal import (
 )
 from ..task_drain import wait_tasks_done
 from .config import EnvelopeMailboxConfig, EnvelopeMediaConfig
-from .public import RATE_LIMIT_MAX_TRACKED_IPS, build_window_limiter
+from .public import RATE_LIMIT_MAX_TRACKED_IPS
 
 if TYPE_CHECKING:
     from .cluster import ClusterService
@@ -154,10 +149,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-
-#: Route this relay is mounted at. One constant so the limiter, the router
-#: and the docs can't drift apart.
-ENVELOPE_ROUTE_PATH: str = "/gfs/envelope"
 
 #: WebSocket frame type pushed to the recipient. The frame carries this and
 #: the sealed dict — nothing else, and in particular nothing about who sent
@@ -1515,52 +1506,3 @@ MAILBOX_CLAIM_MAX_PER_MINUTE: int = 120
 #: Ticket requests per address a minute (each is signed and the per-household
 #: daily quota binds first; this only sheds junk before the signature check).
 MAILBOX_TICKETS_MAX_PER_MINUTE: int = 30
-
-
-def build_mailbox_rate_limits(*, nodes: Callable[[], int] | None = None) -> list:
-    """Per-address limiters for the anonymous mailbox routes. The
-    address is held in memory by the limiter only — never stored."""
-    return [
-        build_window_limiter(
-            MAILBOX_REGISTER_MAX_PER_MINUTE,
-            lambda path: path == MAILBOX_REGISTER_ROUTE,
-            nodes=nodes,
-        ),
-        build_window_limiter(
-            MAILBOX_UNREGISTER_MAX_PER_MINUTE,
-            lambda path: path == MAILBOX_UNREGISTER_ROUTE,
-            nodes=nodes,
-        ),
-        build_window_limiter(
-            MAILBOX_CLAIM_MAX_PER_MINUTE,
-            lambda path: path == MAILBOX_WS_ROUTE,
-            nodes=nodes,
-        ),
-        build_window_limiter(
-            MAILBOX_TICKETS_MAX_PER_MINUTE,
-            lambda path: path == MAILBOX_TICKETS_ROUTE,
-            nodes=nodes,
-        ),
-    ]
-
-
-def build_envelope_rate_limit():
-    """Per-IP rate limiter middleware for ``POST /gfs/envelope``.
-
-    The relay is anonymous by design, so — exactly as for the anonymous
-    channel publish — the client address is the only handle available for shedding a flood.
-    """
-    return build_window_limiter(
-        ENVELOPE_MAX_PER_MINUTE,
-        lambda path: path == ENVELOPE_ROUTE_PATH,
-    )
-
-
-def build_envelope_multi_rate_limit():
-    """Per-IP, per-node rate limiter middleware for ``POST
-    /gfs/envelope/multi`` (v_91), apart from the single route's budget — the same shedding handle
-    for the same anonymous reason."""
-    return build_window_limiter(
-        ENVELOPE_MULTI_MAX_PER_MINUTE,
-        lambda path: path == ENVELOPE_MULTI_PATH,
-    )

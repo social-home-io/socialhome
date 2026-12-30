@@ -43,7 +43,7 @@ class _Sock:
         self.sent: list[str] = []
 
     async def send_text(self, msg):
-        self.sent.append(msg)
+        self.sent.append(msg.decode())
 
     @property
     def closed(self):

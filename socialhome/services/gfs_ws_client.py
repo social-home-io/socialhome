@@ -329,7 +329,7 @@ class GfsWebSocketClient:
         if ws is None or ws.closed:
             return False
         try:
-            await ws.send_text(nbjson.dumps(frame).decode())
+            await ws.send_text(nbjson.dumps(frame))
         except (ConnectionError, RuntimeError, WirehawkError) as exc:
             log.info("gfs.ws.client: send to %s failed: %s", self._gfs_url, exc)
             return False

@@ -505,7 +505,10 @@ address: same host, same scheme and port or an `http`→`https` upgrade (a
 downgrade is refused), a target that passes `validate_peer_url`, status
 301/302/307/308. Anything else is a failed delivery, logged at WARNING with
 host names only. Calls to a connection server (and GFS cluster peers) pass
-`allow_redirects=False` outright; `tests/test_peer_http.py` guards both.
+`follow_redirects=False` outright; `tests/test_peer_http.py` guards both.
+Where a client does follow redirects, none leads further inside than the server
+that sent it (`http_client.REDIRECTS`): a public server can't send a request on
+to a private or loopback address.
 
 Tier 4 is a `TransportStrategy` like the others
 (`federation/gfs_relay_transport.GfsRelayTransport`). `FederationTransport`
@@ -1925,12 +1928,12 @@ script.
   proxy framed by an HA `panel_iframe`; a same-origin framer gives an
   attacker nothing, and every other origin is refused. All responses keep
   the global headers from `hardening.py` (`X-Frame-Options: SAMEORIGIN`,
-  `Permissions-Policy`, `nosniff`, `Referrer-Policy`). Those go on in an
-  `on_response_prepare` hook (`install_security_headers`), not a
-  middleware, so streamed responses that `prepare()` themselves
-  (`/api/media/*`, app bundles) carry them too; a header a handler sets
-  explicitly wins. The GFS app (`global_server/server.py`) installs the
-  same hook, so its JSON APIs, public pages and picture proxy send
+  `Permissions-Policy`, `nosniff`, `Referrer-Policy`). The
+  server adds them (`ServerConfig(security_headers=SECURITY_HEADERS)`), so
+  streamed responses (`/api/media/*`, app bundles) and the errors the
+  server answers itself carry them too; a header a handler sets
+  explicitly wins. The GFS (`global_server/server.py`) has the
+  same setting, so its JSON APIs, public pages and picture proxy send
   `nosniff` and friends too. The GFS picture proxy keeps its own
   `MEDIA_CSP`.
 - **GFS public pages have their own strict policy:** the anonymous,
@@ -2063,7 +2066,7 @@ drives it) and is then served by a **separate web application on its own port**
   `DashboardAuth` (throttle state) and `DashboardRenderer` (Jinja templates
   + preloaded static files, read from disk once at wiring time) are built
   once per process and survive a listener restart.
-- **None of the main pipeline.** No `auth_middleware`, no main-app bearer
+- **None of the main pipeline.** No main-app sign-in, no main-app bearer
   tokens and no HA ingress: on this port `X-Hass-Source` /
   `X-Remote-User-Name` come straight from the network and would be
   spoofable, so the dashboard never looks at them. The only credentials
@@ -2140,7 +2143,8 @@ drives it) and is then served by a **separate web application on its own port**
   so does removing (or a PIN sign-out of) the display it would take over;
   a taken-over privacy lock carries over. The 20-panel cap counts what
   stays once every pending takeover is done.
-  The session guard keeps the two
+  Each group of routes has a sign-in of its own
+  (`SESSION_AUTH`, `PANEL_AUTH`), which keeps the two
   credentials apart: under the prefix only the bearer token is read
   (cookies are ignored, so the same-origin `POST` check is skipped — no
   ambient credential), everywhere else only the cookie. A panel's
@@ -2278,7 +2282,8 @@ drives it) and is then served by a **separate web application on its own port**
   unlocked; only `{v,e,i,k}`, `{v,e,i,k,l}` and `{v,e,i,k,l,n}` are
   accepted. For a locked session the session guard answers every
   content route itself (lock page / `X-Dashboard-Locked` fragment
-  marker / 423), so no view has to remember to check. Deleting the PIN
+  marker / 423), so no view has to remember to check: such a route has the
+  permission `UNLOCKED`, and a test lists the few that don't. Deleting the PIN
   makes locked cookies count as unlocked (nothing could unlock them
   otherwise).
   - **Races.** Only page loads renew the cookie — an allow-list of `GET` /
@@ -2339,8 +2344,8 @@ drives it) and is then served by a **separate web application on its own port**
     for a lock-race and five more PIN guesses per restart; the durable
     revocation is the session epoch — "Sign out all tablets" or a new
     password.
-- **Host allow-list (DNS rebinding).** The first middleware answers 421 to
-  any `Host` that is not an IP literal, `localhost`, `homeassistant`, the
+- **Host allow-list (DNS rebinding).** The server (`allowed_hosts`) answers
+  421 before the app sees the request to any `Host` that is not an IP literal, `localhost`, `homeassistant`, the
   machine's own host names, a home-network suffix (`.local`, `.lan`,
   `.home`, `.internal`, `.home.arpa`) or the host of the admin-set
   dashboard address — so a public name rebound to the tablet's LAN address

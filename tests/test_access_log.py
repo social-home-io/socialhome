@@ -15,6 +15,7 @@ from socialhome.access_log import (
     redact_secrets,
     redacting_access_log_formatter,
 )
+from socialhome.hardening import SECURITY_HEADERS
 from socialhome.http_server import household_server_config
 from tests.http_harness import AsyncTestClient
 
@@ -213,7 +214,9 @@ async def test_running_server_never_logs_secrets(caplog):
     """
     caplog.set_level(logging.INFO, logger="wirehawk.access")
     app = web.Application(
-        config=household_server_config(max_body_size=1024, error_headers={})
+        config=household_server_config(
+            max_body_size=1024, security_headers=SECURITY_HEADERS
+        )
     )
     async with AsyncTestClient(app) as client:
         for path in (
@@ -336,7 +339,9 @@ async def test_running_server_never_logs_household_path_tokens(caplog):
     """Path-carried household tokens + ``sig`` never reach the access log."""
     caplog.set_level(logging.INFO, logger="wirehawk.access")
     app = web.Application(
-        config=household_server_config(max_body_size=1024, error_headers={})
+        config=household_server_config(
+            max_body_size=1024, security_headers=SECURITY_HEADERS
+        )
     )
     async with AsyncTestClient(app) as client:
         for path in (

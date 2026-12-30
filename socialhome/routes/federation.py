@@ -23,15 +23,14 @@ reject them at the instance-lookup step. Pairing events short-circuit
 to :meth:`FederationService.handle_peer_accept` /
 :meth:`handle_peer_confirm`.
 
-Authentication: the path is in ``_DEFAULT_PUBLIC_PATHS`` because the
-envelope is itself authenticated (Ed25519 over the canonical bytes).
-The auth middleware bypass is the contract — no ``Authorization``
+Authentication: the route is public because the envelope is itself
+authenticated (Ed25519 over the canonical bytes) — no ``Authorization``
 header is expected.
 
 Rate limiting, in two layers:
 
 * a per-address **backstop** before anything past the body's first bytes
-  is read (the global rate-limit middleware buckets by user_id, empty
+  is read (the app's own limits count signed-in people, nobody
   here, so a flood would otherwise sail through). Behind Home Assistant's
   inbox relay — and behind any reverse proxy — every peer household
   arrives from the same address, so it is sized for many households at
@@ -194,8 +193,8 @@ def _throttled(
 ) -> web.Response | None:
     """The per-IP bucket of an unauthenticated federation route: a 429 with
     ``Retry-After`` when *request*'s address is over *limit* per
-    *window_s*, else ``None``. The global rate-limit middleware buckets by
-    user_id (empty here), so these routes would otherwise be uncapped."""
+    *window_s*, else ``None``. The app's own limits count signed-in
+    people (nobody here), so these routes would otherwise be uncapped."""
     limiter = request.app.state.get(K.rate_limiter_key)
     if limiter is None:
         return None

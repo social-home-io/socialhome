@@ -20,7 +20,9 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import nbjson
+from wirehawk import web
 
+from ..auth import ingress_request_key, token_request_key
 from ..crypto import derive_user_id, generate_identity_keypair
 from ..domain.child_protection import ProtectedCapability
 from ..domain.errors import (
@@ -138,6 +140,7 @@ class UserService(ProtectionGateMixin):
     """Provision, update, and query local users."""
 
     __slots__ = (
+        "_active",
         "_bus",
         "_child_protection",
         "_key_manager",
@@ -154,8 +157,10 @@ class UserService(ProtectionGateMixin):
         own_instance_public_key: bytes,
         profile_picture_repo: AbstractProfilePictureRepo | None = None,
         key_manager: KeyManager | None = None,
+        active_requests: web.ActiveRequests | None = None,
     ) -> None:
         self._repo = repo
+        self._active = active_requests
         self._bus = bus
         self._own_instance_pk = own_instance_public_key
         self._pictures = profile_picture_repo
@@ -315,12 +320,34 @@ class UserService(ProtectionGateMixin):
         await self._require_not_last_admin(existing)
         await self._repo.soft_delete(username, grace_days=grace_days)
         # Their sessions end for good: bringing them back is a fresh sign-in.
-        await self._repo.end_sessions(existing.user_id, existing.username)
+        self._end_requests(
+            await self._repo.end_sessions(existing.user_id, existing.username),
+            username=existing.username,
+        )
         await self._bus.publish(
             UserDeprovisioned(user_id=existing.user_id, username=username),
         )
 
-    async def deprovision_ha_user(self, username: str) -> None:
+    def _end_requests(
+        self,
+        token_hashes: list[str],
+        *,
+        username: str | None = None,
+        keep: web.Request | None = None,
+    ) -> None:
+        """End what is still running with these just revoked tokens — and,
+        with *username*, through that person's ingress: WebSockets, streams,
+        downloads. *keep* is the request that asked for it and still wants
+        its answer. Always after the revocation is stored (:mod:`..auth`)."""
+        keys = [token_request_key(token_hash) for token_hash in token_hashes]
+        if username is not None:
+            keys.append(ingress_request_key(username))
+        if self._active is not None and keys:
+            self._active.close(*keys, keep=keep, reason="signed out")
+
+    async def deprovision_ha_user(
+        self, username: str, *, keep: web.Request | None = None
+    ) -> None:
         """Opt an HA-synced user out of Social Home.
 
         Soft-deletes the row immediately (no grace period — the admin
@@ -328,7 +355,7 @@ class UserService(ProtectionGateMixin):
         :class:`UserDeprovisioned`. Raises :class:`KeyError` if the user
         isn't known, and :class:`PermissionError` if the row was created
         manually rather than via HA sync (those should go through the
-        regular deprovision flow).
+        regular deprovision flow). *keep*: see :meth:`_end_requests`.
         """
         existing = await self._repo.get(username)
         if existing is None:
@@ -345,7 +372,11 @@ class UserService(ProtectionGateMixin):
             raise HaOwnerError()
         await self._require_not_last_admin(existing)
         await self._repo.soft_delete(username, grace_days=0)
-        await self._repo.end_sessions(existing.user_id, existing.username)
+        self._end_requests(
+            await self._repo.end_sessions(existing.user_id, existing.username),
+            username=existing.username,
+            keep=keep,
+        )
         await self._bus.publish(
             UserDeprovisioned(user_id=existing.user_id, username=username),
         )
@@ -820,18 +851,23 @@ class UserService(ProtectionGateMixin):
         """§CP.R retroactive: revoke the personal API tokens the account
         created before protection, and drop its Home Assistant automation
         opt-in (D14). Its sign-in sessions keep working."""
-        await self._repo.revoke_personal_api_tokens(user_id)
+        self._end_requests(await self._repo.revoke_personal_api_tokens(user_id))
         user = await self._repo.get_by_user_id(user_id)
         if user is not None and parse_ha_automation_events(user.preferences_json):
             await self.patch_preferences(
                 user.username, {HA_AUTOMATION_EVENTS_KEY: None}
             )
 
-    async def revoke_api_token(self, token_id: str) -> None:
-        """Revoke any user's token — the admin path (``/api/admin/tokens``)."""
-        await self._repo.revoke_api_token(token_id)
+    async def revoke_api_token(
+        self, token_id: str, *, keep: web.Request | None = None
+    ) -> None:
+        """Revoke any user's token — the admin path (``/api/admin/tokens``) —
+        and end what it has open. *keep*: see :meth:`_end_requests`."""
+        self._end_requests(await self._repo.revoke_api_token(token_id), keep=keep)
 
-    async def revoke_own_api_token(self, username: str, token_id: str) -> None:
+    async def revoke_own_api_token(
+        self, username: str, token_id: str, *, keep: web.Request | None = None
+    ) -> None:
         """Revoke ``token_id`` only if it belongs to ``username``.
 
         The self-service path (``DELETE /api/me/tokens/{id}``). An id owned
@@ -841,7 +877,10 @@ class UserService(ProtectionGateMixin):
         user = await self._repo.get(username)
         if user is None:
             raise NotFoundError(f"user {username!r} not found")
-        await self._repo.revoke_api_token_for_user(user.user_id, token_id)
+        self._end_requests(
+            await self._repo.revoke_api_token_for_user(user.user_id, token_id),
+            keep=keep,
+        )
 
     async def list_api_tokens(self, username: str) -> list[dict]:
         user = await self._repo.get(username)

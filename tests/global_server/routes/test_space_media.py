@@ -56,7 +56,6 @@ from socialhome.global_server.routes.space_media import GfsMediaView
 from socialhome.global_server.server import create_gfs_app
 from socialhome.global_server.space_media_auth import (
     SPACE_MEDIA_MAX_PER_MINUTE_PER_IP,
-    is_space_media_write,
 )
 from socialhome.moment_public_media import MAX_BLOB_BYTES, PAD_BUCKETS
 from tests.http_harness import AsyncTestClient
@@ -526,14 +525,6 @@ async def test_the_writes_are_shed_per_ip_by_route_not_by_raw_path(gfs):
     assert statuses.get(429, 0) == 5
     assert (await gfs.post(_put_url(data) + "/delete", json={})).status_code == 429
     assert (await gfs.get(_get_url(data))).status_code == 404
-
-
-def test_the_write_limiter_is_cluster_wide():
-    """Each node allows its share of the per-IP budget over the live nodes."""
-    assert is_space_media_write("PUT", "/gfs/media/{blob_id}")
-    assert is_space_media_write("POST", "/gfs/media/{blob_id}/delete")
-    assert not is_space_media_write("GET", "/gfs/media/{blob_id}")
-    assert not is_space_media_write("PUT", "/gfs/moments/media/{blob_id}")
 
 
 async def test_the_store_is_wired(gfs):

@@ -71,10 +71,10 @@ def test_local_hostnames_include_the_short_name(monkeypatch):
 
 
 def test_address_hosts():
-    assert address_hosts(DashboardSettings()) == frozenset()
-    assert address_hosts(
-        DashboardSettings(address="https://dash.example.com:8443")
-    ) == frozenset({"dash.example.com"})
+    assert address_hosts(None) == frozenset()
+    assert address_hosts("https://dash.example.com:8443") == frozenset(
+        {"dash.example.com"}
+    )
 
 
 def test_controller_exposes_settings_and_the_running_port(settings_service, server):
@@ -115,6 +115,20 @@ async def test_other_edits_save_while_the_port_is_taken(
     assert updated.locale == "de"
     assert (await settings_service.get()).locale == "de"
     assert server.running_port is None
+
+
+async def test_an_address_saves_while_the_port_is_taken(
+    controller, server, settings_service
+):
+    await settings_service.update(
+        actor_is_admin=True, patch={"enabled": True, "port": 9100}
+    )
+    server.fail = DashboardPortInUseError(9100)
+    await controller.update(
+        actor_is_admin=True, patch={"address": "https://dash.example.com"}
+    )
+    assert (await settings_service.get()).address == "https://dash.example.com"
+    assert server.applied == []
 
 
 @pytest.mark.parametrize(

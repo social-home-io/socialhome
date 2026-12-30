@@ -10,6 +10,10 @@ needs that are not wirehawk's own are set once:
 * **A default budget** (:data:`DEFAULT_TIMEOUT`): five minutes for the
   whole request and 30 s to connect, no per-read limit. wirehawk's own
   default has no total deadline but a 30 s read gap.
+* **No redirect further inside** (:data:`REDIRECTS`): a server on the
+  internet can't send a request on to a private or loopback address, nor a
+  LAN server to this machine. A local address the caller asked for itself
+  is fine.
 * **nbjson for ``json=`` bodies** (:data:`JSON_CODEC`), with non-``str``
   keys turned into strings. Bytes a signature covers never go through it:
   callers pass those as ``content=``.
@@ -34,7 +38,14 @@ from typing import Any, Unpack
 
 import nbjson
 from wirehawk import URL, InvalidURL, WirehawkError
-from wirehawk.client import AsyncClient, ClientOptions, Response, Timeout
+from wirehawk.client import (
+    AsyncClient,
+    ClientOptions,
+    RedirectConfig,
+    RedirectZones,
+    Response,
+    Timeout,
+)
 from wirehawk.json import JSONCodec
 
 #: ``json=`` bodies: compact nbjson, non-``str`` dict keys as strings.
@@ -44,6 +55,13 @@ JSON_CODEC: JSONCodec = JSONCodec(option=nbjson.OPT_NON_STR_KEYS)
 DEFAULT_TIMEOUT: Timeout = Timeout(
     connect=30.0, read=None, write=None, pool=None, total=300.0
 )
+
+
+#: A redirect leads to a server as public as the one that sent it, or more;
+#: the next host's resolved, pinned address is what counts. Otherwise the
+#: request fails with :class:`~wirehawk.AddressBlockedError` and connects to
+#: nothing.
+REDIRECTS: RedirectConfig = RedirectConfig(zones=RedirectZones.NO_MORE_PRIVATE)
 
 
 def total_timeout(seconds: float) -> Timeout:
@@ -191,15 +209,22 @@ def new_client(**options: Unpack[ClientOptions]) -> AsyncClient:
     any keyword overrides them. The keywords are ``AsyncClient``'s own
     (:class:`~wirehawk.client.ClientOptions`), so a caller's options are
     type-checked exactly as on ``AsyncClient(...)``."""
-    options.setdefault("trust_env", False)
-    options.setdefault("timeout", DEFAULT_TIMEOUT)
-    options.setdefault("json", JSON_CODEC)
-    return AsyncClient(**options)
+    # The defaults come first: wirehawk applies the options in their order, and
+    # a ``redirects=`` after a caller's ``follow_redirects=False`` undoes it.
+    merged: ClientOptions = {
+        "trust_env": False,
+        "timeout": DEFAULT_TIMEOUT,
+        "json": JSON_CODEC,
+        "redirects": REDIRECTS,
+        **options,
+    }
+    return AsyncClient(**merged)
 
 
 __all__ = [
     "DEFAULT_TIMEOUT",
     "JSON_CODEC",
+    "REDIRECTS",
     "WEB_SCHEMES",
     "UnexpectedContentType",
     "UnsafeUrlError",

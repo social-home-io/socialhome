@@ -409,7 +409,7 @@ async def test_prune_old_pair_tokens_drops_old_keeps_recent(admin, gfs_db):
     assert "recent-tok" in tokens  # recent row kept
 
 
-async def test_record_login_attempt_prunes_old_rows(admin, gfs_db):
+async def test_begin_login_attempt_prunes_old_rows(admin, gfs_db):
     """Prune-on-write bounds the brute-force counter table.
 
     An old attempt (beyond the retention window) is dropped when a new
@@ -422,7 +422,7 @@ async def test_record_login_attempt_prunes_old_rows(admin, gfs_db):
         ("9.9.9.9", old),
     )
     # Recording a fresh attempt triggers the prune-on-write.
-    await admin.record_login_attempt("1.2.3.4")
+    assert await admin.begin_login_attempt("1.2.3.4", since=0, max_attempts=5)
 
     rows = await gfs_db.fetchall("SELECT ip FROM admin_login_attempts")
     ips = {r["ip"] for r in rows}
@@ -1681,3 +1681,24 @@ async def test_demand_claim_can_be_given_back(gfs_db):
     assert not await repo.claim(b, "space", "s1", now=101, hold_s=60)
     await repo.release_claim(b, "space", "s1", until=160)
     assert await repo.claim(b, "space", "s1", now=101, hold_s=60)
+
+
+async def test_begin_login_attempt_stops_at_the_limit(admin):
+    since = int(time.time()) - 900
+    taken = [
+        await admin.begin_login_attempt("1.2.3.4", since=since, max_attempts=2)
+        for _ in range(3)
+    ]
+    assert taken == [True, True, False]
+    # The refused one was not counted, and another address has its own count.
+    assert await admin.count_failed_attempts("1.2.3.4", since=since) == 2
+    assert await admin.begin_login_attempt("5.6.7.8", since=since, max_attempts=2)
+
+
+async def test_release_login_attempt_gives_back_one_of_that_address(admin):
+    since = int(time.time()) - 900
+    for ip in ("1.2.3.4", "1.2.3.4", "5.6.7.8"):
+        assert await admin.begin_login_attempt(ip, since=since, max_attempts=5)
+    await admin.release_login_attempt("1.2.3.4")
+    assert await admin.count_failed_attempts("1.2.3.4", since=since) == 1
+    assert await admin.count_failed_attempts("5.6.7.8", since=since) == 1

@@ -15,23 +15,20 @@ import pytest
 from wirehawk import web
 from wirehawk.client import AsyncClient
 from wirehawk.exceptions import ConnectError
-from wirehawk.testing import make_mocked_async_request
 
 from socialhome import __version__
+from socialhome import app as app_module
 from socialhome import app_keys as K
 from socialhome.app import (
     GFS_CHANNEL_BUDGET_SWEEP_AT,
     GFS_CHANNEL_FRAMES_PER_MINUTE,
     GFS_CHANNEL_FRAMES_PER_MINUTE_ALL,
     MAP_TILE_USER_AGENT,
-    SIGNED_MEDIA_GET_LIMIT,
-    SIGNED_MEDIA_GET_RULES,
     _build_app_catalog,
     _build_gfs_relay_inbound,
     _build_gfs_route_discovery,
     _build_gfs_route_resolver,
     _build_link_previews,
-    _build_middleware,
     _build_outbox_processor,
     _build_page_files_reach_host,
     create_app,
@@ -42,7 +39,6 @@ from socialhome.app_keys import (
     http_session_key,
     startup_announcer_key,
 )
-from socialhome.auth import SIGNED_URL_PRINCIPAL, USER_KEY
 from socialhome.config import Config
 from socialhome.crypto import ed25519_public_key
 from socialhome.dashboard.advertiser import DisplayAdvertiser, display_short_id
@@ -77,7 +73,7 @@ from socialhome.outbound_fetch import OutboundFetcher, open_pinned_session
 from socialhome.platform.adapter import Capability
 from socialhome.platform.local_credentials import hash_password
 from socialhome.platform.standalone.adapter import StandaloneAdapter
-from socialhome.rate_limiter import RateLimiter
+from socialhome.rate_limiter import RateLimiter, address_client_key, ingress_client_key
 from socialhome.repositories.federation_repo import SqliteFederationRepo
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.instance_config_repo import SqliteInstanceConfigRepo
@@ -1203,100 +1199,6 @@ async def test_busy_dashboard_port_does_not_stop_the_main_app(tmp_dir, caplog):
     assert "household dashboard" in caplog.text
 
 
-async def _signed_get(mw, path: str, ip: str) -> int:
-    request = make_mocked_async_request("GET", path, remote=ip)
-    request[USER_KEY] = type("Ctx", (), {"user_id": SIGNED_URL_PRINCIPAL})()
-
-    async def handler(_req):
-        return web.Response(status=200)
-
-    return (await mw(request, handler)).status
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/api/users/u1/picture",
-        "/api/media/abc.webp",
-        "/api/spaces/s1/members/u1/picture",
-        "/api/spaces/s1/authors/u1/picture",
-        "/api/spaces/s1/cover",
-        "/api/spaces/s1/icon",
-    ],
-)
-async def test_signed_media_gets_have_their_own_per_client_limit(path, tmp_path):
-    """Regression (F2): signed ``<img>`` fetches shared one household-wide
-    60/min bucket per path family. Each signed media family now has its
-    own looser rule, per client address."""
-    assert SIGNED_MEDIA_GET_LIMIT == (600, 60)
-    assert len(SIGNED_MEDIA_GET_RULES) == 6
-    _, _, rate_mw, _ = _build_middleware(
-        Config(data_dir=str(tmp_path), db_path=str(tmp_path / "x.db")), RateLimiter()
-    )
-    for _ in range(600):
-        assert await _signed_get(rate_mw, path, "10.0.0.1") == 200
-    assert await _signed_get(rate_mw, path, "10.0.0.1") == 429
-    # Another device in the house is unaffected.
-    assert await _signed_get(rate_mw, path, "10.0.0.2") == 200
-
-
-async def _admin_call(mw, method: str, path: str) -> int:
-    request = make_mocked_async_request(method, path)
-    request[USER_KEY] = type("Ctx", (), {"user_id": "admin-1"})()
-
-    async def handler(_req):
-        return web.Response(status=200)
-
-    return (await mw(request, handler)).status
-
-
-async def test_pairing_handshakes_allow_a_room_of_households(tmp_path):
-    """Regression (community event): every pairing handshake shared 5 / min
-    per admin, so pairing a third household in a row 429'd mid-handshake.
-    The admin-only, authenticated handshakes now get 30 / min."""
-    _, _, rate_mw, _ = _build_middleware(
-        Config(data_dir=str(tmp_path), db_path=str(tmp_path / "x.db")), RateLimiter()
-    )
-    steps = ["/api/pairing/initiate", "/api/pairing/accept", "/api/pairing/confirm"]
-    for i in range(30):
-        assert await _admin_call(rate_mw, "POST", steps[i % 3]) == 200
-    assert await _admin_call(rate_mw, "POST", "/api/pairing/confirm") == 429
-
-
-async def test_pairing_inbox_reads_have_their_own_bucket(tmp_path):
-    """The read-only inbox lists (auto-pair and relay requests) refetch on
-    WS events; they must neither spend nor be starved by the handshakes."""
-    _, _, rate_mw, _ = _build_middleware(
-        Config(data_dir=str(tmp_path), db_path=str(tmp_path / "x.db")), RateLimiter()
-    )
-    for _ in range(30):
-        assert await _admin_call(rate_mw, "POST", "/api/pairing/initiate") == 200
-    assert await _admin_call(rate_mw, "POST", "/api/pairing/initiate") == 429
-    lists = ["/api/pairing/auto-pair-requests", "/api/pairing/relay-requests"]
-    for i in range(30):
-        assert await _admin_call(rate_mw, "GET", lists[i % 2]) == 200
-    assert await _admin_call(rate_mw, "GET", lists[0]) == 429
-    # Approving from the inbox is a handshake step, not a read.
-    assert (
-        await _admin_call(rate_mw, "POST", "/api/pairing/auto-pair-requests/r1/approve")
-        == 429
-    )
-    # Connection management keeps its own bucket too.
-    assert await _admin_call(rate_mw, "GET", "/api/pairing/connections") == 200
-
-
-async def test_gfs_picture_proxy_limit_stays_household_wide(tmp_path):
-    """Every GFS-proxied avatar is an upstream fetch, so its signed-URL
-    bucket is shared across clients — a leaked URL can't multiply it."""
-    _, _, rate_mw, _ = _build_middleware(
-        Config(data_dir=str(tmp_path), db_path=str(tmp_path / "x.db")), RateLimiter()
-    )
-    path = "/api/gfs/g1/moments/users/u1/picture"
-    for i in range(300):
-        assert await _signed_get(rate_mw, path, f"10.0.{i // 250}.{i % 250}") == 200
-    assert await _signed_get(rate_mw, path, "10.9.9.9") == 429
-
-
 async def test_page_files_reach_the_host_unless_a_link_seat_lacks_upload_rights():
     """v_82: only a household seated from an invite link (the host is a GFS
     relay reader to it) needs a GFS upload authorization to hand a page's
@@ -1531,108 +1433,22 @@ async def test_a_failed_boot_marks_read_sets_none(tmp_dir, monkeypatch):
         assert app[space_sync_scheduler_key]._row_marks is None
 
 
-# ─── Community-scale SPA traffic (Bazaar, home corner, posts, ingress) ──
+@pytest.mark.security
+@pytest.mark.parametrize("ingress", [True, False])
+async def test_only_ingress_counts_a_client_by_its_ha_user(cfg, monkeypatch, ingress):
+    """Without the Supervisor in front, a client writes ``X-Remote-User-Id``
+    itself and would pick its own budget."""
+    built = []
 
+    class Limits(app_module.RouteLimits):
+        def __init__(self, *, client_key):
+            built.append(client_key)
+            super().__init__(client_key=client_key)
 
-def _mw(tmp_path, capabilities=frozenset()):
-    _, _, rate_mw, _ = _build_middleware(
-        Config(data_dir=str(tmp_path), db_path=str(tmp_path / "x.db")),
-        RateLimiter(),
-        capabilities=capabilities,
-    )
-    return rate_mw
-
-
-async def _user_req(mw, method: str, path: str, user_id: str = "u1") -> int:
-    request = make_mocked_async_request(method, path, remote="10.0.0.1")
-    request[USER_KEY] = type("Ctx", (), {"user_id": user_id})()
-
-    async def handler(_req):
-        return web.Response(status=200)
-
-    return (await mw(request, handler)).status
-
-
-async def test_bazaar_reads_get_300_a_minute_and_writes_stay_at_60(tmp_path):
-    """A feed of listings reads each one; the 60/min default 429'd at 20
-    cards. Reads get 300/min per person; bids, offers, saves stay at 60."""
-    mw = _mw(tmp_path)
-    paths = ["/api/bazaar", "/api/bazaar/p1", "/api/bazaar/p1/bids"]
-    for i in range(300):
-        assert await _user_req(mw, "GET", paths[i % 3]) == 200
-    assert await _user_req(mw, "GET", "/api/bazaar/p2") == 429
-    for _ in range(60):
-        assert await _user_req(mw, "POST", "/api/bazaar/p1/bids") == 200
-    assert await _user_req(mw, "POST", "/api/bazaar/p1/offers") == 429
-
-
-async def test_home_corner_gets_its_own_120_bucket(tmp_path):
-    """The home page refreshes ``/api/me/corner`` on live frames: it gets
-    its own 120/min and never spends the ``/api/me`` writes' 60."""
-    mw = _mw(tmp_path)
-    for _ in range(120):
-        assert await _user_req(mw, "GET", "/api/me/corner") == 200
-    assert await _user_req(mw, "GET", "/api/me/corner") == 429
-    assert await _user_req(mw, "PATCH", "/api/me") == 200
-
-
-async def test_post_limit_is_for_creating_posts_only(tmp_path):
-    """``/api/feed/posts`` (30/min) was a prefix and also limited reading
-    comments, reactions and permalinks. Only creating a post is 30/min."""
-    mw = _mw(tmp_path)
-    for _ in range(30):
-        assert await _user_req(mw, "POST", "/api/feed/posts") == 200
-    assert await _user_req(mw, "POST", "/api/feed/posts") == 429
-    for _ in range(40):
-        assert await _user_req(mw, "GET", "/api/feed/posts/p1/comments") == 200
-
-
-async def test_space_author_pictures_are_per_client_signed_media(tmp_path):
-    """``/api/spaces/*/authors/*/picture`` is a signed path (``auth.py``)
-    but fell into the household-wide ``/api/spaces`` bucket."""
-    assert "GET /api/spaces/*/authors/*/picture" in SIGNED_MEDIA_GET_RULES
-    mw = _mw(tmp_path)
-    path = "/api/spaces/s1/authors/u1/picture"
-    for _ in range(600):
-        assert await _signed_get(mw, path, "10.0.0.1") == 200
-    assert await _signed_get(mw, path, "10.0.0.1") == 429
-    assert await _signed_get(mw, path, "10.0.0.2") == 200
-
-
-async def _ingress_signed_get(mw, path: str, ip: str, user_id: str | None) -> int:
-    headers = {"X-Hass-Source": "core.ingress"}
-    if user_id is not None:
-        headers["X-Remote-User-Id"] = user_id
-    request = make_mocked_async_request("GET", path, headers=headers, remote=ip)
-    request[USER_KEY] = type("Ctx", (), {"user_id": SIGNED_URL_PRINCIPAL})()
-
-    async def handler(_req):
-        return web.Response(status=200)
-
-    return (await mw(request, handler)).status
-
-
-async def test_ingress_signed_media_is_bucketed_per_ha_user(tmp_path):
-    """Under HA ingress every browser arrives from the Supervisor's address,
-    so per-address signed-media buckets were one household-wide bucket.
-    With ``Capability.INGRESS`` the Supervisor-stamped user id keys it."""
-    mw = _mw(tmp_path, frozenset({Capability.INGRESS}))
-    path = "/api/users/u1/picture"
-    for _ in range(600):
-        assert await _ingress_signed_get(mw, path, "172.30.32.2", "ha-a") == 200
-    assert await _ingress_signed_get(mw, path, "172.30.32.2", "ha-a") == 429
-    assert await _ingress_signed_get(mw, path, "172.30.32.2", "ha-b") == 200
-    # No user stamped (no session user): back to the address.
-    for _ in range(600):
-        assert await _ingress_signed_get(mw, path, "172.30.32.2", None) == 200
-    assert await _ingress_signed_get(mw, path, "172.30.32.2", None) == 429
-
-
-async def test_ingress_user_header_is_ignored_without_the_capability(tmp_path):
-    """Outside ingress nothing strips ``X-Remote-User-*``: a client must not
-    pick its own bucket by sending one."""
-    mw = _mw(tmp_path)
-    path = "/api/users/u1/picture"
-    for i in range(600):
-        assert await _ingress_signed_get(mw, path, "10.0.0.1", f"x{i}") == 200
-    assert await _ingress_signed_get(mw, path, "10.0.0.1", "fresh") == 429
+    monkeypatch.setattr(app_module, "RouteLimits", Limits)
+    adapter = type(create_app(cfg)[K.platform_adapter_key])
+    built.clear()
+    caps = {Capability.INGRESS} if ingress else set()
+    monkeypatch.setattr(adapter, "capabilities", property(lambda _: frozenset(caps)))
+    create_app(cfg)
+    assert built == [ingress_client_key if ingress else address_client_key]

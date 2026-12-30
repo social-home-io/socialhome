@@ -246,6 +246,8 @@ async def _read_with_progress(request: web.AsyncRequest, size: int) -> bytes:
     # (a space blob is up to ``space_media_max_bytes``) and enforced by the
     # server too.
     request.set_max_body_size(size)
+    # The progress windows below bound its time.
+    request.set_body_total_timeout(None)
     loop = asyncio.get_running_loop()
     buf = bytearray()
     window_end = loop.time() + PROGRESS_WINDOW_S

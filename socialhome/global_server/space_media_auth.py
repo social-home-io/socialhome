@@ -33,8 +33,6 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from wirehawk import web
-
 from ..crypto import counting_ed25519_verifies, verify_ed25519
 from ..domain.gfs_space_media import (
     AUTH_CHANNEL,
@@ -46,16 +44,10 @@ from ..domain.gfs_space_media import (
     SpaceMediaUploadAuth,
     media_delete_payload,
 )
-from ..http_server import routed_path
-from .client_address import client_key
 from .federation import (
     TIMING_UNIFORM_DUMMY_KEY_HEX,
     TIMING_UNIFORM_DUMMY_SIG,
     SeenPayloadCache,
-)
-from .public import (
-    minute_limiter,
-    node_share,
 )
 
 if TYPE_CHECKING:
@@ -233,41 +225,3 @@ def _burn_verifies(n: int) -> None:
     key = bytes.fromhex(TIMING_UNIFORM_DUMMY_KEY_HEX)
     for _ in range(n):
         verify_ed25519(key, _BURN_MESSAGE, TIMING_UNIFORM_DUMMY_SIG)
-
-
-#: The routed writes, by route path (parameters without their patterns,
-#: :func:`~socialhome.http_server.routed_path`) → method. One scope-free
-#: path: the scope rides only inside the signed claim / delete body, never
-#: in a URL an access log or a proxy keeps.
-SPACE_MEDIA_WRITE_ROUTES: dict[str, str] = {
-    "/gfs/media/{blob_id}": "PUT",
-    "/gfs/media/{blob_id}/delete": "POST",
-}
-
-
-def is_space_media_write(method: str, canonical: str | None) -> bool:
-    """An upload or a delete as ROUTED — matched on the route the request
-    resolved to, never on the raw path, so no spelling of the path (an
-    encoded slash, a doubled one) slips past the limiter. Not the public
-    ``GET`` of the same path (a CDN serves most of those)."""
-    return canonical is not None and SPACE_MEDIA_WRITE_ROUTES.get(canonical) == method
-
-
-def build_space_media_rate_limit(*, nodes: Callable[[], int] | None = None):
-    """Per-IP limiter for the space media uploads and deletes. With *nodes*
-    (the cluster's live node count) it is cluster-wide: each node allows
-    its :func:`~.public.node_share` of the budget."""
-    counter = minute_limiter(SPACE_MEDIA_MAX_PER_MINUTE_PER_IP)
-
-    async def _rate_limit(request: web.AsyncRequest, handler):
-        if not is_space_media_write(request.method, routed_path(request)):
-            return await handler(request)
-        limit = SPACE_MEDIA_MAX_PER_MINUTE_PER_IP
-        share = limit if nodes is None else node_share(limit, nodes())
-        if counter.hit(client_key(request), limit=share):
-            resp = web.json_response({"error": "rate_limited"}, status=429)
-            resp.headers["Retry-After"] = "60"
-            return resp
-        return await handler(request)
-
-    return _rate_limit

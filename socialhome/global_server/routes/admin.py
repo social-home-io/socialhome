@@ -1,9 +1,8 @@
 """Admin-portal routes (``/admin/api/*``, spec §24.6-§24.9).
 
-Every view subclass is gated by ``admin_auth_middleware`` — an
-unauthenticated request to any admin route is rejected by the
-middleware before the view runs, so views can assume they're
-authenticated. They still record the client IP for the audit log via
+Every route is registered with :data:`..admin.ADMIN_AUTH`, which refuses
+an unauthenticated request before the view runs, so views can assume
+they're authenticated. They still record the client IP for the audit log via
 ``self.client_ip()``.
 """
 

@@ -148,10 +148,10 @@ class BaseView(StrictMethodView):
         return current_user(self.request)
 
     def require_user(self) -> None:
-        """Assert the auth middleware authenticated this request.
+        """Assert somebody is signed in on this request.
 
         For a handler that never reads :attr:`user` itself — fails exactly
-        like reading it would (``current_user`` raises on a public path).
+        like reading it would (``current_user`` raises on a public route).
         """
         current_user(self.request)
 

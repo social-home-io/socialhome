@@ -15,8 +15,6 @@ from socialhome.dashboard.auth import (
     ACK_MAX,
     ACK_WINDOW_S,
     COOKIE_NAME,
-    DISPLAY_IMAGE_MAX,
-    DISPLAY_READ_MAX,
     DISPLAY_WINDOW_S,
     GLOBAL_MAX_FAILURES,
     HA_UNLOCK_MAX,
@@ -1040,20 +1038,6 @@ def test_wrong_pairing_codes_never_hold_logins_back(settings_service, clock):
     assert auth.failure_count("10.0.0.1") == 1
 
 
-def test_display_reads_are_budgeted_per_panel_and_kind(auth, clock):
-    for _ in range(DISPLAY_READ_MAX):
-        assert auth.begin_display_read("d1") == 0
-    wait = auth.begin_display_read("d1")
-    assert 0 < wait <= DISPLAY_WINDOW_S
-    assert auth.begin_display_read("d2") == 0
-    assert auth.begin_display_read("d1", image=True) == 0
-    for _ in range(DISPLAY_IMAGE_MAX - 1):
-        auth.begin_display_read("d1", image=True)
-    assert auth.begin_display_read("d1", image=True) > 0
-    clock.advance(DISPLAY_WINDOW_S + 1)
-    assert auth.begin_display_read("d1") == 0
-
-
 # ─── wall panels: "Got it" budget and PIN bucket ──────────────────────────
 
 
@@ -1085,7 +1069,6 @@ def test_map_renders_are_budgeted_per_panel(auth, clock):
     assert 0 < wait <= DISPLAY_WINDOW_S
     # Another panel, and the panel's other budgets, are untouched.
     assert auth.begin_map_render("d2") == 0
-    assert auth.begin_display_read("d1", image=True) == 0
     clock.advance(DISPLAY_WINDOW_S + 1)
     assert auth.begin_map_render("d1") == 0
 
@@ -1111,7 +1094,6 @@ def test_ha_unlocks_are_budgeted_per_panel(auth, clock):
     assert auth.begin_display_ha_unlock("d1") == wait
     # Another panel, and the panel's other budgets, are untouched.
     assert auth.begin_display_ha_unlock("d2") == 0
-    assert auth.begin_display_read("d1") == 0
     assert auth.begin_display_ack("d1") == 0
     assert auth.throttle_key_count == 0
     clock.advance(HA_UNLOCK_WINDOW_S + 1)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from wirehawk.client import AsyncClient
-from wirehawk.web import AppKey
+from wirehawk.web import AppKey, RequestKey
 
 from ..db import AsyncDatabase
 from .admin_service import GfsAdminService
@@ -14,6 +14,7 @@ from .channels import GfsChannelService
 from .cluster import ClusterService
 from .cluster_relay import ClusterRelayFanOut
 from .config import GfsConfig
+from .domain import AdminSession
 from .envelope_relay import GfsEnvelopeRelay
 from .fan_out_workers import GfsFanOutWorkers
 from .federation import GfsFederationService
@@ -60,6 +61,8 @@ gfs_federation_key: AppKey[GfsFederationService] = AppKey("gfs_federation")
 gfs_fed_repo_key: AppKey[AbstractGfsFederationRepo] = AppKey("gfs_fed_repo")
 gfs_admin_repo_key: AppKey[AbstractGfsAdminRepo] = AppKey("gfs_admin_repo")
 gfs_admin_auth_key: AppKey[AdminAuth] = AppKey("gfs_admin_auth")
+#: The operator's session, on a request ``admin.ADMIN_AUTH`` let in.
+gfs_admin_session_key: RequestKey[AdminSession] = RequestKey("gfs_admin_session")
 #: One-time pairing tokens (``/gfs/register`` / the public pair page).
 gfs_token_service_key: AppKey[PairingTokenService] = AppKey("gfs_token_service")
 gfs_admin_service_key: AppKey[GfsAdminService] = AppKey("gfs_admin_service")

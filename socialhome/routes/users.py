@@ -44,9 +44,9 @@ from ..domain.media_constraints import PROFILE_PICTURE_MAX_UPLOAD_BYTES
 from ..domain.user import User, UserStatus, _picture_url
 from ..hardening import open_multipart, read_part_capped
 from ..http_server import keep_while_paused
+from ..login_throttle import TooManyAttemptsError
 from ..media_signer import sign_media_urls_in
 from ..platform.adapter import Capability
-from ..rate_limiter import client_bucket
 from ..security import error_response, sanitise_for_api
 from ..services.user_service import _UNSET
 from .base import BaseView
@@ -499,7 +499,7 @@ class TokenDetailView(BaseView):
         ctx = self.user
         svc = self.svc(user_service_key)
         token_id = self.match("id")
-        await svc.revoke_own_api_token(ctx.username, token_id)
+        await svc.revoke_own_api_token(ctx.username, token_id, keep=self.request)
         return web.Response(status=204)
 
 
@@ -616,7 +616,7 @@ class AdminTokenDetailView(BaseView):
         if ctx is None or not ctx.is_admin:
             return error_response(403, "FORBIDDEN", "Admin only.")
         svc = self.svc(user_service_key)
-        await svc.revoke_api_token(self.match("id"))
+        await svc.revoke_api_token(self.match("id"), keep=self.request)
         return web.Response(status=204)
 
 
@@ -751,10 +751,12 @@ class RedeemPasswordResetView(BaseView):
         # link is a single-use 256-bit token, so the client address is the
         # only bucket that means anything.
         throttle = self.svc(login_throttle_key)
-        client = client_bucket(self.request.remote_address.host)
-        wait = throttle.begin_reset(client)
-        if wait:
-            return _too_many_attempts(wait, "Too many attempts — wait a few minutes.")
+        try:
+            throttle.begin_reset(self.request)
+        except TooManyAttemptsError as exc:
+            return _too_many_attempts(
+                exc.retry_after, "Too many attempts — wait a few minutes."
+            )
         repo = self.svc(password_reset_repo_key)
         audit = self.svc(auth_audit_log_repo_key)
         username = await repo.consume_token(token)
@@ -769,7 +771,7 @@ class RedeemPasswordResetView(BaseView):
                 "This reset link has expired or already been used.",
             )
         await adapter.change_password(username, new_password)
-        throttle.reset_succeeded(client, username)
+        throttle.reset_succeeded(self.request, username)
         await audit.record(
             "reset_redeem_success",
             username=username,
@@ -823,18 +825,21 @@ class AuthTokenView(BaseView):
                 "username and password are required.",
             )
         # Wrong passwords only (§25.7): 10 per client address and 5 per
-        # username a rolling 15 min. The attempt is counted before the
-        # check (so concurrent guesses can't overtake it) and handed back
-        # on success. The username bucket never depends on whether the
-        # user exists, so neither does the answer.
-        throttle = self.svc(login_throttle_key)
-        client = client_bucket(self.request.remote_address.host)
-        wait = throttle.begin_login(client, username)
-        if wait:
+        # username a rolling 15 min; a browser this person signed in on
+        # before has 5 of its own. The attempt is counted before the check
+        # (so concurrent guesses can't overtake it) and handed back on
+        # success. The username bucket never depends on whether the user
+        # exists, so neither does the answer.
+        login = self.svc(login_throttle_key).login(self.request, username)
+        try:
+            with login:
+                token = await adapter.issue_bearer_token(username, password)
+                if token is not None:
+                    login.succeeded()
+        except TooManyAttemptsError as exc:
             return _too_many_attempts(
-                wait, "Too many login attempts — wait a few minutes."
+                exc.retry_after, "Too many login attempts — wait a few minutes."
             )
-        token = await adapter.issue_bearer_token(username, password)
         audit = self.svc(auth_audit_log_repo_key)
         if token is None:
             await audit.record(
@@ -843,10 +848,11 @@ class AuthTokenView(BaseView):
                 ip_address=self.request.remote_address.host,
             )
             return error_response(401, "UNAUTHENTICATED", "Invalid credentials.")
-        throttle.login_succeeded(client, username)
         await audit.record(
             "login_success",
             username=username,
             ip_address=self.request.remote_address.host,
         )
-        return web.json_response({"token": token})
+        resp = web.json_response({"token": token})
+        login.remember(resp)
+        return resp

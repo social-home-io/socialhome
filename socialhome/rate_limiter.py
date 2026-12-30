@@ -10,7 +10,6 @@ no background cleanup task is required.
 
 from __future__ import annotations
 
-import fnmatch
 import ipaddress
 import math
 import time
@@ -18,9 +17,6 @@ from collections import OrderedDict
 from collections.abc import Callable
 
 from wirehawk import web
-
-from .auth import SIGNED_URL_PRINCIPAL, USER_KEY
-from .security import error_response
 
 #: Prefix length an IPv6 client is bucketed by. One subscriber (a home, a
 #: VPS) is routinely handed a whole /64 and can source requests from any of
@@ -202,147 +198,3 @@ class RateLimiter:
         two path segments) — for :meth:`retry_after_s` on a refusal."""
         parts = path.strip("/").split("/")[:2]
         return f"{user_id}:{'/'.join(parts)}"
-
-
-# Convenience middleware factory — used by `app.py` to build a global
-# middleware from a shared RateLimiter instance.
-def build_rate_limit_middleware(
-    limiter: RateLimiter,
-    *,
-    default_limit: int = 60,
-    default_window_s: int = 60,
-    limits: dict[str, tuple[int, int]] | None = None,
-    per_client_signed_rules: frozenset[str] = frozenset(),
-    signed_client_key: Callable[[web.AsyncRequest], str] = address_client_key,
-):
-    """Return a middleware that enforces per-endpoint limits.
-
-    ``limits`` maps a path prefix (``"/api/media"``) to a
-    ``(limit, window_s)`` tuple that overrides the defaults. Handlers that
-    want tighter limits add themselves here; anything not present falls
-    back to ``default_limit`` / ``default_window_s``. A key may name the
-    methods it applies to (``"POST /api/spaces"``,
-    ``"POST|DELETE /api/spaces/*/subscribe"``); such a rule matches the whole
-    path only and wins over every path rule.
-
-    ``per_client_signed_rules`` names rules (keys of ``limits``) whose
-    signed-URL requests are bucketed per client address instead of per
-    principal. A signed media URL authenticates as the constant
-    :data:`~socialhome.auth.SIGNED_URL_PRINCIPAL`, so without this every
-    member of the household — and anyone holding a leaked URL — shares
-    one bucket: one busy page starves everyone's avatars, and a leaked
-    URL can drain the bucket for the whole household. Rules that cap
-    traffic the household makes *upstream* (map tiles, GFS proxies) stay
-    out of this set so the cap stays household-wide. ``signed_client_key``
-    names the client (default: its address; :func:`ingress_client_key`
-    behind HA ingress, where every browser shares the Supervisor's address).
-    """
-    limits = limits or {}
-    unknown = per_client_signed_rules - limits.keys()
-    if unknown:
-        raise ValueError(f"per_client_signed_rules not in limits: {sorted(unknown)}")
-    # Per-client keys are minted by whoever holds a valid signed URL, from
-    # as many addresses as they control — sweep the idle ones so they can't
-    # pile up for the life of the process. Only this prefix is swept: the
-    # shared limiter also holds longer-window buckets (auth, federation).
-    per_client_prefix = f"{SIGNED_URL_PRINCIPAL}@"
-    per_client_window_s = max(
-        (limits[r][1] for r in per_client_signed_rules), default=0
-    )
-    last_sweep = [limiter.now]
-    # Method rules — ``"POST /api/spaces"`` / ``"POST|DELETE /api/spaces/*/x"``:
-    # match only those methods, and the WHOLE path (exact, or fnmatch with
-    # ``*``). They come first, so a write that shares its path with a read
-    # (``POST /api/spaces`` create vs the list) keeps its own tight bucket.
-    method_rules: list[tuple[str, frozenset[str], str, int, int]] = []
-    path_limits: dict[str, tuple[int, int]] = {}
-    for key, (limit, window_s) in limits.items():
-        methods, sep, pattern = key.partition(" ")
-        if sep and pattern.startswith("/"):
-            method_rules.append(
-                (key, frozenset(methods.upper().split("|")), pattern, limit, window_s)
-            )
-        else:
-            path_limits[key] = (limit, window_s)
-
-    def _pick(method: str, path: str) -> tuple[str | None, int, int]:
-        for key, methods, pattern, limit, window_s in method_rules:
-            if method.upper() not in methods:
-                continue
-            if (
-                fnmatch.fnmatchcase(path, pattern)
-                if "*" in pattern
-                else path == pattern
-            ):
-                return key, limit, window_s
-        return _pick_path(path)
-
-    def _pick_path(path: str) -> tuple[str | None, int, int]:
-        limits = path_limits
-        # Two key flavours:
-        #   * fnmatch-style with ``*`` — matches the whole path; great
-        #     for ``/api/spaces/*/ban`` style action endpoints. An exact
-        #     action rule always wins over a prefix (first one listed).
-        #   * literal prefix — the LONGEST matching prefix wins, whatever
-        #     the order the rules are listed in, so ``/api/pairing/
-        #     connections`` never falls into the ``/api/pairing`` bucket.
-        for pattern, (limit, window_s) in limits.items():
-            if "*" in pattern and fnmatch.fnmatchcase(path, pattern):
-                return pattern, limit, window_s
-        best: str | None = None
-        for pattern in limits:
-            if (
-                "*" not in pattern
-                and path.startswith(pattern)
-                and (best is None or len(pattern) > len(best))
-            ):
-                best = pattern
-        if best is not None:
-            limit, window_s = limits[best]
-            return best, limit, window_s
-        return None, default_limit, default_window_s
-
-    async def middleware(request: web.AsyncRequest, handler) -> web.StreamResponse:
-        user = request.get(USER_KEY)
-        # Unauthenticated requests bypass per-user limits; the
-        # authentication middleware will reject them before they reach a
-        # protected handler anyway.
-        if not user:
-            return await handler(request)
-        rule, limit, window_s = _pick(request.method, request.path)
-        user_id = getattr(user, "user_id", None) or str(user)
-        # A request counts only against the rule it matched: a looser rule
-        # (``/api/calls/*/ice``, 300/min) must not use up a tighter one
-        # sharing its first path segments (``/api/calls``, 10/min) — they
-        # used to share one ``api/calls`` bucket. Unmatched paths keep the
-        # per-first-two-segments default bucket.
-        if rule is not None:
-            owner = user_id
-            if user_id == SIGNED_URL_PRINCIPAL and rule in per_client_signed_rules:
-                owner = f"{per_client_prefix}{signed_client_key(request)}"
-                now = limiter.now
-                if now - last_sweep[0] >= per_client_window_s:
-                    last_sweep[0] = now
-                    limiter.prune(
-                        window_s=per_client_window_s, prefix=per_client_prefix
-                    )
-            key = f"{owner}:rule:{rule}"
-            allowed = limiter.is_allowed(key, limit=limit, window_s=window_s)
-        else:
-            key = RateLimiter.bucket_key(user_id, request.path)
-            allowed = await limiter.check(user_id, request.path, limit, window_s)
-        if not allowed:
-            # When the sliding window frees a slot — never a guess, so a
-            # client that waits exactly this long is let through.
-            retry_after = limiter.retry_after_s(key, window_s=window_s) or window_s
-            resp = error_response(
-                429,
-                "RATE_LIMITED",
-                "Too many requests — wait a moment.",
-                extra={"retry_after": retry_after},
-            )
-            resp.headers["Retry-After"] = str(retry_after)
-            return resp
-        return await handler(request)
-
-    return middleware
