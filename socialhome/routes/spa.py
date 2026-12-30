@@ -235,6 +235,11 @@ class SpaFaviconView(_SpaFileView):
     _cache_control = "public, max-age=3600"
 
 
+#: What the SPA's router may own. ``/{name}.{ext}`` paths (e.g. a hypothetical
+#: ``/robots.txt``) are left out so a missing file is a 404.
+_SPA_PATH = r"(?!api/|healthz$|federation/|\.well-known/|assets/)[^.]+"
+
+
 class SpaCatchallView(SpaIndexView):
     """Serves the SPA shell for any non-``/api/`` GET path.
 
@@ -247,14 +252,10 @@ class SpaCatchallView(SpaIndexView):
     serve the shell for every unmatched path and let the client
     router pick the right view.
 
-    ``/api/`` and friends are protected because the catchall is
-    registered **last**, after every concrete route. Anything matched
-    by an earlier handler (``SpaIndexView`` at ``/``, ``/manifest.json``,
-    ``/sw.js``, ``/assets/{file}``, every ``/api/...``) is served by
-    that handler; everything else falls through to here and gets the
-    SPA shell. The auth middleware's public-path list mirrors this
-    exclusion set (see ``_DEFAULT_PUBLIC_PATH_PATTERNS`` in
-    ``socialhome/auth.py``) so the catchall stays unauthenticated.
+    It is registered **last**, after every concrete route, and its
+    pattern (:data:`_SPA_PATH`) leaves out what the SPA doesn't own, so
+    an unknown ``/api/…`` path or a missing asset is a 404 and not an
+    HTML shell.
     """
 
 
@@ -284,6 +285,8 @@ def mount_spa(app: web.Application, static_dir: Path | None = None) -> bool:
         return False
 
     app[_static_dir_key] = static_dir
+    # The browser loads all of it before anybody has signed in.
+    public = web.RouteTableDef(auth_policy=web.AuthPolicy.PUBLIC, rate_limit=None)
     # Drop the bundle-hash cache so a fresh mount sees fresh files
     # (per-test apps swap ``static_dir`` per fixture; without this they
     # could read each other's cached entries when paths collide).
@@ -292,16 +295,17 @@ def mount_spa(app: web.Application, static_dir: Path | None = None) -> bool:
     assets_dir = static_dir / "assets"
     if assets_dir.is_dir():
         # Files only: a directory answers 404.
-        app.add_static("/assets", assets_dir, index=None)
+        public.add_static("/assets", assets_dir, index=None)
 
-    app.router.add_view("/manifest.json", SpaManifestView)
-    app.router.add_view("/sw.js", SpaServiceWorkerView)
-    app.router.add_view("/favicon.svg", SpaFaviconView)
-    app.router.add_view("/", SpaIndexView)
+    public.add_view("/manifest.json", SpaManifestView)
+    public.add_view("/sw.js", SpaServiceWorkerView)
+    public.add_view("/favicon.svg", SpaFaviconView)
+    public.add_view("/", SpaIndexView)
     # Registered LAST so every more-specific route (``/api/...``,
     # ``/healthz``, ``/manifest.json``, ``/sw.js``, ``/assets/...``,
     # ``/``) wins over the catchall.
-    app.router.add_view("/{tail:.+}", SpaCatchallView)
+    public.add_view(f"/{{tail:{_SPA_PATH}}}", SpaCatchallView)
+    app.add_routes(public)
 
     log.info("SPA bundle mounted from %s", static_dir)
     return True

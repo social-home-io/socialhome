@@ -364,7 +364,8 @@ capability URLs and stay outside this gate.
 
 **No existence oracle.** In front of every route under
 `/api/spaces/{id}/…` (and `/api/spaces/{space_id}/…`) sits the **space seat
-gate** (`routes/space_seat_gate.py`, a middleware after auth): a caller with
+gate** (`routes/space_seat_gate.py`, the permission of the `spaces` route group,
+checked right after sign-in): a caller with
 no seat in the path space gets that same `403 {"error": {"code":
 "FORBIDDEN", "detail": "Not a space member."}}` before the route runs —
 reads, writes and admin routes alike (bans, compat, invite tokens, the
@@ -2233,7 +2234,7 @@ anonymous request. The other GFS limits above stay per node — they gate
 signed household traffic, where the budget is far above real use.
 
 Rate-limit responses return HTTP 429 with a `Retry-After` header. On the
-household's per-user limiter (`rate_limiter.py`) it is computed from the
+household's per-user limits (`route_limits.py`) it is computed from the
 sliding window — the whole seconds until the oldest request leaves it, so a
 client that waits exactly that long gets through — and the
 `{"error": {"code": "RATE_LIMITED", …}}` body carries the same number as

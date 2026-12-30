@@ -53,9 +53,9 @@ async def test_a_store_called_7_11_can_be_renamed_and_removed(client):
     ["/api%2Fme", "/api/spaces%2Fsp-1", "/api/spaces/sp-1%2Fposts", "/api/admin%2Fx"],
 )
 async def test_an_encoded_slash_opens_no_side_door(client, path):
-    """The path as sent names no such resource. Signed out it is 401 like
-    any API path; signed in it is at most the SPA shell, never the data."""
-    assert (await client.get(path)).status_code == 401
+    """The path as sent names no such resource: signed out it is a 404 like
+    any unknown path, or a 401 where a route matches; never the data."""
+    assert (await client.get(path)).status_code in (401, 404)
     r = await client.get(path, headers=_auth(client._tok))
     assert r.status_code in (200, 403, 404)
     if r.status_code == 200:

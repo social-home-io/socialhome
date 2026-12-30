@@ -11,12 +11,14 @@ from wirehawk.testing import make_mocked_async_request
 
 from socialhome.app_keys import media_signer_key
 from socialhome.auth import (
+    USER_KEY,
+    AuthContext,
     BearerTokenStrategy,
     ChainedStrategy,
     HaIngressStrategy,
     SignedMediaStrategy,
+    build_auth_config,
     ingress_request_key,
-    require_auth,
     sha256_token_hash,
     token_request_key,
 )
@@ -176,95 +178,36 @@ async def test_chained_strategy(env):
     assert ctx3 is None
 
 
-# ── Middleware + helpers ──────────────────────────────────────────────────
+# ── The server's check + helpers ──────────────────────────────────────────────────
 
 
-async def test_require_auth_blocks_unauthenticated():
-    """require_auth middleware returns 401 for unauthenticated requests."""
-    from unittest.mock import AsyncMock, MagicMock
+async def _nobody_refused(_request, _ctx, _permissions) -> bool:
+    return True
 
-    from socialhome.auth import require_auth
 
-    class NullStrategy:
+async def _who(request: web.AsyncRequest) -> web.Response:
+    ctx = request.get(USER_KEY)
+    return web.Response(text="nobody" if ctx is None else ctx.user_id)
+
+
+async def test_the_server_asks_who_calls(app_client):
+    """401 as JSON without a person, the person on the request with one; a
+    public route asks nobody."""
+
+    class HeaderStrategy:
         async def authenticate(self, request):
-            return None
+            user = request.headers.get("X-User")
+            return user and AuthContext(user, user, is_admin=False, auth_method="t")
 
-    middleware = require_auth(NullStrategy())
-    # Build a minimal mock request
-    req = MagicMock()
-    req.path = req.raw_path = "/api/protected"
-    handler = AsyncMock()
-
-    resp = await middleware(req, handler)
-    assert resp.status == 401
-    handler.assert_not_called()
-
-
-async def test_require_auth_passes_authenticated():
-    """require_auth attaches AuthContext and calls handler."""
-    from unittest.mock import AsyncMock, MagicMock
-
-    from socialhome.auth import USER_KEY, AuthContext, require_auth
-    from socialhome.domain.user import User
-
-    user = User(user_id="u1", username="admin", display_name="Admin", is_admin=True)
-    ctx = AuthContext.from_user(user, auth_method="test")
-
-    class GoodStrategy:
-        async def authenticate(self, request):
-            return ctx
-
-    middleware = require_auth(GoodStrategy())
-    req = MagicMock()
-    req.path = req.raw_path = "/api/protected"
-    req.__setitem__ = MagicMock()
-    handler = AsyncMock(return_value=MagicMock(status=200))
-
-    _resp = await middleware(req, handler)
-    handler.assert_called_once()
-    req.__setitem__.assert_called_with(USER_KEY, ctx)
-
-
-async def test_require_auth_skips_public_paths():
-    """Public paths bypass authentication entirely."""
-    from unittest.mock import AsyncMock, MagicMock
-
-    from socialhome.auth import require_auth
-
-    class NullStrategy:
-        async def authenticate(self, request):
-            return None
-
-    middleware = require_auth(NullStrategy())
-    req = MagicMock()
-    req.path = req.raw_path = "/healthz"
-    handler = AsyncMock(return_value=MagicMock(status=200))
-
-    _resp = await middleware(req, handler)
-    handler.assert_called_once()  # bypassed auth
-
-
-@pytest.mark.parametrize(
-    "raw_path",
-    [
-        "/api/apps/x%2Fbundle%2Fy/store",
-        "/api/spaces/x%2Fcalendar%2Fexport.ics",
-        "/api%2Fme",
-    ],
-)
-async def test_an_encoded_slash_does_not_make_a_path_public(raw_path):
-    """An app named ``x/bundle/y`` is no bundle, ``/api%2Fme`` no SPA page."""
-
-    class NullStrategy:
-        async def authenticate(self, request):
-            return None
-
-    async def handler(request):
-        raise AssertionError("reached without a session")
-
-    request = make_mocked_async_request("GET", raw_path)
-    resp = await require_auth(NullStrategy())(request, handler)
-    assert resp.status == 401
+    app = web.Application(auth=build_auth_config(HeaderStrategy(), _nobody_refused))
+    app.add_route("GET", "/closed", _who)
+    app.add_route("GET", "/open", _who, auth_policy=web.AuthPolicy.PUBLIC)
+    client = await app_client(app)
+    refused = await client.get("/closed")
+    assert refused.status_code == 401
+    assert refused.json()["error"]["code"] == "UNAUTHORIZED"
+    assert (await client.get("/closed", headers={"X-User": "u1"})).text == "u1"
+    assert (await client.get("/open", headers={"X-User": "u1"})).text == "nobody"
 
 
 def test_current_user_raises_without_context():
@@ -275,7 +218,7 @@ def test_current_user_raises_without_context():
 
     req = MagicMock()
     req.get.return_value = None
-    with pytest.raises(RuntimeError, match="auth middleware"):
+    with pytest.raises(RuntimeError, match="no signed-in person"):
         current_user(req)
 
 

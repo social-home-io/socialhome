@@ -2066,7 +2066,7 @@ drives it) and is then served by a **separate web application on its own port**
   `DashboardAuth` (throttle state) and `DashboardRenderer` (Jinja templates
   + preloaded static files, read from disk once at wiring time) are built
   once per process and survive a listener restart.
-- **None of the main pipeline.** No `auth_middleware`, no main-app bearer
+- **None of the main pipeline.** No main-app sign-in, no main-app bearer
   tokens and no HA ingress: on this port `X-Hass-Source` /
   `X-Remote-User-Name` come straight from the network and would be
   spoofable, so the dashboard never looks at them. The only credentials
