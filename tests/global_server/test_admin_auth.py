@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import replace
 from urllib.parse import urlsplit
 
 import pytest
 
+from socialhome.global_server import admin as admin_mod
 from socialhome.global_server.admin import (
     BRUTE_FORCE_MAX_ATTEMPTS,
     LOGIN_MAX_BODY_BYTES,
@@ -192,3 +194,50 @@ async def test_a_locked_out_client_gets_429_before_sending_its_body(client):
     finally:
         writer.close()
     assert status_line.split()[1] == b"429"
+
+
+async def test_parallel_guesses_do_not_get_past_the_lockout(client):
+    """Guesses sent at once count one after the other, so no more passwords
+    are checked than when they come in turn."""
+    answers = await asyncio.gather(
+        *(
+            client.post("/admin/login", json={"password": f"guess-{i}"})
+            for i in range(BRUTE_FORCE_MAX_ATTEMPTS * 4)
+        )
+    )
+    statuses = [r.status_code for r in answers]
+    assert statuses.count(401) == BRUTE_FORCE_MAX_ATTEMPTS
+    assert statuses.count(429) == BRUTE_FORCE_MAX_ATTEMPTS * 3
+
+
+async def test_right_passwords_do_not_use_up_attempts(client):
+    for _ in range(BRUTE_FORCE_MAX_ATTEMPTS + 1):
+        resp = await client.post("/admin/login", json={"password": "test-pw-123"})
+        assert resp.status_code == 200
+
+
+async def test_a_right_password_gives_back_only_its_own_attempt(client):
+    for _ in range(BRUTE_FORCE_MAX_ATTEMPTS - 1):
+        await client.post("/admin/login", json={"password": "nope"})
+    for password, status in (("test-pw-123", 200), ("nope", 401), ("nope", 429)):
+        resp = await client.post("/admin/login", json={"password": password})
+        assert resp.status_code == status
+
+
+async def test_the_server_answers_while_a_password_is_checked(client, monkeypatch):
+    checking, done = threading.Event(), threading.Event()
+
+    def slow(_password: str, _stored: str) -> bool:
+        checking.set()
+        return done.wait(10) and False
+
+    monkeypatch.setattr(admin_mod, "verify_password", slow)
+    login = asyncio.create_task(client.post("/admin/login", json={"password": "x"}))
+    try:
+        assert await asyncio.to_thread(checking.wait, 5)
+        resp = await asyncio.wait_for(client.get("/healthz"), timeout=5)
+        assert resp.status_code == 200
+        assert not login.done()
+    finally:
+        done.set()
+    assert (await login).status_code == 401

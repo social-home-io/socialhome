@@ -2096,7 +2096,7 @@ Wire shapes: `socialhome/domain/gfs_channel.py`; rationale:
 |---|---|---|
 | GET | `/admin` | SPA entrypoint. |
 | GET | `/admin/static/{path}` | SPA assets. |
-| POST | `/admin/login` | Bcrypt-verified login. |
+| POST | `/admin/login` | Bcrypt-verified login. 5 wrong passwords per client address in 15 minutes, then 429 with `Retry-After`; an attempt counts before it is checked and is given back when the password was right. |
 | POST | `/admin/logout` | End session. |
 
 **Admin API** (all require an active admin cookie session)

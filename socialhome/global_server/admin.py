@@ -9,11 +9,14 @@ cookie. Every ``/admin/api/*`` route passes through :func:`build_admin_middlewar
 which validates the cookie against the ``admin_sessions`` table.
 
 Brute-force: 5 failed attempts per IP in a rolling 15-minute window →
-HTTP 429 with ``Retry-After: 900``.
+HTTP 429 with ``Retry-After: 900``. An attempt counts before its password is
+checked and is given back when it was right, so guesses sent at once can't
+all get in before the first one counts.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import time
@@ -71,10 +74,13 @@ def verify_password(password: str, stored_hash: str) -> bool:
 class AdminAuth:
     """Admin login / logout / session-check gate for the GFS portal."""
 
-    __slots__ = ("_admin_repo",)
+    __slots__ = ("_admin_repo", "_verify_slot")
 
     def __init__(self, admin_repo: AbstractGfsAdminRepo) -> None:
         self._admin_repo = admin_repo
+        # bcrypt is slow on purpose: one check at a time, so a flood of
+        # guesses from many addresses keeps one core busy, not all of them.
+        self._verify_slot = asyncio.Semaphore(1)
 
     async def is_locked(self, client_ip: str) -> bool:
         """Whether *client_ip* used up its failed logins in the window.
@@ -108,12 +114,17 @@ class AdminAuth:
         if not stored:
             return None, "disabled"
 
-        if await self.is_locked(client_ip):
+        since = int(time.time()) - BRUTE_FORCE_WINDOW_SECONDS
+        if not await self._admin_repo.begin_login_attempt(
+            client_ip, since=since, max_attempts=BRUTE_FORCE_MAX_ATTEMPTS
+        ):
             return None, "locked"
 
-        if not verify_password(password, stored):
-            await self._admin_repo.record_login_attempt(client_ip)
+        async with self._verify_slot:
+            right = await asyncio.to_thread(verify_password, password, stored)
+        if not right:
             return None, "invalid"
+        await self._admin_repo.release_login_attempt(client_ip)
 
         token = secrets.token_urlsafe(32)
         now = int(time.time())
