@@ -34,7 +34,6 @@ entire security model of the apps surface.
 from __future__ import annotations
 
 import logging
-import mimetypes
 import pathlib
 import urllib.parse
 
@@ -255,17 +254,11 @@ class AppBundleView(BaseView):
         if not await aiofiles.os.path.isfile(target):
             return error_response(404, "NOT_FOUND", "Bundle file not found.")
 
-        # ── Content-Type ─────────────────────────────────────────────────
-        content_type, _ = mimetypes.guess_type(str(target))
-        if not content_type:
-            content_type = "application/octet-stream"
-
         # ── Response with explicit security headers ───────────────────────
         # The server adds ``hardening.SECURITY_HEADERS`` to every response;
         # a header set EXPLICITLY here wins.
-        response = web.AsyncStreamResponse(status=200)
+        response = web.FileResponse(target)
         keep_while_paused(response)  # a sound or video of the app
-        response.content_type = content_type
         response.headers["Content-Security-Policy"] = APP_CSP
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         # A bundle file is only ever what its extension says — never sniffed
@@ -277,8 +270,6 @@ class AppBundleView(BaseView):
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "private, max-age=60"
 
-        # Drop entry cookie BEFORE prepare() so it is included in the
-        # response headers (StreamResponse headers are frozen post-prepare).
         # ``secure`` is derived from ``config.secure_cookies`` (set via
         # ``SH_SECURE_COOKIES=true`` or ``[server] secure_cookies = true`` in
         # the TOML) so that local plain-http dev keeps the cookie working while
@@ -305,14 +296,4 @@ class AppBundleView(BaseView):
                 secure=config.secure_cookies,
             )
 
-        await response.prepare(self.request)
-
-        async with aiofiles.open(target, "rb") as fh:
-            while True:
-                chunk = await fh.read(64 * 1024)
-                if not chunk:
-                    break
-                await response.write(chunk)
-
-        await response.write_eof()
         return response

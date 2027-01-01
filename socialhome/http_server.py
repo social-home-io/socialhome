@@ -111,10 +111,10 @@ def keep_while_paused(response: web.StreamResponse) -> None:
     (:data:`PAUSED_WRITE_TIMEOUT_S`). Before the response is prepared.
 
     For media and big downloads: a paused ``<video>`` or download stops
-    reading once its buffer is full, and most of these answer no ranges, so a
-    connection cut under it could not be resumed. Only for a signed-in
-    person's or a signed URL's request: it holds the file and the connection
-    for that long.
+    reading once its buffer is full. A connection cut under it could be resumed
+    only where the response answers ranges (``web.FileResponse``) and the
+    client asks for one. Only for a signed-in person's or a signed URL's
+    request: it holds the file and the connection for that long.
     """
     response.write_timeout = PAUSED_WRITE_TIMEOUT_S
 
