@@ -115,12 +115,13 @@ def _peer_from_header(monkeypatch) -> None:
         "remote_address",
         property(lambda self: Address(peer(self), 1234)),
     )
-    # What ``client_network`` comes from (the household app trusts no proxy).
-    monkeypatch.setattr(
-        web.AsyncRequest,
-        "client_ip",
-        property(lambda self: ipaddress.ip_address(peer(self))),
-    )
+
+    def network(request: web.AsyncRequest):
+        ip = ipaddress.ip_address(peer(request))
+        return ipaddress.ip_network((ip, 32 if ip.version == 4 else 64), strict=False)
+
+    # What the login limits count by; wirehawk takes it from the socket.
+    monkeypatch.setattr(web.AsyncRequest, "client_network", property(network))
 
 
 async def _login(
