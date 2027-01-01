@@ -31,6 +31,7 @@ from socialhome.http_server import PAUSED_WRITE_TIMEOUT_S
 from socialhome.platform.adapter import Capability
 from socialhome.repositories.app_repo import SqliteAppRepo
 from socialhome.routes.app_bundle import (
+    APP_CSP,
     APP_SANDBOX,
     BUNDLE_COOKIE_PREFIX,
     BUNDLE_TTL_SECONDS,
@@ -661,3 +662,28 @@ async def test_runtime_200_for_unprotected_user_with_age_gate(client, monkeypatc
     assert r.status_code == 200
     body = r.json()
     assert "entry_url" in body
+
+
+async def test_bundle_sound_is_sent_in_parts_with_every_security_header(client):
+    """A range of an app's sound, and the 304 for a file the browser has,
+    carry the sandbox like the whole file does."""
+    apps_path = client.app[config_key].apps_path
+    _write_bundle(apps_path)
+    sound = bytes(range(256))
+    (pathlib.Path(apps_path) / _BUNDLE_REL / "move.ogg").write_bytes(sound)
+    await _seed_app(client._db)
+    r = await client.get(f"/api/apps/{_APP_ID}/runtime", headers=_auth(client._tok))
+    await client.get(r.json()["entry_url"])  # sets the cookie
+
+    url = f"/api/apps/{_APP_ID}/bundle/move.ogg"
+    part = await client.get(url, headers={"Range": "bytes=10-19"})
+    assert part.status_code == 206
+    assert part.content == sound[10:20]
+    same = await client.get(url, headers={"If-None-Match": part.headers["ETag"]})
+    assert same.status_code == 304
+    for got in (part, same):
+        assert got.headers["Content-Security-Policy"] == APP_CSP
+        assert got.headers["X-Frame-Options"] == "SAMEORIGIN"
+        assert got.headers["X-Content-Type-Options"] == "nosniff"
+        assert got.headers["Referrer-Policy"] == "no-referrer"
+        assert got.headers["Cache-Control"] == "private, max-age=60"

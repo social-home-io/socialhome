@@ -753,3 +753,44 @@ async def test_a_viewed_space_file_is_stamped_for_the_sync_budget(client, monkey
     r = await client.get(f"/api/media/{local}", headers=_auth(client._tok))
     assert r.status_code == 200
     assert (await fetcher._refs.get(local)).viewed_at is not None
+
+
+# ─── Parts of a file, and copies a browser already has ───────────────────
+
+
+async def test_a_video_is_sent_in_parts(write_timeouts, client):
+    """Seeking: a player asks for a range of the clip, on its signed URL,
+    and gets that part with the headers every media file has."""
+    clip = bytes(range(256)) * 4
+    path = pathlib.Path(client.app[config_key].media_path) / "clip.webm"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(clip)
+    signed = client.app[media_signer_key].sign("/api/media/clip.webm")
+
+    whole = await client.get(signed)
+    assert whole.status_code == 200
+    assert whole.content == clip
+    assert whole.headers["Accept-Ranges"] == "bytes"
+
+    part = await client.get(signed, headers={"Range": "bytes=100-299"})
+    assert part.status_code == 206
+    assert part.content == clip[100:300]
+    assert part.headers["Content-Range"] == f"bytes 100-299/{len(clip)}"
+    for r in (whole, part):
+        assert r.headers["Content-Type"] == "video/webm"
+        assert r.headers["Content-Security-Policy"] == PLAYABLE_MEDIA_CSP
+        assert r.headers["Cache-Control"] == "private, max-age=86400"
+    assert write_timeouts.count(PAUSED_WRITE_TIMEOUT_S) == 2
+
+    past = await client.get(signed, headers={"Range": "bytes=5000-"})
+    assert past.status_code == 416
+
+
+async def test_a_copy_the_browser_has_is_not_sent_again(client, media_file):
+    first = await client.get(media_file, headers=_auth(client._tok))
+    again = await client.get(
+        media_file,
+        headers={**_auth(client._tok), "If-None-Match": first.headers["ETag"]},
+    )
+    assert again.status_code == 304
+    assert again.content == b""

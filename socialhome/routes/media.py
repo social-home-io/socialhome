@@ -97,7 +97,7 @@ def _sanitise_file_ext(filename: str) -> str:
 
 
 class MediaServeView(BaseView):
-    """``GET /api/media/{filename}`` — stream a media file.
+    """``GET /api/media/{filename}`` — send a media file, or a range of it.
 
     Auth is enforced upstream of this view by either
     :class:`SignedMediaStrategy` (browser ``<img>``/``<video>``/download
@@ -161,27 +161,16 @@ class MediaServeView(BaseView):
         # ``media_response_headers`` downgrades every script-capable or
         # unknown type to an octet-stream attachment and sandboxes the rest.
         content_type = media_type_for(filename)
-        stat_result = await aiofiles.os.stat(file_path)
         headers = {
             **media_response_headers(content_type, filename),
-            "Content-Length": str(stat_result.st_size),
             "Cache-Control": "private, no-store"
             if private
             else "private, max-age=86400",
         }
 
-        response = web.AsyncStreamResponse(status=200, headers=headers)
+        # Answers ranges (seeking in a video) and conditional requests.
+        response = web.FileResponse(file_path, headers=headers)
         keep_while_paused(response)  # a paused ``<video>``
-        await response.prepare(self.request)
-
-        async with aiofiles.open(file_path, "rb") as fh:
-            while True:
-                chunk = await fh.read(64 * 1024)
-                if not chunk:
-                    break
-                await response.write(chunk)
-
-        await response.write_eof()
         return response
 
     async def _may_open(self, filename: str) -> bool:
